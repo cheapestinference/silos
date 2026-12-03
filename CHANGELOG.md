@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependencies: minor and patch updates (Claude Agent SDK 0.3.332, Vite
   8.4, React 19.3, ws 8.23, and others) and current GitHub Actions.
 
+### Security
+
+- `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m) and `ws` 8.23 (memory
+  exhaustion through pong replies); `npm audit` reports nothing.
+
 ## [0.6.0] - 2026-12-03
 
 ### Changed for installs
