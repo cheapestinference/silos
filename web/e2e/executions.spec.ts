@@ -56,7 +56,12 @@ test("a task's page shows the execution its conversation ran; the row opens that
   await shot(page, 'task-page-execution-light.png')
   await row.getByRole('button').click()
   await expect(page).toHaveURL(/tasks-live-1/)
-  // the column's Executing block: the same record, and the door back to the task
+  // the column's Executing block: the same record, and the door back to the task.
+  // The block opens by itself only while a step runs; the seeded one may be quiet.
+  const executing = page.locator('details', { has: page.locator('summary', { hasText: 'Executing' }) })
+  await executing.evaluate((el) => {
+    ;(el as HTMLDetailsElement).open = true
+  })
   const door = page.getByTestId('execution-task-door')
   await expect(door).toContainText(`${TASKS_PLAN_SLUG}#l1`)
   await expect(page.getByTestId('execution-progress')).toContainText('3 of 7 done')
