@@ -92,7 +92,10 @@ export function deriveExternalState(rawTurns: Turn[], live: boolean, now: number
   // for", losing prior tokens), and one landing at the end would
   // stretch/void the closed duration. Kept out of the whole derivation:
   // neither the anchor (userIdx), nor phase (lastTurn), nor the end (endMs).
-  const turns = rawTurns.filter((t) => t.durationMs === undefined && t.interSession === undefined)
+  // The same for an interjection (the owner's message absorbed mid-turn,
+  // t61): it is inside the turn, not its start — anchoring on it would show
+  // «Working for 2m» in a ten-minute turn and drop the tokens before it.
+  const turns = rawTurns.filter((t) => t.durationMs === undefined && t.interSession === undefined && t.interjection !== true)
   let userIdx = -1
   for (let i = turns.length - 1; i >= 0; i--) {
     if (turns[i]!.role === 'user') {
@@ -191,7 +194,7 @@ export function ExternalStatus({
     // landing behind the real marker used to leave finalMarker undefined
     // (reading the peer as the last turn) and this monitor painted a
     // "Worked for" DUPLICATING the already-visible inline receipt.
-    const withoutPeers = turns.filter((t) => t.interSession === undefined)
+    const withoutPeers = turns.filter((t) => t.interSession === undefined && t.interjection !== true)
     const finalMarker = withoutPeers[withoutPeers.length - 1]?.durationMs
     const inlineReceiptVisible =
       (finalMarker !== undefined && finalMarker >= RECEIPT_MIN_MS) ||

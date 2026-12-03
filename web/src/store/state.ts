@@ -361,6 +361,11 @@ export interface State {
   automationsLoaded: boolean
   automationsPending: Run[]
   automationRuns: Run[]
+  /** automation id → the run of it in flight (running or queued), from the
+   *  live 'run' events: an automation's `lastRun` only lands when a run
+   *  ENDS, so this is what says one runs now (an ended once run again is
+   *  not ended while it runs — lib/automations isEnded) */
+  automationsLive: Record<string, string>
   // Auto-resume of interactive chats: durable records (key
   // "folder/sessionId") of rate-limited turns that Silos will resume on
   // its own — hydrated at startup (GET /api/pending-resumes) and kept

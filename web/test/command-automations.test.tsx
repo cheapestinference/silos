@@ -248,4 +248,47 @@ describe('the editor', () => {
       expect(mocked.automations.update).toHaveBeenCalledWith('sync', expect.objectContaining({ prompt: 'Run the sync yourself.', run: { kind: 'agent' } })),
     )
   })
+
+  // defaults, never ceilings: what you set up runs untimed until you give it
+  // a number (any — no ceiling) or say No limit outright
+  it('its time limit: untimed by default; a number past the old hour is sent as is; No limit sends "none"', async () => {
+    mocked.automations.update.mockResolvedValue(sync)
+    render(<AutomationsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByLabelText('minutes before it is stopped')).toBeNull()
+    fireEvent.click(screen.getByTestId('command-timeout-set'))
+    fireEvent.change(screen.getByLabelText('minutes before it is stopped'), { target: { value: '120' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(mocked.automations.update).toHaveBeenCalledWith(
+        'sync',
+        expect.objectContaining({ run: expect.objectContaining({ kind: 'command', timeoutMs: 120 * 60_000 }) }),
+      ),
+    )
+  })
+
+  it('No limit on a timed command sends "none"', async () => {
+    useStore.setState({
+      automations: [{ ...sync, run: { ...sync.run!, kind: 'command', argv: ['/usr/bin/true'], onFailure: 'inbox', timeoutMs: 600_000 } }, invoices],
+    })
+    mocked.automations.update.mockResolvedValue(sync)
+    render(<AutomationsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByLabelText('minutes before it is stopped')).toHaveValue(10)
+    fireEvent.click(screen.getByTestId('command-timeout-none'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(mocked.automations.update).toHaveBeenCalledWith('sync', expect.objectContaining({ run: expect.objectContaining({ timeoutMs: 'none' }) })),
+    )
+  })
+})
+
+describe('a live run', () => {
+  it('Stop on its page asks the server to stop it', async () => {
+    useStore.setState({ automations: [{ ...sync, lastRun: { status: 'running', at: '2026-10-31T05:47:00.000Z' } as Automation['lastRun'] }, invoices] })
+    mocked.automations.stop.mockResolvedValue({ ok: true })
+    render(<AutomationsPage />)
+    fireEvent.click(screen.getByTestId('automation-stop'))
+    await waitFor(() => expect(mocked.automations.stop).toHaveBeenCalledWith('sync'))
+  })
 })

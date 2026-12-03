@@ -9,7 +9,15 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { AgentRegistry } from '../agent-registry.js'
 import type { Agent } from '../types.js'
 import type { SessionIndex } from '../session-index.js'
-import { notAddableWhy, notHoldableWhy, parseSkillMd, type CompleteService, type SkillCatalogEntry, type SkillsConversation } from '../complete-service.js'
+import {
+  notAddableWhy,
+  notHoldableWhy,
+  parseSkillMd,
+  servedWhy,
+  type CompleteService,
+  type SkillCatalogEntry,
+  type SkillsConversation,
+} from '../complete-service.js'
 import { PURE_DOTS } from '../segments.js'
 import { activateSkill, addSkill, holdSkill, silosSkillNames } from '../skill-states.js'
 import { managedFolderOf as managedFolder } from '../managed-folder.js'
@@ -53,14 +61,17 @@ export function skillRoutes(app: FastifyInstance, ctx: SkillRoutesCtx): void {
     const c = ctx.conversationOf(sessionId)
     return c && c.cwd === folder ? { thread: c.thread, agent: c.agent, sessions: c.sessions } : null
   }
-  app.get<{ Params: { id: string }; Querystring: { conversation?: string } }>('/api/agents/:id/skills-catalog', async (req, reply) => {
+  // `?served=0`: without the skills MCP servers serve (Settings › Skills
+  // reads where skills sit on disk — no folder inventory built for it)
+  app.get<{ Params: { id: string }; Querystring: { conversation?: string; served?: string } }>('/api/agents/:id/skills-catalog', async (req, reply) => {
+    const opts = { served: req.query.served !== '0' }
     try {
       if (req.query.conversation !== undefined) {
         const conv = conversationIn(registry.get(req.params.id)?.folder, req.query.conversation)
         if (!conv) return reply.code(404).send({ error: 'no conversation of this agent’s project' })
-        return { skills: await complete.skillsCatalog(req.params.id, conv), conversation: { thread: conv.thread, agent: conv.agent } }
+        return { skills: await complete.skillsCatalog(req.params.id, conv, opts), conversation: { thread: conv.thread, agent: conv.agent } }
       }
-      return { skills: await complete.skillsCatalog(req.params.id) }
+      return { skills: await complete.skillsCatalog(req.params.id, undefined, opts) }
     } catch (err) {
       const message = String(err instanceof Error ? err.message : err)
       return reply.code(message.includes('not found') ? 404 : 400).send({ error: message })
@@ -250,6 +261,10 @@ export function skillRoutes(app: FastifyInstance, ctx: SkillRoutesCtx): void {
             : conv
               ? { scope: 'conversation' as const, conversation: conv }
               : undefined
+      // a skill an MCP server serves has no position: it goes on and off
+      // with its server (spec t62 R7) — refused, nothing written
+      const served = (await complete.folderCatalog(folder)).find((e) => e.name === name && e.source === 'mcp')
+      if (served) return reply.code(400).send({ error: servedWhy(name, served) })
       return skillSwitch(reply, folder, { kind: 'skill', name, from }, to, at)
     })
     app.post<{ Params: { folder: string }; Body: { to?: unknown } | null }>('/api/folders/:folder/skills-origin', async (req, reply) => {

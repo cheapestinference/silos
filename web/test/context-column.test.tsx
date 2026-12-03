@@ -19,6 +19,7 @@ import type {
   DirEntry,
   FileMeta,
   HarnessDescriptor,
+  ProposalView,
   Run,
   SessionContext,
   SessionDetail,
@@ -1104,7 +1105,52 @@ describe('ContextColumn — Automations', () => {
     expect(screen.getByText('Nothing armed — every automation is paused.')).toBeInTheDocument()
   })
 
-  it('a DONE once (fired, parked by the resident) says done, offers "Run again" (runNow — never Resume), and the block names it apart from paused', async () => {
+  it("what trust applied here opens where it now lives: the automation (while it exists), the agent's Skills for a skill", async () => {
+    const realChangePage = useStore.getState().changePage
+    const changePage = vi.fn()
+    const applied = (o: Partial<ProposalView>): ProposalView => ({
+      id: 'p',
+      by: 'a1',
+      at: '2026-08-27T08:00:00Z',
+      kind: 'automation',
+      reason: 'why',
+      input: {},
+      state: 'accepted',
+      decidedBy: 'trust',
+      expiresAt: '2026-09-27T08:00:00Z',
+      inputHash: 'h',
+      agentName: 'Ana',
+      review: false,
+      words: { title: 'T' },
+      ...o,
+    })
+    mockedApi.proposals.ofConversation.mockResolvedValue([
+      applied({ id: 'pa', result: 'auto1', words: { title: 'Nightly check' } }),
+      applied({ id: 'pgone', result: 'cleared', words: { title: 'Gone one' } }),
+      applied({ id: 'ps', kind: 'skill', result: 'deploy', words: { title: 'deploy' } }),
+    ])
+    useStore.setState({
+      selected: { folder: 'f', id: 's1' },
+      changePage,
+      automations: [auto({ id: 'auto1' })],
+      detail: { meta: makeSession({ agentId: 'a1' }), turns: [], total: 0, context: empty() },
+    })
+    try {
+      render(<ContextColumn />)
+      const row = await screen.findByTestId('column-proposal-applied-pa')
+      fireEvent.click(row)
+      expect(changePage).toHaveBeenCalledWith({ kind: 'automation', id: 'auto1' })
+      // an automation no longer there is a plain line, never a door to «not found»
+      expect(screen.queryByTestId('column-proposal-applied-pgone')).toBeNull()
+      fireEvent.click(screen.getByTestId('column-proposal-applied-ps'))
+      expect(changePage).toHaveBeenLastCalledWith({ kind: 'agent', id: 'a1' })
+      expect(useStore.getState().tab).toBe('skills')
+    } finally {
+      useStore.setState({ changePage: realChangePage })
+    }
+  })
+
+  it('an ENDED once (fired, parked by the resident) says ended, offers "Run again" (runNow — never Resume), and the block names it apart from paused', async () => {
     mockedApi.automations.runs.mockResolvedValue([])
     mockedApi.automations.runNow.mockResolvedValue({ ok: true })
     useStore.setState({
@@ -1115,13 +1161,13 @@ describe('ContextColumn — Automations', () => {
     })
     render(<ContextColumn />)
     pickRadius('this agent')
-    expect(screen.getByTitle('done')).toBeInTheDocument()
-    expect(screen.getByText(/^done ·/)).toBeInTheDocument()
+    expect(screen.getByTitle('ended')).toBeInTheDocument()
+    expect(screen.getByText(/^ended ·/)).toBeInTheDocument()
     expect(screen.queryByText(/paused/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Run again' }))
     await waitFor(() => expect(mockedApi.automations.runNow).toHaveBeenCalledWith('a1'))
-    expect(screen.getByText('Nothing armed — every automation is done.')).toBeInTheDocument()
+    expect(screen.getByText('Nothing armed — every automation is ended.')).toBeInTheDocument()
   })
 
   it("the keep-thread automation of THIS conversation is the one the default radius keeps; widened, it still sorts first and says 'runs in this thread'; Pause calls the API", () => {

@@ -14,13 +14,13 @@ export function startWatcher(
   root: string,
   index: SessionIndex,
   muted: readonly string[] = [],
-  ephemeralPrefix: string | null = null,
+  ephemeralPrefixes: readonly string[] | null = null,
 ): { close(): Promise<void> } {
   const timers = new Map<string, NodeJS.Timeout>()
   const inflight = new Set<Promise<unknown>>()
   const mutedSet = new Set(muted)
 
-  const shouldSkip = (folder: string): boolean => mutedSet.has(folder) || (ephemeralPrefix !== null && isEphemeralFolder(folder, ephemeralPrefix))
+  const shouldSkip = (folder: string): boolean => mutedSet.has(folder) || (ephemeralPrefixes !== null && isEphemeralFolder(folder, ephemeralPrefixes))
 
   const parse = (path: string): { folder: string; id: string } | null => {
     const rel = relative(root, path)

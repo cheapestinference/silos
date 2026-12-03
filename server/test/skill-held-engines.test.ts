@@ -9,11 +9,17 @@
 //     OpenCode's own gate, permission.skill (assemble.ts).
 // Temp dirs only — never the real ~/.silos or a project folder.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentStateStore } from '../src/agent-state.js'
-import { activeSkillNames, holdSkill } from '../src/skill-states.js'
+import { AgentRegistry } from '../src/agent-registry.js'
+import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
+import { CompleteService } from '../src/complete-service.js'
+import { SKILL_SILOS, setSiloActivity, skillSiloOffWhy, skillsOffNow } from '../src/briefing-fragments.js'
+import { viaSkill } from '../src/silos/producer-brief.js'
+import { REFERENCE_DIR } from '../src/silos/native.js'
+import { activeSkillNames, addSkill, holdSkill, silosSkillNames } from '../src/skill-states.js'
 import {
   assembleOpencode,
   deniableHeldSkills,
@@ -162,6 +168,50 @@ describe('the OpenCode briefing follows its skills.paths', () => {
     // nothing denied: the briefing as before
     assemble([{ mcp: { docs: { enabled: false } } }])
     expect(contextMd().startsWith(briefingText(skillNamesIn([defaultSkillsPath()])))).toBe(true)
+  })
+})
+
+// Every text follows its silo (conduct-by-silos §4 task 10): a Silos skill a
+// silo names as its producer.via is off while that silo is — OpenCode denies
+// it, the catalog never offers it, add refuses it. A Silos skill no silo
+// names stays as it was.
+describe('a Silos skill follows its silo — Support not installed', () => {
+  beforeEach(() => setSiloActivity((id) => id !== 'support'))
+  afterEach(() => setSiloActivity(null))
+
+  it('OpenCode denies support-inbox (the plugin root cannot bring it back) and its briefing never names it', () => {
+    expect(assemble().permission).toEqual({ skill: { 'support-inbox': 'deny' } })
+    expect(readFileSync(join(dataDir, 'agent-state', 'oc', 'opencode', 'context.md'), 'utf8')).not.toContain('support-inbox')
+  })
+
+  it('it is not offered, the picker says why, and add refuses it; the skills of no silo are offered as before', async () => {
+    const registry = new AgentRegistry(join(base, 'agents.json'))
+    registry.load()
+    registry.create({ id: 'writer', name: 'Writer', folder, skills: [] })
+    const index = claudeSessionIndex(join(base, 'projects'), join(base, 'cache.json'))
+    await index.init()
+    const svc = new CompleteService(registry, index, join(base, '.claude', 'skills'), () => [], undefined, defaultSkillsPath())
+    const available = (await svc.skillsCatalog('writer')).filter((e) => e.state === 'available').map((e) => e.name)
+    expect(available).not.toContain('support-inbox')
+    expect(available).toContain('vault-secrets')
+    const offer = await svc.silosSkillOffer({ folder, framework: 'claude-code' })
+    expect(offer.skills.map((s) => s.name)).not.toContain('support-inbox')
+    expect(offer.notOffered.find((n) => n.name === 'support-inbox')?.why).toBe(skillSiloOffWhy('support-inbox'))
+    expect(() => addSkill(defaultSkillsPath(), dataDir, folder, 'support-inbox')).toThrow(skillSiloOffWhy('support-inbox')!)
+    // on again: offered and addable
+    setSiloActivity(null)
+    expect((await svc.skillsCatalog('writer')).filter((e) => e.state === 'available').map((e) => e.name)).toContain('support-inbox')
+  })
+
+  it('the table is the shipped manifests: every Silos skill a reference manifest names as its producer.via, with that silo', () => {
+    const fromManifests: Record<string, { silo: string; name: string }> = {}
+    for (const f of readdirSync(REFERENCE_DIR).filter((n) => n.endsWith('.silo.json'))) {
+      const m = JSON.parse(readFileSync(join(REFERENCE_DIR, f), 'utf8')) as Record<string, any>
+      const skill = viaSkill(m)
+      if (skill !== null && silosSkillNames().includes(skill)) fromManifests[skill] = { silo: m.metadata.id, name: m.metadata.name }
+    }
+    expect(fromManifests).toEqual({ ...SKILL_SILOS })
+    expect(skillsOffNow(() => false)).toEqual(Object.keys(SKILL_SILOS).sort())
   })
 })
 

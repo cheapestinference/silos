@@ -75,7 +75,7 @@ plan and are **not** Silos nouns.
 | **Conversation** | talking to an agent, console or chat | the engine | Claude Code: `$CLAUDE_CONFIG_DIR/projects/<cwd>/<id>.jsonl`. OpenCode: `~/.silos/agents/<id>/opencode.db`; launched by hand, `~/.local/share/opencode/opencode.db` |
 | **Checklist** | the steps of ONE conversation | the engine | Claude Code: TaskCreate/TaskUpdate (or TodoWrite) — on by default only on some models (Claude 5.x models need `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, which only the owner turns on — the «Checklist on current models» switch in Settings › Engines). OpenCode: `todowrite`. Silos reads it from the transcript (or OpenCode's database). **It may not exist** |
 | **Plan mode's proposal** | what Claude proposes before acting, for someone to approve | Claude Code only | `$CLAUDE_CONFIG_DIR/plans/<slug>.md` — nothing to do with the project's `plans/` |
-| **Execution document** | an engineering plan an agent executes step by step | the project and its skill | wherever the project's planning skill writes it (`docs/**/plans/*.md` by default; a project may name its own house, e.g. `plans/*.md`) and its ledger. It gets **one** task «Execute …» |
+| **Execution document** | an engineering plan an agent executes step by step | the project and its skill | wherever the project's planning skill writes it (`docs/**/plans/*.md` by default; a project may name its own house, e.g. `plans/*.md`) and its ledger. One task per task of the document, chained with `dependsOn` in its order, each small enough for one sitting — so a long document runs one wake at a time; a short one may stay **one** task «Execute …» |
 
 **Mind the names:** Claude Code calls its Checklist «tasks», and its
 subagent tool was called «Task» (today «Agent»). Neither is a Silos Task.
@@ -245,7 +245,13 @@ The conversation stays in the task's history (`releases[]`, append-only)
 and stops working it; claiming again revives it in the same write.
 **Release carries a disposition:** as it is, the task goes back to
 `pending` (to pick up); `"state"` says `done`, `blocked` or `in_review`
-instead (anything else is a 400 that lists them). The status moves only
+instead (anything else is a 400 that lists them). **An agent's `done`
+carries its evidence** — `"evidence"`: what it ran and what that answered,
+the file, the record, the commit. Silos writes it as the agent's closing
+note in the same write («Done — evidence: …»), so the task page shows why
+it is done; an agent's `done` without it is a 409 that says what to send,
+or to leave it `in_review` naming who reviews. The owner's Unlink needs
+none: the owner's word closes it. The status moves only
 when the task is `in_progress` and the released conversation was the
 **last current** one — if another conversation still works it, it stays in
 progress there; otherwise the answer says `"kept": "<status>"`. Releasing
@@ -260,8 +266,9 @@ owner's wakes for that task wait while its tmux lives. The remedy is to
 release it, and the proof of life offers that on every `/clear` — «This
 console was working on «title» (plan#id). Continue it — or, if you are
 switching to something else, release it (it goes back to pending; add
-"state" to say done/blocked/in_review):» followed by the recipe as a fenced
-block, filled with that task.
+"state" to say done (with "evidence"), blocked or in_review — in_review
+only with waitingOn naming who reviews it):» followed by the recipe as a
+fenced block, filled with that task.
 
 **Asking and waiting have one rule** (written in team-plan): work for another agent is a task
 it owns (+ `dependsOn` if you wait) — creating it wakes nobody; a message is
@@ -339,18 +346,21 @@ won't do) and its Proactive row why, from its record, with «Allow again». The
 sheet says before the click what holds a round and what doesn't, and a skipped round is marked on its page with its one door. The same control
 (`ControlSwitch`) sits on the agent page, the task page (where «Proactive ›»
 is a door to the agent's page) and Give; the agent page counts «Started N times today · max
-C ›» (C = `ownTurnsPerDay`, 10 by default: its task starts and runs of its
-own automations — never its heartbeat, whose rhythm you chose; and a daily
-spend cap, which the heartbeat does count; both set right there, in the
-control block's Limits row, named after the ladder they bound — «Starts
-without you: up to N a day» · «Spends without you: up to $N a day» («On its
-own» is a position, and these caps bind every position that starts
-anything); the Needs-you row says «started N times without you today»),
+C ›» (C = `ownTurnsPerDay`, 10 by default: the task starts and runs of its
+own initiative — never work you asked for, never its heartbeat, whose
+rhythm you chose; and a daily spend cap, $5 by default, which the heartbeat
+does count; both set right there, in the control block's Limits row, named
+after the ladder they bound: how long one turn without you may run — what
+you asked for (no limit by default) and its own initiative (30 min) — and
+what it may start and spend a day on its own («On its own» is a position,
+and these caps bind what the agent starts of its own in every position); the
+Needs-you row says «started N times without you today»),
 says apart what its heartbeat did today («Heartbeat: looked twice today»,
 «Heartbeat: 5 rounds today»)
 and the plan it runs on by account. Reaching the max or the cap is a
 Needs-you row that says why — what the day was made of, in starts or in
-money — with «Let it continue today», «Raise ›» and «See today ›». «Task mode» is said only on its silo's page; the
+money — with «Let it continue today», «Raise ›» and «See today ›». «Task mode» is said only on its silo's page (and, as the door to
+that page, under an At start part that carries its words); the
 sidebar marks an agent On its own with ⟳ and a proactive one with its own
 mark («Proactive — a round <period>»), nothing when it is only told; Map ›
 Org paints the same. What an agent decided after reading outside says so
@@ -363,6 +373,84 @@ one Only when told (a console only when it has one) —, and the gesture is
 `assign` (Give after it writes the task; «Start X ›» on the task page), which goes through
 the usual wake pipe and never wakes twice. A task another agent creates,
 or that its agent releases, is a surface, not a wake.
+
+**What you ask for runs like Claude Code; what an agent does on its own
+has limits** (moment 2). Work the owner asked for — a task you gave or
+wrote on, an automation you set up, your «Run now» (a heartbeat's
+excepted: a heartbeat is always the agent's own) — runs with no clock and
+outside the day's counts, as a turn in Claude Code runs until it ends. The
+limits bind only the agent's own initiative: such a turn is cut at 30
+minutes, and the day allows 10 starts and $5 without you. Which one a turn
+is follows where its work came from: what you gave, kept or blessed is
+asked, and so is a task an agent splits off work you asked for; what it
+found in a heartbeat, a round or its mission is its own until you keep it.
+Every limit is set by place — a task or an automation, an agent, a
+project, all of Silos — and the narrowest place that says something wins;
+they are set at five places — Settings › Accounts & providers ›
+Unattended turns (your defaults, also ⌘K), Project › Now (one line, a sheet
+away), the agent's Automations tab, the task page's Without you block (the
+one cap its turn runs under, named by class) and the automation's page
+beside its daily ceiling. Every value says which place it comes from (set
+here, follows the project ›, follows your defaults ›), and change offers
+Follow <wider place>: <value> · No limit · a number — following is
+clearing — so a cut turn is never a mystery. Silos sets defaults, never
+ceilings: any number the owner types is taken. A command an automation
+runs follows the same rule: one you set up has no time limit unless you
+give it one («Stop it after N min» or «No limit» in its editor), one of an
+agent's own work stops at its 30 minutes; while one runs, Stop on its page
+ends it.
+
+**A command left running in the background runs as long as the engine
+lets it — unless you say otherwise** (moment 2). Run-once work that
+outlives a turn is a background command in the conversation that owns it,
+and the engine stops such a command at its own limits (Claude Code: 30
+minutes by default, 2 hours at most). Silos changes nothing there by
+default: with no value set, an agent runs exactly as plain Claude Code. The
+same limits rows carry one more, «A command left running in the background
+· May run for» (on a task's and an automation's line, «A background
+command may run for»): the engine's own, a number of minutes, or No limit
+(the engine's highest ceiling) — set at the same five places, the narrowest
+winning. A value at or under the engine's own default changes nothing,
+since Silos never lowers the engine. It reaches every launch of the agent —
+its chat turns, its unattended turns and its consoles — from the next one
+on. Raising it raises the engine's limit for foreground commands too: a
+command the agent waits on may also run that long before the engine stops
+it.
+
+**A quiet turn is said, never killed** (moment 2). An unattended turn that
+writes nothing, runs no tool and asks nothing for ten minutes is quiet: it
+gives its place in the line back, so the rest of the fleet goes on, and
+Needs you says it, one row per conversation — «X has been quiet for N min
+on «what» — nothing written, no tool running» — with Open ›, Stop it and
+Seen. The row leaves on its own when the turn works again or ends. An
+automation that fires while its last run is still alive records one
+skipped run, «still running since HH:MM», instead of nothing.
+
+**An unattended wake decides; it never waits for a person.** A task wake's
+text says the turn is unattended — and the cut it really has, or none —:
+where a skill, a plan or the agent would stop for approval, it decides
+what is its to decide and says so in a note (what, why, what it costs if
+wrong), writes what is someone else's as a `waitingOn` on the task, and
+ends the turn.
+
+**What agents are told is a silo's, and you see it whole.** The method
+words of a wake, of the last line of a turn about one task and of a review
+ask come from a silo — Task mode's and Plans' by default; Silos' facts,
+recipes and frames are never a silo's. Moment 3, «What happens without
+you»: before you install a silo that tells agents how to work, its install
+dialog says **What it tells your agents** — who will read it, the full
+words, what they replace drawn as a change, their size, and what Silos
+stops showing if they never name a word it reads (`asked`, `evidence`).
+When another silo already tells them the same thing, the dialog asks which
+words their agents read — «Keep <the other>'s» (chosen unless you change
+it) or «Use these»; nothing is replaced by whoever came last. Switching
+later is on the silo's page (Settings › Silos › the silo), in the same
+fold: the words in force and for whom, their size, how they were measured
+or «not measured», and «Use <other>'s instead» only when another silo
+fills the same place. Uninstalling a silo gives its place back to the
+next one, and the confirmation says so. On an agent, At start names the
+silo behind each Silos part it received, with a door to that page. No
+new page, rail entry or noun.
 
 **Not started; untouched.** A `pending` task with nothing open before it
 and no current conversation is **Not started** (Start
@@ -887,7 +975,41 @@ the pulse.
   Needs you — so you never leave the conversation to say yes. It is the
   column, never a window over the conversation, and only the conversation
   it was proposed in carries it; Needs you keeps the row for when you were
-  not there. A mission and a command stay «Review ›»: their editor decides.
+  not there. **Trust (an agent you no longer want to approve).** The
+  moment: you have accepted this agent's proposals for weeks and the
+  clicks are only friction. On its page, Settings › Runs on › Proposals,
+  «Apply without asking» turns on trust for that one agent (only you can;
+  off for every agent until you do). Its one line says what you give up:
+  what it sets up runs at once — its commands too, without you seeing them
+  first. A trusted proposal is accepted through the same Approve you would
+  click (a `once` already past runs now, any other trigger is armed), never
+  reaches Needs you, and the conversation's column keeps one line — applied
+  without asking, a door to where it now lives (the automation's page, the
+  agent's Skills or Mission). A mission and a crossing still wait for you. «Ask me
+  again» puts every next proposal back in front of you.
+  **An agent that wants something of value gone asks Silos, never `rm`.**
+  What is plainly its own work moves to the trash at once; anything else
+  (another project's file, something in your home, a private path) is a
+  row in Needs you — «Builder asks to move `<path>` to the trash — in
+  Finance's folder | outside its projects — its why», Accept · Dismiss; a
+  private path says so first. The row shows only what was asked until you
+  open its sheet («Read it all»), which checks what is really there and
+  its size; Accept moves exactly that, or says it changed. The same
+  request sits in the column of the conversation it was asked in
+  («Proposed here»), so «trash ~/.claude-mem» said to an agent is approved
+  without leaving the conversation. Trust never applies one: your files
+  are always your click. Your own desk, in a conversation you are having,
+  moves at once — but a private path waits for your click there too.
+  A mission, and an automation that reaches outside the agent's
+  projects, stay «Review ›»: their editor decides. A command the agent wants
+  on a clock is decided on its card: the card shows it whole — the exact
+  line it will exec, where it runs, when it stops (its own limit, none, or
+  its place's), what a failure does, and when it runs — and with that in
+  front of you it is «Approve», or «Approve and run» to start one run right
+  now, as Run now would; «Review ›» still opens the editor to change it
+  first. A one-off whose moment already passed says so on the card:
+  approved, it is kept paused (it runs only when you run it); approved and
+  run, it runs now, once.
   **At start** answers "why does it
   write like that?": what every conversation receives before its first
   message, read from disk by its engine and never run — the start hooks
@@ -896,7 +1018,10 @@ the pulse.
   («Instructions — 6 files · ≈ 21k tokens at start · Memory ›»), the output style or the plugin
   standing in for one, and the MCP servers it sees (switched in its own
   Tools for this agent, or the project's — no switches here; «Tools in
-  <project> ›»). An engine
+  <project> ›»). A Silos part that carries a silo's words — its
+  brief in the system prompt, a wake whose method words are a silo's —
+  names that silo under it, «from <silo> ›», a door to the silo's page
+  (where its words are switched; no switch here). An engine
   that can't say hides it.
   Its Profile tab holds who it is and what it runs on — with its
   **territory**: whether its fence is on — off, it is still kept out of
@@ -911,7 +1036,11 @@ the pulse.
   narrowed to that agent — `/automations?agent=<id>`, the title still
   «Automations», the agent a removable chip (Tasks' grammar; there is no
   `/automations/<agent>` page with an «X's automations» title). Its Now shows three of them and «All N ›» to that same list; the
-  conversation column's «all N in Automations ›» lands there too. The rail's Automations door
+  conversation column's «all N in Automations ›» lands there too. A `once` that has
+  run and will not fire again reads **ended**, never «paused»: it leaves
+  its agent for one folded «Ended · N» at the bottom of the list, whose
+  «Clear ended» moves them all to the trash after asking, with an «Undo»
+  right after (the conversations they ran stay). The rail's Automations door
   carries the same dot across every agent: the tree says where things are,
   the rail says what needs you, Home dispatches. The sidebar lists the
   conversations you opened; one Silos opens lives under its cause and is a
@@ -1041,14 +1170,28 @@ the pulse.
   rows, and a click that reaches both says so first — each line of its
   «Where it loads» says which copies it reaches. The project's own
   skills keep on and off (held in Silos' store, both engines), with no
-  machine line; every skill row carries the same ▾ block as Tools, its
+  machine line; every skill row — but a served one — carries the same ▾ block as Tools, its
   lines with the three positions instead of a switch, and every owner group
   the same «Turn all off in this project ▾» / «Turn all on in this project
   ▾» with its sentence and «Undo»
   («Turns off 5 skills in this project. 1 is decided elsewhere. Skills
   added later will load.» — the account's group by its head, the project's
   own skills through Silos' store; a plugin's skill is decided elsewhere,
-  never touched); **Files** has the
+  never touched). Skills an MCP server serves sit in one read-only group,
+  **Served by MCP servers**, after the machine's plugins: each row the name
+  as it is called (`docs:pdf`), the server's description, and which server
+  serves it («docs · .mcp.json»); opened, «Served by docs · .mcp.json — it
+  goes on and off with the server, in the project's Tools» with its door
+  «Tools in <project> ›» (onto the server's row), how it was read («listed
+  by a console, 2h ago»), «Listed by consoles only — no chat or run here has
+  listed this server's skills» when that is so, «Not listed in this
+  conversation» opened from one whose latest start did not, and «Its text
+  lives on the server — Silos has no copy». No switch, no position, no ▾
+  block, no head: Silos can't say it loads at a place — that depends on the
+  surface, the login and the model. One Silos can't place says why («— no
+  server here has the id …», «— … share the id …») and its door opens Tools
+  with no row open. Silos' composer never suggests one; the console's own
+  `/` menu does. **Files** has the
   agent page's two parts, **Files · Artifacts**, each an address
   (`…/files/artifacts`), the Artifacts list in the same box on both pages,
   and «Browse the folder ›» — the Files page rooted at the folder
@@ -1191,7 +1334,11 @@ the pulse.
     **placeholder** is a server a plugin declares with no address: it leaves
     that tool to a connector of your Claude account and points at it; two
     plugins naming one address are «the same server as» the first. Neither
-    is ever a failure.
+    is ever a failure. A server or connector that serves skills says how
+    many on its line while it is on («· serves 3 skills»), and, opened, «Serves
+    3 skills — as a console listed them, 2h ago» with «Skills in <project>
+    ›» (off: «listed 3 skills when it last loaded») — a count and a door,
+    never the list.
   - **Health**, for servers and connectors, each saying how it was read
     («read 2h ago, in a chat of Builder» · «in a run of Builder» · «in a
     check» · «from start notices — they name some failures, not all»):
@@ -1296,7 +1443,9 @@ the pulse.
   THIS conversation loads it — Memory («4 notes · 2 learned here», «your
   instructions off here» while they are, «2 files off here · 1 didn't
   take» for instruction files it keeps off), Files («1 given here · 1 written
-  here · 3 told at start»), Skills («9 load · 1 off here»), Tools («12
+  here · 3 told at start»), Skills («9 load · 1 off here» — a skill an MCP
+  server serves counts only when this conversation's latest start listed
+  it; on an agent's or a project's page it is listed, never counted), Tools («12
   load · 2 off here»), Secrets, the agent's Mission — never where a thing
   comes from (its page's list says it). The whole line is a door to its
   agent's tab, opened from this conversation — the column shows a summary
@@ -1386,7 +1535,9 @@ the pulse.
   another project's folder names its home («in <project> ›») so the owner sees
   the work and where it belongs. Plans merely read are not the thread's. Its machinery reaches as far as the
   operator dials — this conversation by default (the automation that
-  produced it, and *that* run), agent · project · everywhere by hand — a
+  produced it, and *that* run; the ones it proposed and the owner accepted,
+  or created itself — authorship, as with its plans), agent · project ·
+  everywhere by hand — a
   handful of rows at most, then a pointer; never hiding without naming
   what a wider radius adds.
   **What it runs on and how it answers have one door**: the column's
@@ -1474,7 +1625,10 @@ the pulse.
   a project's files, an agent's memory and auto memory read here, each
   with its door to the page where it is changed — the Skills grammar) ·
   Skills (read-only inventory) · Silos. **This install** — Maintenance (the
-  Sessions ledger, the muted folders folded under it) · About. (The vault
+  Sessions ledger, the muted folders folded under it, and Trashed files:
+  what agents moved to the trash — what, from where, who and in which
+  conversation, when, «empties in N days», Restore; the 30 days always
+  hold, nothing is deleted early) · About. (The vault
   has its own page: with per-agent visibility it is fleet
   operation, not platform config.)
 - **Silos** — USE and MANAGE are apart: what of a silo waits
@@ -1524,7 +1678,9 @@ the pulse.
   that names the file and what changed, with «Keep the edit» or
   «Discard» — never a silent revert, never a silent adoption. What the
   engine changed in its own configuration is listed, not asked, under
-  Settings › Engines.
+  Settings › Engines. A plugin moved by a marketplace that does not
+  update by itself (or may not) is asked instead, on Home's Needs you:
+  «… Was it you?», with one door, «Keep».
 - **Executions** — when an agent drives a plan with the superpowers
   plugin's subagent-driven development, the plugin's ledger
   (`.superpowers/sdd/<plan>/progress.md`) is what Silos reads: the
@@ -1615,7 +1771,9 @@ are not that, and a long page you must scroll through is not a virtue.
     «New task» in its header, and an empty install says «Nothing here yet.
     **Give an agent something to do.**» (the gesture is Give).
   - **One word per thing** (binding, applied on every screen): the fence is «territory» on screen («fence» only in code); what is
-    scheduled is an «automation» (never scheduled / recurring / on repeat); the
+    scheduled is an «automation» (never scheduled / recurring / on repeat), and
+    run-once work that must outlive a turn is not one: it is a background
+    shell in the conversation that owns it, which wakes when it ends; the
     ceiling counts «started N times» and queues say «things», never «turns»;
     «Stuck» only for what stopped after its tries, what nobody moves «sits
     untouched»; «Not started», never «Ready»; Start = without you, Open = you go

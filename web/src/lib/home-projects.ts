@@ -156,6 +156,9 @@ export function folderOfRow(i: InboxItem, agents: readonly AgentView[]): string 
     // the conversation's folder, else its agent's
     case 'consoleIdle':
       return i.session.folder ?? agentFolder(i.agentId)
+    // a quiet turn's conversation is keyed by the engine's folder: its agent's
+    case 'quietTurn':
+      return agentFolder(i.agentId)
     case 'closedPlansOpen':
       return oneOf(i.plans.map((p) => p.folder))
     default: {

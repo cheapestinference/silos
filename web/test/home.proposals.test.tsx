@@ -1,8 +1,9 @@
 // An agent's proposals in Needs you: Accept
 // sends the hash of what the row painted and an automation lands on its
-// page; Dismiss leaves; a mission and a command are «Review ›» only — the
+// page; Dismiss leaves; a mission and a crossing are «Review ›» only — the
 // mission's opens its editor preloaded and the save carries the proposal; a
-// command's opens the automation editor on the proposal. A failure comes
+// crossing's opens the automation editor on the proposal. A command is
+// approved only once its sheet (the command whole) is painted. A failure comes
 // back inline and the row returns. Past the budget an agent's proposals fold.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -78,7 +79,7 @@ describe('HomePage — the proposal row', () => {
     render(<HomePage />)
     const inbox = await openNeedsYou()
     fireEvent.click(await within(inbox).findByRole('button', { name: 'Accept' }))
-    expect(mockedApi.proposals.accept).toHaveBeenCalledWith(PID, 'h'.repeat(64))
+    expect(mockedApi.proposals.accept).toHaveBeenCalledWith(PID, 'h'.repeat(64), { run: false })
     await waitFor(() => expect(useStore.getState().page).toEqual({ kind: 'automation', id: 'new-auto' }))
   })
 
@@ -103,7 +104,24 @@ describe('HomePage — the proposal row', () => {
     expect(useStore.getState().page).toBeNull()
   })
 
-  it('a command offers only Review ›, which opens the automation editor on the proposal', async () => {
+  it('a command is approved only once its sheet is painted: Review › until then; «Approve and run» sends the hash and run', async () => {
+    const cmd = { runs: '/usr/bin/true sync', argv: ['/usr/bin/true', 'sync'], in: '/proj', ifFails: 'x', stops: 'y' }
+    mockedApi.board.mockResolvedValue(board([proposalRow({ command: cmd })]))
+    mockedApi.proposals.list.mockResolvedValue([])
+    const first = render(<HomePage />)
+    let inbox = await openNeedsYou()
+    await within(inbox).findByRole('button', { name: 'Review ›' })
+    expect(within(inbox).queryByRole('button', { name: 'Approve' })).toBeNull()
+    first.unmount()
+    mockedApi.proposals.list.mockResolvedValue([view({ words: { title: 'Console readings', command: cmd } })])
+    mockedApi.proposals.accept.mockResolvedValue({ automation: { id: 'new-auto' } as Automation, run: { started: true } })
+    render(<HomePage />)
+    inbox = await openNeedsYou()
+    fireEvent.click(await within(inbox).findByRole('button', { name: 'Approve and run' }))
+    expect(mockedApi.proposals.accept).toHaveBeenCalledWith(PID, 'h'.repeat(64), { run: true })
+  })
+
+  it('a crossing offers only Review ›, which opens the automation editor on the proposal', async () => {
     mockedApi.board.mockResolvedValue(board([proposalRow({ review: true })]))
     render(<HomePage />)
     const inbox = await openNeedsYou()

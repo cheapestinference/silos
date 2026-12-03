@@ -43,10 +43,10 @@ const ZONES = [
   {
     name: 'live-and-home',
     paths: [
-      /^server\/src\/(work-live|board|inbox|conversation-live|digest|heartbeat|doorbell)/,
+      /^server\/src\/(work-live|board|inbox|conversation-live|digest|heartbeat|doorbell|quiet-turns|trash-(door|files|requests)|routes\/trash)/,
       /^web\/src\/lib\/digest\./,
       /^web\/src\/(components\/BackgroundPage|lib\/sidebar-show)/,
-      /^web\/src\/(lib\/(live|home|inbox|vitals)|components\/home\/)/,
+      /^web\/src\/(lib\/(live|home|inbox|vitals|folder-key)|components\/home\/)/,
     ],
     specs: [
       'home-board-views',
@@ -89,6 +89,7 @@ const ZONES = [
     name: 'silos',
     paths: [
       /^server\/src\/silos\/(?!task-flow|turn|plans|executions)/,
+      /^server\/src\/conduct\//,
       /^server\/src\/routes\/silos\.ts$/,
       /^web\/src\/components\/silo\//,
       /^web\/src\/lib\/silo-/,
@@ -99,7 +100,7 @@ const ZONES = [
   {
     name: 'automations',
     paths: [
-      /^server\/src\/(resident|automation|routes\/(automation|heartbeat|proposals)|proposals|skill-accept)/,
+      /^server\/src\/(resident|automation|command-run|routes\/(automation|heartbeat|proposals|trash)|proposals|skill-accept|trash-(door|files|requests))/,
       /^web\/src\/(components\/(Automation|automation\/)|lib\/automations)/,
     ],
     specs: ['automation-editor', 'templates', 'proactive', 'mission', 'inbox'],
@@ -151,11 +152,11 @@ const ZONES = [
   {
     name: 'agent-page',
     paths: [
-      /^web\/src\/components\/(agent\/|AgentPage|ProjectPage|knows\/|ArtifactsBlock|RolePack)/,
-      /^web\/src\/(lib\/agent-tabs|lib\/owners|lib\/origin-filter|lib\/owner-caption|hooks\/useNewMessages)\.ts$/,
+      /^web\/src\/components\/(agent\/|limits\/|AgentPage|ProjectPage|knows\/|ArtifactsBlock|RolePack)/,
+      /^web\/src\/(lib\/agent-tabs|lib\/proactive|lib\/owners|lib\/origin-filter|lib\/owner-caption|hooks\/useNewMessages)\.ts$/,
       /^web\/src\/components\/(OwnerFilter|OwnerLabel)\.tsx$/,
-      /^web\/src\/lib\/(project-reach|loaded-at-start|loads-view|loads-places|here-tools|loads-weight|loads-check-view|memory-rows)\.ts$/,
-      /^server\/src\/(memory-service|folder-instructions|routes\/files\.ts$|knows|skill-states|role-pack|role-plugin|agent-tools|artifacts|plugin-enablement|folder-loads|folder-personal|folder-instruction-places|picomatch\.d\.ts$|loads-check|loads-scopes|loads-bulk|conversation-places|tool-health|start-health|switch-proof|harnesses\/claude-code\/(loads\/|local-settings|personal-instructions|instruction-places|instructions)|harnesses\/opencode\/(loads|launch-entries|global-config)\.ts$|routes\/agents\.ts$|control\.ts$|routes\/skills\.ts$|complete-service\.ts$|routes\/workspace\.ts$|routes\/role-packs\.ts$|context-(service|news)\.ts$)/,
+      /^web\/src\/lib\/(limits|project-reach|loaded-at-start|loads-view|loads-places|here-tools|loads-weight|loads-check-view|memory-rows)\.ts$/,
+      /^server\/src\/(memory-service|folder-instructions|routes\/files\.ts$|knows|skill-states|role-pack|role-plugin|agent-tools|artifacts|plugin-enablement|folder-loads|folder-personal|folder-instruction-places|picomatch\.d\.ts$|loads-check|loads-scopes|loads-bulk|conversation-places|tool-health|start-health|switch-proof|harnesses\/claude-code\/(loads\/|local-settings|personal-instructions|instruction-places|instructions)|harnesses\/opencode\/(loads|launch-entries|global-config)\.ts$|routes\/agents\.ts$|control\.ts$|limits-store\.ts$|limits\.ts$|routes\/limits\.ts$|routes\/skills\.ts$|complete-service\.ts$|routes\/workspace\.ts$|routes\/role-packs\.ts$|context-(service|news)\.ts$)/,
     ],
     specs: ['dossier', 'mission', 'knows-drawer', 'artifacts', 'role-pack', 'proactive', 'vault'],
   },
@@ -176,7 +177,7 @@ const ZONES = [
   { name: 'real-console-machinery', paths: [/^server\/src\/(terminal-service|console-palette)\.ts$/], specs: [] },
   {
     name: 'console-and-task-routes',
-    paths: [/^server\/src\/routes\/console\.ts$/],
+    paths: [/^server\/src\/routes\/console\.ts$/, /^server\/src\/escalation\//],
     specs: ['tasks', 'task-feed', 'task-keyboard', 'task-link', 'task-mode', 'task-navigation', 'new-task', 'give', 'answer-gesture', 'task-fit', 'hierarchy'],
   },
   {

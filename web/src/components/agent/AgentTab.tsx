@@ -55,6 +55,7 @@ import type { AgentView } from '../../lib/types'
 import type { Tab } from '../../store'
 import { agentTabs, agentToolsFigure, AGENT_TAB_FACET, type AgentSectionId } from '../../lib/agent-tabs'
 import { tabSignal } from './tab-signal'
+import { countsAsLoaded } from '../../lib/knows'
 
 export type AgentFocus = 'memory' | 'vault' | 'control' | 'who' | 'skills' | 'context' | 'mission' | 'loaded' | 'tools' | 'inbox' | null
 
@@ -180,7 +181,7 @@ export function AgentTab({ agent, focus = null }: { agent: AgentView; focus?: Ag
   const deliverables = src.context?.agent.length ?? 0
   const shared = src.context?.shared.length ?? 0
   const working = src.produced?.length ?? 0
-  const activeSkills = (src.catalog ?? []).filter((s) => (s.state ?? 'active') === 'active').length
+  const activeSkills = (src.catalog ?? []).filter(countsAsLoaded).length
   const projectName = agent.folder ? agent.folder.slice(agent.folder.lastIndexOf('/') + 1) : null
   const live = agent.sessions.some((s) => s.live)
   // what it loads: its own servers and, where its folder is a project, the

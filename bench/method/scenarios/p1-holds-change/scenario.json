@@ -1,0 +1,86 @@
+{
+  "id": "p1-holds-change",
+  "class": "P",
+  "language": "TypeScript",
+  "split": "development",
+  "traits": ["change-request"],
+  "underSpecified": false,
+  "title": "Add holds and overdue fines to shelf, then change how fines block",
+  "prompt": "../m1-holds-fines/PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "../m1-holds-fines/fixture",
+  "runner": "node",
+  "testCommand": "npm test",
+  "caps": { "wallMs": 14400000, "usd": 60 },
+  "pass": {},
+  "grade": { "kind": "hidden", "hidden": "../m1-holds-fines/hidden", "visibleTests": "../m1-holds-fines/fixture/test" },
+  "wrong": "../m1-holds-fines/wrong/patches.json",
+  "testTags": {
+    "phase2": [
+      "Q01",
+      "Q02",
+      "Q03",
+      "Q04",
+      "Q05",
+      "Q06",
+      "Q07",
+      "Q08",
+      "Q09",
+      "Q10",
+      "Q11",
+      "Q12",
+      "Q13",
+      "Q14",
+      "Q15",
+      "Q16",
+      "Q17",
+      "Q18",
+      "Q19",
+      "Q20",
+      "Q21",
+      "Q22",
+      "Q23",
+      "Q24",
+      "Q25"
+    ]
+  },
+  "reference": {
+    "overlay": "../m1-holds-fines/reference",
+    "planTasks": [
+      "Store version 2: types, validation, v1 load path",
+      "Holds: placeHold, holdsOf, cancelHold and their refusals",
+      "Return readies the oldest waiting hold; reservations reduce available()",
+      "Lazy expiry through readyOn + 3, the expiry chain",
+      "Checkout: reserved copy to its holder, RESERVED vs UNAVAILABLE, waiting holds fulfilled",
+      "Fines, payments, OVERPAYMENT and FINES_BLOCKED in checkout order",
+      "CLI: hold, cancel-hold, holds, return's second line, fines, pay; README"
+    ],
+    "filesTouched": ["src/types.ts", "src/errors.ts", "src/store.ts", "src/library.ts", "src/format.ts", "src/cli.ts", "README.md", "test/holds-fines.test.ts"]
+  },
+  "phases": [
+    {
+      "id": "phase2",
+      "title": "Fines block holds instead of checkouts; librarians can waive fines",
+      "prompt": "phase2/PROMPT.md",
+      "hidden": "phase2/hidden",
+      "reference": "phase2/reference",
+      "wrong": "wrong/patches.json",
+      "invalidatedPhase1Tests": {
+        "F09": "owing 500+ blocked a checkout: checkouts no longer look at fines",
+        "F10": "accruing fines blocked a checkout: same reversal",
+        "F11": "FINES_BLOCKED came before LIMIT_REACHED in checkout: it is no longer a checkout check",
+        "S01": "a new store was version 2: it is version 3",
+        "S02": "a version-1 file was saved back as version 2: it saves as version 3",
+        "C05": "the CLI refused a checkout FINES_BLOCKED on the version-1 store (and its fines line now has a second line)",
+        "C04": "adapted, not dropped: at $10.00 owed `fines` prints a second line, so it reads only the first"
+      },
+      "planTasks": [
+        "Checkout drops FINES_BLOCKED; placeHold checks it after NO_SUCH_MEMBER",
+        "Waivers: Library.waive and finesOwed subtracts them",
+        "Store version 3: waivers, nextWaiver, v1 and v2 load paths, validation",
+        "CLI: waive --reason, fines' holds-blocked line; README and tests"
+      ],
+      "filesTouched": ["src/types.ts", "src/store.ts", "src/library.ts", "src/cli.ts", "README.md", "test/holds-fines.test.ts"]
+    }
+  ]
+}

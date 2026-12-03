@@ -12,14 +12,13 @@ import { join } from 'node:path'
 import { TranscriptAccumulator, conversationalMessage, type AccumulatorState } from './parser.js'
 import { sliceLines, sliceWholeFile, releaseLoop, SLICE_BYTES } from '../../jsonl-lines.js'
 import { ContextAccumulator } from './context.js'
-import { isEphemeralFolder } from '../../ephemeral.js'
-import type { SessionMeta, TranscriptTurn, SessionContext, DiskSubagent } from '../../types.js'
+import { ephemeralRoots, isEphemeralFolder } from '../../ephemeral.js'
+import type { SessionMeta, TranscriptTurn, SessionContext, DiskSubagent, ServedAtStart } from '../../types.js'
 import type { FileBackedReader, SessionRef, SessionToolCalls, UsageRecord } from '../contract.js'
 import { claudeToolCallsOfLines } from './tool-calls.js'
 import { UsageFileCache, subagentBill } from './usage-records.js'
 import { buriedPath } from './trash.js'
-import { tmpdir } from 'node:os'
-import { mungePath } from '../../agent-registry.js'
+import { projectDirName } from './project-dir.js'
 import { TITLER_TMP_PREFIX } from '../../titler.js'
 import { harnessForId } from '../registry.js'
 import { TOOL_MAX_MS } from '../../work-live.js'
@@ -69,6 +68,11 @@ interface FileState {
   hidden: boolean
   reading: boolean
   frozenCtx: SessionContext | null
+  // the context's served skills and every name it ever listed as served, AS
+  // PUBLISHED (servedOf, servedSkillNames): a transcript re-read from its
+  // start keeps answering its last complete read's
+  servedPub: ServedAtStart | null
+  servedEverPub: readonly string[]
   // this file's cache entry, serialized — null when it changed since (flush
   // re-serializes only those)
   cacheEntry: string | null
@@ -141,7 +145,7 @@ const SUBAGENT_DIR_DEPTH = 3
 // starts a new conversation; old caches never saw the hook record).
 // 26 → 27 — SessionContext gained `fenceRefusals` (tool results the
 // territory fence refused).
-const CACHE_VERSION = 51 // 51: resumedFrom read from Claude Code's derived-from record (via fork) — every transcript re-read so a console's --resume twin joins its thread // 50: context.background — awaited background commands with their labels (the column’s «In the background») // 49: context.start is the NEWEST start's notice (a later start without a failure clears it) // 48: context.start — the start notice (failed servers, sign-ins; a console's authenticate pair kept as ids) // 47: outbound inter-agent messages are kind 'message' // 46: parking tools (Monitor, wakeup, workflow) are not a tool in flight; shells (background commands awaited) // 45: context.pending carries its AskUserQuestion's toolUseId (an answer after a restart closes it) // 44: SessionMeta.console (entrypoint cli — «Open» goes to a console only when the agent has one, §9.2) // 43: 43: the flat .superpowers/sdd/progress.md is no SDD ledger (only <plan>/progress.md) // 42: commands (programs launched) removed — the Uses matrix maps visibility, not activity; envRefs stay // 41: a reply to a session wait closes it by from= too, not only from-name // 40: outbound (SendMessage waits + inter-agent messages sent — proof of life) // 39: planMode + ExitPlanMode plans (c6) // bump = every session's context is re-fed from disk on the next start (27: fenceRefusals — tool calls the territory fence refused) // 28: SessionMeta.harness // 29: OpenCode errored turns close + flags.model // 30: ledger mentions (.superpowers/sdd/**/progress.md) in context.files // 31: SessionMeta.requestedModel (OpenCode) // 32: context/<scope>/** and agent-state mentions in context.files // 33: content activity = allow-list of real records (resume bookkeeping never counts) // 34: allow-list tightened // 35: pending carries every AskUserQuestion question (more, multiSelect) // 36: flags.accountEmail (session_context — the login it last ran on) // 37: commands + envRefs (Bash programs, env var names — Map › Uses) // 38: commands skip heredoc bodies and quoted code
+const CACHE_VERSION = 53 // 53 (t62): context.served — the skills MCP servers served at the latest start (skill-names.ts), and each entry's servedEver // 52 (t61): a message absorbed mid-turn (queued_command attachment) is a turn again — the owner's an interjection, a peer's the third voice; cached turnCount/lastRole/turnOpen re-read // 51: resumedFrom read from Claude Code's derived-from record (via fork) — every transcript re-read so a console's --resume twin joins its thread // 50: context.background — awaited background commands with their labels (the column’s «In the background») // 49: context.start is the NEWEST start's notice (a later start without a failure clears it) // 48: context.start — the start notice (failed servers, sign-ins; a console's authenticate pair kept as ids) // 47: outbound inter-agent messages are kind 'message' // 46: parking tools (Monitor, wakeup, workflow) are not a tool in flight; shells (background commands awaited) // 45: context.pending carries its AskUserQuestion's toolUseId (an answer after a restart closes it) // 44: SessionMeta.console (entrypoint cli — «Open» goes to a console only when the agent has one, §9.2) // 43: 43: the flat .superpowers/sdd/progress.md is no SDD ledger (only <plan>/progress.md) // 42: commands (programs launched) removed — the Uses matrix maps visibility, not activity; envRefs stay // 41: a reply to a session wait closes it by from= too, not only from-name // 40: outbound (SendMessage waits + inter-agent messages sent — proof of life) // 39: planMode + ExitPlanMode plans (c6) // bump = every session's context is re-fed from disk on the next start (27: fenceRefusals — tool calls the territory fence refused) // 28: SessionMeta.harness // 29: OpenCode errored turns close + flags.model // 30: ledger mentions (.superpowers/sdd/**/progress.md) in context.files // 31: SessionMeta.requestedModel (OpenCode) // 32: context/<scope>/** and agent-state mentions in context.files // 33: content activity = allow-list of real records (resume bookkeeping never counts) // 34: allow-list tightened // 35: pending carries every AskUserQuestion question (more, multiSelect) // 36: flags.accountEmail (session_context — the login it last ran on) // 37: commands + envRefs (Bash programs, env var names — Map › Uses) // 38: commands skip heredoc bodies and quoted code
 
 // How often open-turn sessions get their subagents dir stat'ed (see
 // pollSubagentActivity) — well inside the client's LIVE_MS (120 s).
@@ -217,7 +221,7 @@ const lastToolUse = (tail: string): { name: string; detail?: string } | null => 
 
 interface CacheShape {
   version: typeof CACHE_VERSION
-  files: Record<string, { lineOffset: number; mtime: number; size: number; state: AccumulatorState; context: SessionContext }>
+  files: Record<string, { lineOffset: number; mtime: number; size: number; state: AccumulatorState; context: SessionContext; servedEver?: string[] }>
 }
 
 export class ClaudeReader implements FileBackedReader {
@@ -232,14 +236,14 @@ export class ClaudeReader implements FileBackedReader {
   private listed: { rev: number; rows: SessionMeta[] } | null = null
   // one read of a file at a time, at most one more queued (serial)
   private chains = new Map<string, { tail: Promise<unknown>; queued: Promise<unknown> | null }>()
-  // Munged prefix of the OS tmpdir (or null if not applicable) — folders
+  // Munged prefixes of the tmp roots (or null: rule off) — folders
   // hanging off it are ephemeral noise (smokes/scratchpads/repros), joined
   // into the same skip-set as muted.json's folders. See ephemeral.ts.
   constructor(
     private rootDir: string,
     private cachePath: string,
     muted: readonly string[] = [],
-    private ephemeralPrefix: string | null = null,
+    private ephemeralPrefixes: readonly string[] | null = null,
     // <dataDir>/trash: Usage reads a trashed conversation's records there
     // while it is (trash.ts buriedPath) — a past day never changes
     private trashDir: string | null = null,
@@ -279,7 +283,7 @@ export class ClaudeReader implements FileBackedReader {
   // index or resurrect either category.
   private shouldSkip(folder: string): boolean {
     if (this.muted.has(folder)) return true
-    if (this.ephemeralPrefix !== null && isEphemeralFolder(folder, this.ephemeralPrefix)) return true
+    if (this.ephemeralPrefixes !== null && isEphemeralFolder(folder, this.ephemeralPrefixes)) return true
     return false
   }
 
@@ -315,7 +319,7 @@ export class ClaudeReader implements FileBackedReader {
             size: hit.size,
             birthtime: st.birthtimeMs,
             acc: new TranscriptAccumulator(hit.state),
-            ctx: new ContextAccumulator(hit.context),
+            ctx: new ContextAccumulator(hit.context, id, Array.isArray(hit.servedEver) ? hit.servedEver : undefined),
           }
           this.files.set(key, s)
           this.publish(s)
@@ -346,6 +350,24 @@ export class ClaudeReader implements FileBackedReader {
     return this.rev
   }
 
+  // The skills MCP servers served at a conversation's latest start, as
+  // published (contract.ts servedOf) — no copy of the whole context.
+  servedOf(folder: string, id: string): ServedAtStart | null {
+    const s = this.files.get(`${folder}/${id}`)
+    return s?.meta ? s.servedPub : null
+  }
+
+  // Every name any conversation ever listed as served (contract.ts
+  // servedSkillNames), one set kept until the next change (revision).
+  private servedNames: { rev: number; names: ReadonlySet<string> } | null = null
+  servedSkillNames(): ReadonlySet<string> {
+    if (this.servedNames?.rev === this.rev) return this.servedNames.names
+    const names = new Set<string>()
+    for (const s of this.files.values()) for (const n of s.servedEverPub) names.add(n)
+    this.servedNames = { rev: this.rev, names }
+    return names
+  }
+
   // Known by id but not a conversation (see isBookkeepingOnly): list()
   // already leaves it out; the index must not emit it on refresh().
   hidden(folder: string, id: string): boolean {
@@ -372,6 +394,8 @@ export class ClaudeReader implements FileBackedReader {
   private publish(s: FileState): void {
     if (s.reading) return
     s.frozenCtx = null
+    s.servedPub = s.ctx.served
+    s.servedEverPub = s.ctx.servedEver
     s.meta = this.metaOf(s)
     s.hidden = isBookkeepingOnly(s)
     this.rev++
@@ -449,7 +473,7 @@ export class ClaudeReader implements FileBackedReader {
       if (rewritten) {
         s.lineOffset = 0
         s.acc = new TranscriptAccumulator()
-        s.ctx = new ContextAccumulator()
+        s.ctx = new ContextAccumulator(undefined, s.id)
       }
       const target = s
       const { acc, ctx } = target
@@ -545,11 +569,12 @@ export class ClaudeReader implements FileBackedReader {
   // ephemeral folder the index never lists, so they are read here by name:
   // <root>/<munged tmp>/<id>.jsonl, folders touched since `sinceMs`.
   async silosOwnUsage(sinceMs: number): Promise<UsageRecord[]> {
-    const prefix = mungePath(join(tmpdir(), TITLER_TMP_PREFIX))
+    // every form the tmp folder is recorded under (ephemeral.ts: /private/var/… on macOS)
+    const prefixes = ephemeralRoots().map((root) => projectDirName(join(root, TITLER_TMP_PREFIX)))
     const out: UsageRecord[] = []
     const dirs = await readdir(this.rootDir, { withFileTypes: true }).catch(() => [])
     for (const d of dirs) {
-      if (!d.isDirectory() || !d.name.startsWith(prefix)) continue
+      if (!d.isDirectory() || !prefixes.some((p) => d.name.startsWith(p))) continue
       const dirPath = join(this.rootDir, d.name)
       const st = await stat(dirPath).catch(() => null)
       if (!st || st.mtimeMs < sinceMs) continue
@@ -575,22 +600,14 @@ export class ClaudeReader implements FileBackedReader {
       const l = out.get(dir)
       if (l && !l.includes(id)) l.push(id)
     }
-    // the folder key of a path: every character outside [A-Za-z0-9] is '-' (mungePath is its '/' and '.' half)
-    const byKey = new Map(
-      dirs.flatMap(
-        (d) =>
-          [
-            [mungePath(d), d],
-            [d.replace(/[^A-Za-z0-9]/g, '-'), d],
-          ] as Array<[string, string]>,
-      ),
-    )
+    // the folder key of a path (project-dir.ts)
+    const byKey = new Map(dirs.map((d) => [projectDirName(d), d] as [string, string]))
     for (const m of this.list()) {
       const d = byKey.get(m.folder)
       if (d) add(d, m.id)
     }
-    for (const key of new Set([mungePath(project), project.replace(/[^A-Za-z0-9]/g, '-')])) {
-      const base = join(this.rootDir, key)
+    {
+      const base = join(this.rootDir, projectDirName(project))
       for (const e of await readdir(base, { withFileTypes: true }).catch(() => [])) {
         if (!e.isDirectory()) continue
         const sub = join(base, e.name, 'subagents')
@@ -845,7 +862,14 @@ export class ClaudeReader implements FileBackedReader {
       if (!s.meta) continue
       if (s.cacheEntry === null) {
         if (s.reading) continue // its previous entry was dropped with the change: the next flush has it
-        const entry: CacheShape['files'][string] = { lineOffset: s.lineOffset, mtime: s.mtime, size: s.size, state: s.acc.state, context: s.ctx.state }
+        const entry: CacheShape['files'][string] = {
+          lineOffset: s.lineOffset,
+          mtime: s.mtime,
+          size: s.size,
+          state: s.acc.state,
+          context: s.ctx.state,
+          ...(s.servedEverPub.length > 0 ? { servedEver: [...s.servedEverPub] } : {}),
+        }
         s.cacheEntry = JSON.stringify(entry)
         if (++fresh % FLUSH_BATCH === 0) await releaseLoop()
       }
@@ -859,8 +883,8 @@ export class ClaudeReader implements FileBackedReader {
 
 /** The index with Claude Code as its fallback reader — what index.ts builds,
  *  minus the extra readers it adds after. */
-export function claudeSessionIndex(root: string, cachePath: string, muted?: readonly string[], ephemeralPrefix?: string | null): SessionIndex {
-  return new SessionIndex(new ClaudeReader(root, cachePath, muted, ephemeralPrefix))
+export function claudeSessionIndex(root: string, cachePath: string, muted?: readonly string[], ephemeralPrefixes?: readonly string[] | null): SessionIndex {
+  return new SessionIndex(new ClaudeReader(root, cachePath, muted, ephemeralPrefixes))
 }
 
 // A transcript with no timestamped record, no turns and nothing queued is
@@ -905,11 +929,13 @@ function blankState(folder: string, id: string): FileState {
     subTracks: new Map(),
     birthtime: 0,
     acc: new TranscriptAccumulator(),
-    ctx: new ContextAccumulator(),
+    ctx: new ContextAccumulator(undefined, id),
     meta: null,
     hidden: false,
     reading: false,
     frozenCtx: null,
+    servedPub: null,
+    servedEverPub: [],
     cacheEntry: null,
   }
 }

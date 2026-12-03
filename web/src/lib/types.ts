@@ -36,7 +36,7 @@ export interface Turn {
   thinking?: string
   toolUses?: ToolUseDetail[]
   outputTokens?: number
-  interjection?: boolean // rescued from inside a tool_result — a message sent while a turn was in progress
+  interjection?: boolean // the owner's message sent while a turn was in progress (the engine's queued_command record, or an older transcript's tool_result)
   compact?: boolean // a compaction marker-turn (entry isCompactSummary:true), text always ''
   synthetic?: boolean // a harness notice (message.model="<synthetic>") — a system band, not prose
   durationMs?: number // a receipt marker-turn (the CLI's system/turn_duration entry), text always ''
@@ -135,6 +135,9 @@ export interface SessionView {
   subToolSince?: number
   // ms the newest background command it awaits started (server: SessionMeta.shellSince)
   shellSince?: number
+  // a process of the conversation still runs for the command it awaits
+  // (server: SessionView.shellAlive) — lifts SHELL_MAX_MS (lib/live.ts)
+  shellAlive?: true
   // transcript birthtime ms — when this conversation started (baseline for
   // "new in this conversation"). Absent when the filesystem reports none.
   startedAt?: number
@@ -361,6 +364,8 @@ export interface AgentView {
   // the proactive setting as stored: present ⇒ the
   // owner chose it; whether it does rounds now is positionNow's
   proactive?: ProactiveSetting
+  // «Apply its proposals without asking me» — the owner's trust; absent = off
+  trustProposals?: true
   // GET /api/agents and /api/overview: the DERIVED control right now
   controlNow?: Control
   // …and the derived position of the three-way switch
@@ -1078,7 +1083,8 @@ export interface PushDeviceView {
 // silo standard's urgency; a row that can be Seen carries `ack`, posted back
 // as is (POST /api/needs-you/ack) — Seen means «this version».
 export type InboxUrgency = 'blocking' | 'due' | 'routine'
-export type InboxAckKind = 'escalated' | 'run' | 'mission' | 'message' | 'limit' | 'tasksStalled' | 'ownTurns' | 'cut' | 'audit' | 'spend' | 'consoleIdle'
+export type InboxAckKind =
+  'escalated' | 'run' | 'mission' | 'message' | 'limit' | 'tasksStalled' | 'ownTurns' | 'cut' | 'audit' | 'spend' | 'consoleIdle' | 'quietTurn'
 export interface InboxAck {
   kind: InboxAckKind
   key: string
@@ -1206,6 +1212,20 @@ export type InboxRow = InboxRowBase &
         keys: string[]
         heldSince: string
       }
+    // an unattended turn gone quiet (server quiet-turns.ts): its slot given
+    // back, never cancelled — one `due` row per conversation; doors: the
+    // conversation, Stop it (its turn), Seen
+    | {
+        kind: 'quietTurn'
+        agentId: string
+        session: { id: string; folder: string }
+        turnId: string
+        what: string
+        minutes: number
+        since: string
+        task?: string
+        automation?: string
+      }
     // a task waiting on an agent Silos does not
     // carry the question to (no linked ask in reach): the owner relays it — one
     // `due` row per task, door the task
@@ -1319,6 +1339,9 @@ export interface SiloDescriptor {
   lineup?: SiloLineup | null
   // a recommended silo: what uninstalling it gives up, in one sentence
   loses?: string | null
+  // the active silos that cannot work without this one: they stop with its
+  // uninstall (server native.ts `needs` — Task mode needs Plans)
+  stops?: SiloStops[]
   // the server's words refusing any submission of this id — a dimension
   // Silos still serves natively; the page then offers no door
   native?: string | null
@@ -1327,12 +1350,42 @@ export interface SiloDescriptor {
   relations?: SiloRelationDecl[]
   tree?: { view: string; relation: string } | null
   lens?: { over: string; label: string | null; relation: string; by: string } | null
+  // what it tells your agents (spec.conduct), slot by slot
+  conduct?: SiloConductView[]
 }
 export interface SiloRelationDecl {
   name: string
   from: string
   to: string
   acyclic: boolean
+}
+// What a silo tells agents in one conduct slot (server installer.ts
+// ConductView) — the silo's page and the install dialog paint it
+export interface SiloConductView {
+  slot: string
+  says: string
+  reaches: string
+  points: Array<{ point: string; says: string; text: string; chars: number; cap: number; before: string | null }>
+  protocol: { chars: number; cap: number } | null
+  readers: { all: boolean; agents: string[] }
+  inForce: string[]
+  replaces: { silo: string; name: string } | null
+  others: Array<{ silo: string; name: string }>
+  first: boolean
+  off: boolean
+  measured: (ConductRecord & { protocol?: ConductRecord }) | null
+  missing: Array<{ word: string; stops: string }>
+  clash?: { with: string[]; default: 'keep' }
+}
+// How a set of conduct words was measured (spec.conduct[].measured): the
+// control runs behind them, or `unmeasured` — why they never were
+export interface ConductRecord {
+  against?: string
+  cell?: string
+  model?: string
+  source?: string
+  unmeasured?: string
+  scenarios?: Array<{ id: string; n: number; controlN?: number; control: number; treatment: number }>
 }
 // GET /api/silos/:id/relations/:name — the edges the owner drew; `note`: an
 // end archived or deleted since (kept in the file, out of every chain)
@@ -1408,6 +1461,11 @@ export interface SiloUninstalled {
   loses?: string | null
 }
 export type SiloLineup = 'recommended' | 'optional'
+export interface SiloStops {
+  id: string
+  name: string
+  loses: string | null
+}
 // GET /api/silos/:id/records — mirrors of silos/views.ts (the list page).
 export interface SiloStateWord {
   value: string
@@ -1768,6 +1826,7 @@ export interface SiloConsequences {
     // an update does to it (null on an install, or when it stays the same).
     // name/light/dark null = an update that drops the look
     look?: { name: string | null; light: Record<string, string> | null; dark: Record<string, string> | null; says: string; change: string | null } | null
+    conduct?: SiloConductView[]
   }
 }
 // POST /api/silos/:id/record/message — the message waits in each producer's
@@ -1927,7 +1986,7 @@ export type SkillSeen = 'other-folder' | 'plugin-off' | 'name-only'
 export interface SkillCatalogEntry {
   name: string
   description?: string
-  source?: 'project' | 'user' | 'plugin' | 'silos' | 'account'
+  source?: 'project' | 'user' | 'plugin' | 'silos' | 'account' | 'mcp'
   shadowed?: string
   state?: 'active' | 'held' | 'available' | 'seen'
   plugin?: string
@@ -1948,6 +2007,22 @@ export interface SkillCatalogEntry {
   origin?: { on: boolean; switches?: true; decidedBy?: { file: string; key: string } | 'home' }
   /** «Where it loads» (spec scopes T9): one line per place, broadest first — absent where the engine declares none */
   at?: SkillLine[]
+  /** source 'mcp': the server that serves it — its Tools row (`key`), or, when no row takes it, its id and the known names that share it */
+  server?:
+    | { key: string; label: string; owner: LoadsRow['origin']['owner']; carrier: string; login?: string | null }
+    | { key: null; id: string; candidates: string[]; engine: string }
+  /** source 'mcp': how it was read — one start's time (ms), surface and login */
+  read?: LoadsServedRead
+  /** source 'mcp': which surfaces listed any of its server's skills here */
+  modes?: ('console' | 'chat')[]
+  /** source 'mcp', asked for one conversation: whether its latest start listed it (absent: no start yet) */
+  here?: 'listed' | 'not-listed'
+}
+/** How a server's served skills were read (server harnesses/contract.ts LoadsServedRead). */
+export interface LoadsServedRead {
+  at: number
+  mode: 'console' | 'chat' | null
+  login: string | null
 }
 export type SkillPosition = 'on' | 'name-only' | 'off'
 /** A skill's copy, by where it comes from (a mirror of LoadsSkillCopy). */
@@ -2223,7 +2298,9 @@ export interface CommandRun {
   kind: 'command'
   argv: string[] // exec'd directly, no shell; $SILOS_AGENT_STATE expands
   cwd?: string // default the agent's folder
-  timeoutMs?: number // default 10 min, at most 60
+  // a number of ms (no ceiling), 'none' (no limit here), or absent: it
+  // follows the place — none for what you set up, 30 min for an agent's own
+  timeoutMs?: number | 'none'
   onFailure: 'inbox' | 'agent'
   okCodes?: number[] // default [0]
 }
@@ -2257,8 +2334,13 @@ export interface Automation {
   lastRunError?: string
   // paused by the platform (not by a person) — see Automation.autoPaused
   autoPaused?: boolean
-  // materialized from an agent's responsibility, not created by a person
-  origin?: 'agent'
+  // not created by a person: an agent's heartbeat, its own recurring work, a
+  // role pack's (server/src/automations-types.ts)
+  origin?: 'heartbeat' | 'self' | 'pack'
+  // the conversations that authored it: the one whose think turn created
+  // it, the one whose proposal the owner accepted (session ids)
+  createdIn?: { run: string; session: string }
+  proposedIn?: string
   // what its runs run on — the pair Run on pins (provider '' never travels:
   // absent = the agent's own); absent = the agent's default
   runsOn?: { provider?: string; model?: string }
@@ -2493,6 +2575,8 @@ export interface LoadsRow {
   replacedBy?: string
   detail?: string
   carries?: LoadsCarries
+  /** a server's or connector's: the skills a start listed as served by it (server contract LoadsServed) */
+  served?: { skills: { name: string; skill: string; description?: string }[]; read: LoadsServedRead; modes: ('console' | 'chat')[] }
   /** a server's or connector's health: the newest status reading that
    *  lists it (harnesses/contract.ts LoadsHealth) */
   health?: LoadsHealth
@@ -2902,6 +2986,8 @@ export interface StartedWithPart {
   item?: string
   /** the plugin it comes with (shown name) */
   group?: string
+  /** the silos whose words it carries — named, each a door to its page */
+  silos?: Array<{ id: string; name: string }>
 }
 export interface StartedWith {
   totalTokens: number | null
@@ -3140,8 +3226,17 @@ export type SealRowView = { id: string; at: string } & (
   | { kind: 'sessionsReset' }
   | { kind: 'pluginAppeared'; agentId: string; files: Array<{ path: string; held: string }>; byHold?: true }
   | { kind: 'pluginChanged'; agentId: string; paths: string[]; version: string; edited?: string[] }
-  | { kind: 'configChanged'; folder: string | null; files: string[]; agentIds: string[]; record?: true }
-  | { kind: 'enginePlugins'; change: 'installed' | 'removed'; plugins: string[] }
+  | { kind: 'configChanged'; folder: string | null; files: string[]; agentIds: string[]; record?: true; retired?: true }
+  | {
+      kind: 'enginePlugins'
+      change: 'installed' | 'removed' | 'moved'
+      plugins: string[]
+      cause?: 'dependency' | 'delisted' | 'version'
+      marketplace?: string
+      selfUpdating?: false | null
+      moves?: Array<{ plugin: string; from: string; to: string }>
+      unwatchable?: true
+    }
 )
 
 // what the engine changed in its own configuration (server seals.ts PageLine):
@@ -3149,11 +3244,46 @@ export type SealRowView = { id: string; at: string } & (
 // another version — Settings › Engines' quiet list, never Needs you
 export type EnginePageLine =
   | { kind: 'engineKeys'; at: string; file: string; folder: string; agentIds: string[]; keys: string[] }
-  | { kind: 'pluginVersion'; at: string; plugin: string; from: string; to: string; text: string }
+  | {
+      kind: 'pluginVersion'
+      at: string
+      plugin: string
+      from: string
+      to: string
+      text: string
+      plugins?: string[]
+      marketplace?: string
+      event?: 'dependency' | 'delisted' | 'selfUpdating'
+    }
 
 // proposals — mirror of server/src/proposals.ts + proposals-view.ts (no logic)
-export type ProposalKind = 'automation' | 'skill' | 'mission'
+export type ProposalKind = 'automation' | 'skill' | 'mission' | 'trash'
 export type ProposalState = 'pending' | 'accepted' | 'dismissed' | 'expired'
+// (S5) an automation that runs a command, every word whole (server/src/proposals-view.ts CommandWords)
+export interface ProposalCommandWords {
+  runs?: string
+  argv?: string[]
+  in?: string
+  ifFails?: string
+  stops?: string
+  okCodes?: string
+  check?: string
+  checkIn?: string
+}
+// a request to move something to the trash (server/src/trash-door.ts TrashWords):
+// `path` is C once the owner's resolve ran, else the path as asked
+export interface TrashWords {
+  path: string
+  asked: string
+  askedAs?: string
+  resolved: boolean
+  c?: string
+  type?: 'file' | 'dir' | 'link'
+  private: boolean
+  where: string
+  note?: string
+  size?: number | null
+}
 export interface ProposalWords {
   title: string
   brake?: string
@@ -3162,6 +3292,26 @@ export interface ProposalWords {
   readOutside?: string
   crosses?: string
   skillOf?: string
+  command?: ProposalCommandWords
+  oncePassed?: string
+  trash?: TrashWords
+  private?: true
+}
+// Settings › Maintenance › Trashed files (server routes/trash.ts GET /api/trash/files)
+export interface TrashedFile {
+  id: string
+  path: string
+  name: string
+  type: 'file' | 'dir' | 'link'
+  by: string
+  byName: string
+  at: string
+  session?: string
+  sessionFolder?: string
+  how: 'own' | 'approved' | 'desk'
+  reason: string
+  keptUntil: string
+  changed?: true
 }
 export type ProposalDiffLine = [' ' | '+' | '-', string]
 export interface ProposalView {

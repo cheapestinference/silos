@@ -59,7 +59,7 @@ function world(opts: { engineRefusal?: () => string | null; stalled?: () => Map<
   let now = T0
   let tasks: Array<Record<string, unknown>> = []
   const turns: Turn[] = []
-  const store = opts.store ?? new TaskModeStore(base)
+  const store = opts.store ?? new TaskModeStore(base, undefined, () => now)
   const deps: TaskModeDeps = {
     store,
     plans: () => ({ reading: readingOf(tasks) }),

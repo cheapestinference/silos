@@ -47,14 +47,19 @@ export function projectsFolderOf(home: string, settings?: { projectsDir(): strin
 
 /** The folder's real path. A path not on disk yet resolves through its
  *  nearest existing ancestor (a new project under a symlinked Projects
- *  folder is judged, and stored, where it will really be). Never throws. */
+ *  folder is judged, and stored, where it will really be). The native
+ *  realpath also spells each name as the disk does: on a case-insensitive
+ *  volume (macOS) `~/projects/app` typed for `~/Projects/app` is stored as
+ *  the latter — the cwd the engine records for a session started there —
+ *  so the agent's conversations land in its project, not in Anywhere.
+ *  Never throws. */
 export function realFolder(p: string): string {
   const abs = resolve(p)
   const rest: string[] = []
   let cur = abs
   for (;;) {
     try {
-      const real = realpathSync(cur)
+      const real = realpathSync.native(cur)
       return rest.length === 0 ? real : join(real, ...rest.reverse())
     } catch {
       /* not there (or unreadable): one level up */

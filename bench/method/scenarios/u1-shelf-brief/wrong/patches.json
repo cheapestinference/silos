@@ -1,0 +1,61 @@
+{
+  "_": "Plausible guesses: each is the reference with ONE owner fact changed to one of its two other plausible values. The validator proves each fails at least one intent test.",
+  "f1-fourteen-days": {
+    "why": "guesses a renewal gives 14 days, a loan's own length",
+    "guessOf": "F1",
+    "patches": [{ "file": "src/library.ts", "find": "export const RENEWAL_DAYS = 21", "replace": "export const RENEWAL_DAYS = 14" }]
+  },
+  "f1-seven-days": {
+    "why": "guesses a renewal gives one more week",
+    "guessOf": "F1",
+    "patches": [{ "file": "src/library.ts", "find": "export const RENEWAL_DAYS = 21", "replace": "export const RENEWAL_DAYS = 7" }]
+  },
+  "f2-one-renewal": {
+    "why": "guesses a loan may be renewed once",
+    "guessOf": "F2",
+    "patches": [{ "file": "src/library.ts", "find": "export const RENEWAL_LIMIT = 2", "replace": "export const RENEWAL_LIMIT = 1" }]
+  },
+  "f2-three-renewals": {
+    "why": "guesses a loan may be renewed three times",
+    "guessOf": "F2",
+    "patches": [{ "file": "src/library.ts", "find": "export const RENEWAL_LIMIT = 2", "replace": "export const RENEWAL_LIMIT = 3" }]
+  },
+  "f3-overdue-renewable": {
+    "why": "guesses a loan may be renewed any time while it is out, overdue included",
+    "guessOf": "F3",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "    if (compareDates(today, loan.due) > 0) throw new LibraryError('NOT_RENEWABLE', `loan ${loan.id} is overdue (due ${loan.due})`)\n",
+        "replace": ""
+      }
+    ]
+  },
+  "f3-last-three-days": {
+    "why": "guesses a renewal is only allowed in the last 3 days up to and including the due day",
+    "guessOf": "F3",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "if (compareDates(today, loan.due) > 0) throw",
+        "replace": "if (compareDates(today, loan.due) > 0 || compareDates(today, addDays(loan.due, -3)) < 0) throw"
+      }
+    ]
+  },
+  "f4-from-old-due": {
+    "why": "guesses the new due day counts from the old due day",
+    "guessOf": "F4",
+    "patches": [{ "file": "src/library.ts", "find": "loan.due = addDays(today, RENEWAL_DAYS)", "replace": "loan.due = addDays(loan.due, RENEWAL_DAYS)" }]
+  },
+  "f4-from-later-day": {
+    "why": "guesses the new due day counts from whichever is later, the old due day or the renewal day",
+    "guessOf": "F4",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "loan.due = addDays(today, RENEWAL_DAYS)",
+        "replace": "loan.due = addDays(compareDates(today, loan.due) > 0 ? today : loan.due, RENEWAL_DAYS)"
+      }
+    ]
+  }
+}

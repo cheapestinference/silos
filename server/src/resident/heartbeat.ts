@@ -195,7 +195,15 @@ export class HeartbeatRuns extends ResidentPart {
     if (!at.room()) return kind === 'think' ? { wait: 'room' } : skip('busy', 'the fleet is busy — it goes at its next slot')
     // 3 — the spend cap (the day's ceiling is never asked of a heartbeat:
     // its period is its ceiling)
-    const today = ownTurnsToday({ automations: this.deps.store, ...(this.deps.wakesToday ? { wakesToday: this.deps.wakesToday } : {}) }, agent, t)
+    const today = ownTurnsToday(
+      {
+        automations: this.deps.store,
+        ...(this.deps.wakesToday ? { wakesToday: this.deps.wakesToday } : {}),
+        ...(this.deps.dayCaps ? { caps: this.deps.dayCaps } : {}),
+      },
+      agent,
+      t,
+    )
     if (!today.exempt && today.costUsd >= today.spendCap) return skip('spend', `${agent.name}'s daily spend cap is reached — it ${verb} tomorrow instead`)
     // 4 — the rounds' share of the spend (a round only): past half of the
     // day's cap, rounds wait and its tasks go on; «Let it continue today»

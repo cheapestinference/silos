@@ -1,0 +1,3 @@
+# the pinned upstream clone (fetch-upstream.sh) and any run output written here
+/.upstream/
+/runs/

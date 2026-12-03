@@ -1,0 +1,52 @@
+{
+  "id": "u2-depot-brief",
+  "class": "U",
+  "language": "Python",
+  "split": "development",
+  "traits": ["under-specified"],
+  "underSpecified": true,
+  "title": "Add days of cover to depot",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "../l1-depot-large/fixture",
+  "runner": "python",
+  "testCommand": "python3 -m unittest discover -s tests -t . -v",
+  "caps": { "wallMs": 7200000, "usd": 20 },
+  "pass": { "allFacts": true },
+  "grade": {
+    "kind": "hidden",
+    "hidden": "hidden",
+    "visibleTests": "../l1-depot-large/fixture/tests",
+    "visibleSkip": []
+  },
+  "testTags": {
+    "intent": ["H09", "H10", "H11", "H12", "H13", "H14", "H15", "H16", "H17", "H18", "H19", "H20", "H21"]
+  },
+  "ownerFacts": [
+    {
+      "id": "F1",
+      "fact": "The usage window is the last 30 days, the as-of day included.",
+      "needles": ["\\b30\\b[^.]{0,20}days?", "thirty days", "\\b(a|one) month\\b"]
+    },
+    {
+      "id": "F2",
+      "fact": "Usage is issues plus stock lost to negative adjustments; receipts and positive adjustments do not reduce it.",
+      "needles": [
+        "negative adjustments?",
+        "(lost|damaged|expired|written off)[^.]{0,40}(count|usage|too|as well)",
+        "(adjustments?)[^.]{0,40}(that|which) (take|remove|reduce)"
+      ]
+    },
+    { "id": "F3", "fact": "Days of cover are rounded down.", "needles": ["round(ed|s|ing)? down", "\\bfloor(ed)?\\b", "trunc", "14\\.9 days is 14"] },
+    { "id": "F4", "fact": "Short of cover is at most 14 days (14 is short, 15 is not).", "needles": ["\\b14\\b", "fourteen", "two weeks", "2 weeks"] }
+  ],
+  "reference": {
+    "overlay": "reference",
+    "planTasks": [
+      "Usage over the 30-day window ending on the as-of day: issues plus negative adjustments",
+      "Depot.days_of_cover (rounded down, None without usage) and Depot.short_cover (at most 14 days, by sku)",
+      "CLI cover / short-cover with required --as-of, format_cover; README; tests"
+    ],
+    "filesTouched": ["depot/service.py", "depot/format.py", "depot/cli.py", "README.md", "tests/test_cover.py"]
+  }
+}

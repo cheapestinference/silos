@@ -1,6 +1,7 @@
 // RunsOnCard.tsx — what the agent runs on, the second card of its Settings:
 // its engine, model, provider, the voice it answers in, the folders it
-// works in, and its territory with its token. Read first; Edit swaps the
+// works in, its territory with its token, and whether its proposals wait
+// for the owner (trustProposals). Read first; Edit swaps the
 // editor in for the body, in this card (the values were shown on a
 // «Runs on» sub-tab whose Edit jumped to Identity's form — a value is
 // edited where it is shown). Its territory is switched on its line — the
@@ -77,6 +78,23 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
       setSwitching(false)
     }
   }
+  // the owner's trust in its proposals (agent.trustProposals): on, what it
+  // proposes is applied at once — off, it waits in Needs you as always
+  const [trusting, setTrusting] = useState(false)
+  const [trustError, setTrustError] = useState<string | null>(null)
+  async function setTrust(on: boolean): Promise<void> {
+    setTrusting(true)
+    setTrustError(null)
+    try {
+      await api.agents.update(agent.id, { trustProposals: on })
+      await useStore.getState().loadOverview()
+    } catch (e) {
+      setTrustError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setTrusting(false)
+    }
+  }
+  const trusted = agent.trustProposals === true
   const term = 'text-[12px] text-ink-3'
   const value = 'min-w-0 text-[13px] text-ink'
 
@@ -216,6 +234,30 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                 </dd>
               </>
             ) : null}
+            <dt className={term}>Proposals</dt>
+            <dd className={value} data-testid="runs-on-trust">
+              {trusted ? <span className="text-terracotta">Applied without asking</span> : 'Wait for you'}
+              {' · '}
+              <button
+                type="button"
+                disabled={trusting}
+                onClick={() => void setTrust(!trusted)}
+                data-testid="runs-on-trust-switch"
+                className="text-[12px] text-ink-2 hover:text-terracotta disabled:opacity-50"
+              >
+                {trusted ? 'Ask me again' : 'Apply without asking'}
+              </button>
+              <span className="block text-[12px] text-ink-2">
+                {trusted
+                  ? 'What it sets up runs at once — its commands too, without you seeing them first.'
+                  : 'Trusted, what it sets up would run at once — its commands too, without you seeing them first.'}
+              </span>
+              {trustError ? (
+                <span role="alert" className="block text-[12px] text-terracotta">
+                  {trustError}
+                </span>
+              ) : null}
+            </dd>
           </dl>
           {territory?.scope && territory.territories.length > 0 ? (
             <div className="mt-3 rounded-md border border-line/70 px-3 py-2.5" data-testid="runs-on-fence-scope">

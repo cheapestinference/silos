@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, statSync, lstatSync, readlinkSync, existsSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { AccountsService } from '../src/harnesses/claude-code/accounts.js'
+import { basename, dirname, join } from 'node:path'
+import { AccountsService, pluginRootAliasesOf } from '../src/harnesses/claude-code/accounts.js'
 import { ClaudeIdentityReader, type AuthStatusCall } from '../src/harnesses/claude-code/auth-status.js'
 import { fakeIdentity, fakeSignIn } from './helpers/fake-claude-auth.js'
 
@@ -71,6 +71,18 @@ describe('AccountsService.list', () => {
     await new AccountsService({ dataDir, defaultConfigDir: fakeHomeClaude, identity }).list()
     expect(calls.map((c) => c.env.CLAUDE_CONFIG_DIR ?? null).sort()).toEqual([dir, null].sort())
     for (const c of calls) expect(c.args).toEqual(['auth', 'status', '--json'])
+  })
+})
+
+describe("pluginRootAliasesOf — the seal's plugin-root aliases (Harness.pluginRootAliases)", () => {
+  it("names <dataDir>/claude-accounts/<name>/plugins for each account directory and nothing else, in the service's account order", async () => {
+    mkdirSync(join(dataDir, 'claude-accounts', 'work'), { recursive: true })
+    writeFileSync(join(dataDir, 'claude-accounts', 'stray'), 'not an account')
+    expect(pluginRootAliasesOf(dataDir)).toEqual([join(dataDir, 'claude-accounts', 'work', 'plugins')])
+    mkdirSync(join(dataDir, 'claude-accounts', 'alt'), { recursive: true })
+    const names = (await svc().list()).slice(1).map((a) => a.name)
+    expect(pluginRootAliasesOf(dataDir).map((p) => basename(dirname(p)))).toEqual(names)
+    expect(names).toEqual(['alt', 'work'])
   })
 })
 

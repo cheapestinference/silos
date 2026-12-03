@@ -18,6 +18,7 @@ export type AutomationsSlice = Pick<
   | 'automationsLoaded'
   | 'automationsPending'
   | 'automationRuns'
+  | 'automationsLive'
   | 'pendingResumes'
   | 'loadAutomations'
   | 'loadPendingResumes'
@@ -41,6 +42,7 @@ export const createAutomationsSlice: StateCreator<State, [], [], AutomationsSlic
     automationsLoaded: false,
     automationsPending: [],
     automationRuns: [],
+    automationsLive: {},
     pendingResumes: {},
 
     // boot-only (alongside loadOverview) and after creating/editing/

@@ -79,6 +79,15 @@ describe('attribution', () => {
     expect(s.load).toBe(0.5)
   })
 
+  it('off Linux du is asked in KiB (BSD du has no -b) and the sum comes back in bytes', async () => {
+    sources()
+    const bytes = await execDu()([join(dir, 'wt', 'one')])
+    const kib = await execDu({ platform: 'darwin' })([join(dir, 'wt', 'one')])
+    expect(kib).not.toBeNull()
+    expect(kib! % 1024).toBe(0)
+    expect(kib!).toBeGreaterThanOrEqual(bytes!)
+  })
+
   it('a du that cannot say leaves its group at 0 and the bytes unattributed; other never goes negative', async () => {
     const src = sources()
     const s = await takeSample(src, { disk: disk(1_000_000), mem, du: async (paths) => (paths.some((p) => p.endsWith('trash')) ? null : 100_000) })

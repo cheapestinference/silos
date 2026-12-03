@@ -3,6 +3,7 @@
 // uninstall (q4 t48). The decisions live in the three modules beside this
 // one, as pure functions; this file only reads the machine and runs what
 // they decided.
+import { ensurePtyHelpersExecutable } from '../pty-helper.js'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
@@ -108,6 +109,7 @@ async function doctor(): Promise<number> {
     loadTerminal: async () => {
       await import('node-pty')
     },
+    ptyHelpers: () => ensurePtyHelpersExecutable(),
     engines: async () => {
       // loaded here, not at the top: the adapters pull the terminal module,
       // and doctor must still speak when that one is broken

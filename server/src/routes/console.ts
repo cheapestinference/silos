@@ -37,7 +37,7 @@ import type { Agent, SessionMeta } from '../types.js'
 import { ConsoleHeldError, ConsoleUnknownError } from '../terminal-service.js'
 import { ConsoleDialogError } from '../console-dialog.js'
 import { validWindowHours } from '../escalation/store.js'
-import { MAX_WINDOW_HOURS, MIN_WINDOW_HOURS } from '../escalation/evaluate.js'
+import { MIN_WINDOW_HOURS } from '../escalation/evaluate.js'
 import { PLANS_SILO } from '../plans-floor.js'
 import { standingIdsOf } from '../silos/manifest.js'
 import type { SessionIndex } from '../session-index.js'
@@ -60,6 +60,8 @@ const clipText = (s: string, n: number): string => (Array.from(s).length > n ? A
 // a conversation id a claim may name: a Claude Code uuid or an OpenCode
 // `ses_…` — never a path (plans-floor.ts' rule)
 const CLAIM_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/
+// what a release's `evidence` may say — what proves the work, in a note
+const EVIDENCE_MAX = 2000
 
 export interface ConsoleRoutesCtx {
   harness: HarnessService | undefined
@@ -321,7 +323,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
     app.put<{ Body: { windowHours?: unknown } | null }>('/api/escalation', async (req, reply) => {
       if (req.agentId !== undefined) return reply.code(403).send({ error: "the escalation is the owner's" })
       const h = validWindowHours(req.body?.windowHours)
-      if (h === null) return reply.code(400).send({ error: `windowHours must be a number of hours from ${MIN_WINDOW_HOURS} to ${MAX_WINDOW_HOURS}` })
+      if (h === null) return reply.code(400).send({ error: `windowHours must be a number of hours, ${MIN_WINDOW_HOURS} or more` })
       escalation.store.setWindowHours(h)
       return escalation.view()
     })
@@ -767,12 +769,10 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         says: o.says,
       })
       if (live.length > 0 && !takeover) {
-        return reply
-          .code(409)
-          .send({
-            error: `${live.map((o) => o.says).join('; ')} ${live.length > 1 ? 'are' : 'is'} working ${t.ref} — don't start it here (and launch no subagent or worktree for it); send takeover:true only if that work is abandoned or yours to take over`,
-            live: live.map(view),
-          })
+        return reply.code(409).send({
+          error: `${live.map((o) => o.says).join('; ')} ${live.length > 1 ? 'are' : 'is'} working ${t.ref} — don't start it here (and launch no subagent or worktree for it); send takeover:true only if that work is abandoned or yours to take over`,
+          live: live.map(view),
+        })
       }
       // an unknown conversation is not linked, but the claim's `set` still
       // lands (m6: the verb's own set, not a hard-coded status)
@@ -823,7 +823,15 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       const briefing = claimBriefing(
         after,
         shown,
-        { linked: linking, tookOver, queued: wakes.lines, bound, state: typeof claimedState === 'string' ? claimedState : 'in_progress', kept },
+        {
+          linked: linking,
+          tookOver,
+          queued: wakes.lines,
+          bound,
+          state: typeof claimedState === 'string' ? claimedState : 'in_progress',
+          kept,
+          ...(taskMode.conductOf(t.owner, bound) ? { conduct: taskMode.conductOf(t.owner, bound)! } : {}),
+        },
         (id) => (agentId === undefined || mayName(agentId, id, all) ? nameOf(id) : id),
       )
       if (wakes.ids.length > 0) taskMode.markWorked(wakes.ids, session!, now, 'claim')
@@ -861,77 +869,103 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
     // changes nothing: `kept` + `already: released`. 501 while the Plans
     // silo has no `release` (checked here only, m2); 409 when the
     // conversation's thread is not one the task lists — nothing written.
+    // `evidence` (1–2000 characters): what proves the work. An agent's release
+    // that would leave its task `done` without it is a 409 (EVIDENCE_FIRST),
+    // nothing written — the owner is exempt; with it and the mark written,
+    // the same write appends the agent's note and the answer says noted: true.
     // Answer: {ok, key, ref, title, session, released, written, state,
-    // disposed? | kept?, already?}.
-    app.post<{ Body: (TaskBody & { session?: unknown; state?: unknown; wait?: unknown }) | null }>('/api/tasks/release', async (req, reply) => {
-      const b = req.body ?? {}
-      if (!siloActions) return reply.code(501).send({ error: 'this server writes no plans' })
-      const asked = typeof b.session === 'string' && b.session.trim() !== '' ? b.session.trim() : null
-      if (asked === null || !CLAIM_SESSION_ID.test(asked)) return reply.code(400).send({ error: 'session must be a conversation id ($SILOS_SESSION_ID)' })
-      if (b.state !== undefined && b.state !== null && typeof b.state !== 'string')
-        return reply.code(400).send({ error: 'state must be a state name — or omit it' })
-      const state = typeof b.state === 'string' && b.state.trim() !== '' ? b.state.trim() : null
-      // the wait a «blocked» names rides the
-      // release's own write — the OWNER's only (three conditions: the owner's
-      // credential, no bearer, no X-Silos-Agent naming an agent); an agent
-      // writes its own wait in its plan. On whom and what for, never Silos'
-      // `unstick` prefix, bounded like an ask's (H5)
-      let wait: ReleaseWait | null = null
-      if (b.wait !== undefined && b.wait !== null) {
-        if (req.agentId !== undefined || req.ownerCredential !== true || authorOf(req, registry) !== 'owner')
-          return reply.code(400).send({ error: "a wait rides only the owner's release — an agent writes waitingOn in its plan, then releases" })
-        const w = b.wait as Record<string, unknown>
-        if (
-          typeof w !== 'object' ||
-          typeof w.owner !== 'string' ||
-          w.owner.trim() === '' ||
-          typeof w.action !== 'string' ||
-          w.action.trim() === '' ||
-          (w.asked !== undefined && typeof w.asked !== 'string')
-        )
-          return reply.code(400).send({ error: 'wait is {owner, action, asked?} — on whom and what for' })
-        if (state !== 'blocked') return reply.code(400).send({ error: 'a wait goes with state: blocked — what else would it wait on?' })
-        if (w.action.trim().startsWith(SILOS_WAIT_PREFIX))
-          return reply.code(400).send({ error: `«${SILOS_WAIT_PREFIX.trim()} …» is Silos' own wait — say what it waits for in your words` })
-        const asked2 = typeof w.asked === 'string' ? clipText(w.asked.trim(), ASK_ASKED_MAX) : ''
-        wait = { owner: w.owner.trim(), action: clipText(w.action.trim(), ASK_ACTION_MAX), ...(asked2 !== '' ? { asked: asked2 } : {}) }
-      }
-      const found = findTask(b, { session: storedId(asked), agentId: speakerOf(req), ...boundOf(req) })
-      if (!('t' in found)) return reply.code(found.code).send(found.body)
-      const t = found.t
-      const release = plansVerb('release')
-      if (!release) return reply.code(501).send({ error: `this ${plansName()} has no release — update it` })
-      // whether `state` is one dispose.allowed names is appendRelease's to say
-      // (400 in its words) — one source for the rule (B2)
-      const agentId = req.agentId
-      if (agentId !== undefined && t.owner !== agentId) return reply.code(403).send(notYours(t, agentId))
-      const session = storedId(asked)
-      if (agentId !== undefined) {
-        const facts = sessionFacts(session, foldersOf(t, agentId))
-        const whose = facts.known ? facts.whose : null
-        if (whose !== null && whose !== agentId)
-          return reply.code(403).send({ error: `conversation ${asked} is not one of yours — release with your own $SILOS_SESSION_ID` })
-      }
-      const { threads } = threadsNow()
-      const mine = threads.threadKey(session)
-      if (!t.conversations.some((id) => threads.threadKey(id) === mine))
-        return reply.code(409).send({ error: `this conversation is not on ${t.ref} — nothing to release` })
-      const author = authorOf(req, registry)
-      // the disposition rides the mark's write: appendRelease reads the verb's
-      // dispose (400 for a state it does not allow); the route passes what was asked
-      const opts = { by: author, actor: agentId !== undefined ? { agentId } : {}, ...(state !== null ? { state } : {}), ...(wait ? { wait } : {}) }
-      const r = siloActions.appendRelease(PLANS_SILO, t.key, session, true, opts)
-      if (!r.ok) return reply.code(r.code).send({ error: r.reason, ...(r.detail !== undefined ? { detail: r.detail } : {}) })
-      invalidateTaskThreads?.()
-      // what the write said (disposed / kept / already), else what the task reads now
-      const v = r.value as typeof r.value & { state?: unknown; disposed?: unknown; kept?: unknown; already?: unknown }
-      const after = typeof v.state === 'string' ? v.state : (taskMode.tasks().find((x) => x.key === t.key)?.state ?? t.state)
-      const base = { ok: true, key: t.key, ref: t.ref, title: t.title, session, released: true, written: v.written, ...(v.wait ? { wait: v.wait } : {}) }
-      if (!v.written) return { ...base, state: after, kept: typeof v.kept === 'string' ? v.kept : after, already: 'released' }
-      if (typeof v.disposed === 'string') return { ...base, state: after, disposed: v.disposed }
-      if (typeof v.kept === 'string') return { ...base, state: after, kept: v.kept }
-      return after !== t.state ? { ...base, state: after, disposed: after } : { ...base, state: after, kept: after }
-    })
+    // disposed? | kept?, already?, noted?}.
+    app.post<{ Body: (TaskBody & { session?: unknown; state?: unknown; wait?: unknown; evidence?: unknown }) | null }>(
+      '/api/tasks/release',
+      async (req, reply) => {
+        const b = req.body ?? {}
+        if (!siloActions) return reply.code(501).send({ error: 'this server writes no plans' })
+        const asked = typeof b.session === 'string' && b.session.trim() !== '' ? b.session.trim() : null
+        if (asked === null || !CLAIM_SESSION_ID.test(asked)) return reply.code(400).send({ error: 'session must be a conversation id ($SILOS_SESSION_ID)' })
+        if (b.state !== undefined && b.state !== null && typeof b.state !== 'string')
+          return reply.code(400).send({ error: 'state must be a state name — or omit it' })
+        const state = typeof b.state === 'string' && b.state.trim() !== '' ? b.state.trim() : null
+        const evidence = typeof b.evidence === 'string' ? b.evidence.trim() : null
+        if (b.evidence !== undefined && (evidence === null || evidence.length < 1 || evidence.length > EVIDENCE_MAX))
+          return reply.code(400).send({ error: `evidence must be text, 1–${EVIDENCE_MAX} characters` })
+        // the wait a «blocked» names rides the
+        // release's own write — the OWNER's only (three conditions: the owner's
+        // credential, no bearer, no X-Silos-Agent naming an agent); an agent
+        // writes its own wait in its plan. On whom and what for, never Silos'
+        // `unstick` prefix, bounded like an ask's (H5)
+        let wait: ReleaseWait | null = null
+        if (b.wait !== undefined && b.wait !== null) {
+          if (req.agentId !== undefined || req.ownerCredential !== true || authorOf(req, registry) !== 'owner')
+            return reply.code(400).send({ error: "a wait rides only the owner's release — an agent writes waitingOn in its plan, then releases" })
+          const w = b.wait as Record<string, unknown>
+          if (
+            typeof w !== 'object' ||
+            typeof w.owner !== 'string' ||
+            w.owner.trim() === '' ||
+            typeof w.action !== 'string' ||
+            w.action.trim() === '' ||
+            (w.asked !== undefined && typeof w.asked !== 'string')
+          )
+            return reply.code(400).send({ error: 'wait is {owner, action, asked?} — on whom and what for' })
+          if (state !== 'blocked') return reply.code(400).send({ error: 'a wait goes with state: blocked — what else would it wait on?' })
+          if (w.action.trim().startsWith(SILOS_WAIT_PREFIX))
+            return reply.code(400).send({ error: `«${SILOS_WAIT_PREFIX.trim()} …» is Silos' own wait — say what it waits for in your words` })
+          const asked2 = typeof w.asked === 'string' ? clipText(w.asked.trim(), ASK_ASKED_MAX) : ''
+          wait = { owner: w.owner.trim(), action: clipText(w.action.trim(), ASK_ACTION_MAX), ...(asked2 !== '' ? { asked: asked2 } : {}) }
+        }
+        const found = findTask(b, { session: storedId(asked), agentId: speakerOf(req), ...boundOf(req) })
+        if (!('t' in found)) return reply.code(found.code).send(found.body)
+        const t = found.t
+        const release = plansVerb('release')
+        if (!release) return reply.code(501).send({ error: `this ${plansName()} has no release — update it` })
+        // whether `state` is one dispose.allowed names is appendRelease's to say
+        // (400 in its words) — one source for the rule (B2)
+        const agentId = req.agentId
+        if (agentId !== undefined && t.owner !== agentId) return reply.code(403).send(notYours(t, agentId))
+        const session = storedId(asked)
+        if (agentId !== undefined) {
+          const facts = sessionFacts(session, foldersOf(t, agentId))
+          const whose = facts.known ? facts.whose : null
+          if (whose !== null && whose !== agentId)
+            return reply.code(403).send({ error: `conversation ${asked} is not one of yours — release with your own $SILOS_SESSION_ID` })
+        }
+        const { threads } = threadsNow()
+        const mine = threads.threadKey(session)
+        if (!t.conversations.some((id) => threads.threadKey(id) === mine))
+          return reply.code(409).send({ error: `this conversation is not on ${t.ref} — nothing to release` })
+        const author = authorOf(req, registry)
+        // the disposition rides the mark's write: appendRelease reads the verb's
+        // dispose (400 for a state it does not allow); the route passes what was asked
+        const opts = {
+          by: author,
+          actor: agentId !== undefined ? { agentId } : {},
+          ...(state !== null ? { state } : {}),
+          ...(wait ? { wait } : {}),
+          ...(evidence !== null ? { evidence } : {}),
+        }
+        const r = siloActions.appendRelease(PLANS_SILO, t.key, session, true, opts)
+        if (!r.ok) return reply.code(r.code).send({ error: r.reason, ...(r.detail !== undefined ? { detail: r.detail } : {}) })
+        invalidateTaskThreads?.()
+        // what the write said (disposed / kept / already), else what the task reads now
+        const v = r.value as typeof r.value & { state?: unknown; disposed?: unknown; kept?: unknown; already?: unknown }
+        const after = typeof v.state === 'string' ? v.state : (taskMode.tasks().find((x) => x.key === t.key)?.state ?? t.state)
+        const base = {
+          ok: true,
+          key: t.key,
+          ref: t.ref,
+          title: t.title,
+          session,
+          released: true,
+          written: v.written,
+          ...(v.wait ? { wait: v.wait } : {}),
+          ...(v.noted ? { noted: true } : {}),
+        }
+        if (!v.written) return { ...base, state: after, kept: typeof v.kept === 'string' ? v.kept : after, already: 'released' }
+        if (typeof v.disposed === 'string') return { ...base, state: after, disposed: v.disposed }
+        if (typeof v.kept === 'string') return { ...base, state: after, kept: v.kept }
+        return after !== t.state ? { ...base, state: after, disposed: after } : { ...base, state: after, kept: after }
+      },
+    )
 
     // ── the owner's link and the owner's gesture (E3) ──
     // ownerLink: the ONE way the owner links a conversation to a task — ⌘K
@@ -1023,15 +1057,13 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         if (!agent)
           return reply.code(400).send({ error: `${to} is no agent here — a task is given to you or an agent; a person's task is theirs to write in its file` })
         if (!mayOwnIn(to, t.folder))
-          return reply
-            .code(409)
-            .send({
-              error: agent.archived
-                ? `${agent.name} is archived — give it to an agent in play`
-                : agent.folder
-                  ? `${agent.name} does not work in ${t.folder ? basename(t.folder) : 'its project'} — give it that folder first (its Profile › Runs on)`
-                  : `${agent.name} has no folder — it can't work a task in a project`,
-            })
+          return reply.code(409).send({
+            error: agent.archived
+              ? `${agent.name} is archived — give it to an agent in play`
+              : agent.folder
+                ? `${agent.name} does not work in ${t.folder ? basename(t.folder) : 'its project'} — give it that folder first (its Profile › Runs on)`
+                : `${agent.name} has no folder — it can't work a task in a project`,
+          })
       }
       const initiative = initiativeNow()
       const origin = initiative ? initiative.originState(t.key) : 'known'
@@ -1183,15 +1215,13 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         const agent = registry.get(owner)
         if (!agent) return reply.code(400).send({ error: `${owner} is no agent here — a task is born yours or an agent's` })
         if (!mayOwnIn(owner, folder))
-          return reply
-            .code(409)
-            .send({
-              error: agent.archived
-                ? `${agent.name} is archived — give it to an agent in play`
-                : agent.folder
-                  ? `${agent.name} does not work in ${basename(folder)} — give it that folder first (its Profile › Runs on)`
-                  : `${agent.name} has no folder — it can't work a task in a project`,
-            })
+          return reply.code(409).send({
+            error: agent.archived
+              ? `${agent.name} is archived — give it to an agent in play`
+              : agent.folder
+                ? `${agent.name} does not work in ${basename(folder)} — give it that folder first (its Profile › Runs on)`
+                : `${agent.name} has no folder — it can't work a task in a project`,
+          })
       }
       const pm = siloRegistry?.get(PLANS_SILO)?.manifest as Record<string, unknown> | null | undefined
       const standing = pm ? standingIdsOf(pm, 'plan') : new Set<string>()
@@ -1316,11 +1346,9 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
           return reply.code(403).send({ error: why })
         }
         if (!taskMode.isBound(req.agentId)) {
-          return reply
-            .code(409)
-            .send({
-              error: 'You are Only when told: the owner starts your tasks — claim it to work it here with them, or leave it pending and say so in a note',
-            })
+          return reply.code(409).send({
+            error: 'You are Only when told: the owner starts your tasks — claim it to work it here with them, or leave it pending and say so in a note',
+          })
         }
         // what appeared outside Silos is no order: unknown,
         // absent from the registries or still provisional ⇒ 409 — with its own
@@ -1391,14 +1419,12 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       const { running } = instead !== null ? { running: null } : threadOf(agent.id, w.task.current)
       if (running?.readOnly) return reply.code(409).send({ readOnly: true, error: running.error, sessionId: running.sessionId, folder: running.folder })
       if (running)
-        return reply
-          .code(409)
-          .send({
-            error: `a turn is running in ${agent.name}'s conversation on this task — open it; your words land there`,
-            running: true,
-            sessionId: running.sessionId,
-            folder: running.folder,
-          })
+        return reply.code(409).send({
+          error: `a turn is running in ${agent.name}'s conversation on this task — open it; your words land there`,
+          running: true,
+          sessionId: running.sessionId,
+          folder: running.folder,
+        })
       const input: ConsoleOpenInput = { ...(theme ? { theme } : {}), pick: '', modelPick: '', pinPicks: () => {}, prompt: w.briefing }
       try {
         const { metas, threads } = threadsNow()

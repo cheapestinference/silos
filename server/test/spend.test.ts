@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
+import { LimitsStore } from '../src/limits-store.js'
 import { AgentRegistry } from '../src/agent-registry.js'
 import { SessionStore } from '../src/session-store.js'
 import { NativeStore } from '../src/native-store.js'
@@ -84,13 +85,20 @@ describe('the day of its own turns (own-turns.ts)', () => {
   it('heartbeat turns — «Run now» included — never reach the ceiling, however many; the spend cap still holds them', () => {
     const beats = Array.from({ length: 30 }, () => run('heartbeat-x', 0.25))
     const manual = { ...run('heartbeat-x', 0.25), cause: 'manual' } as Run
-    const t = ownTurnsToday({ automations: store(autos, [...beats, manual]) }, { id: 'x', ownTurnsPerDay: 1, unattendedSpendPerDay: 100 }, NOW)
+    const t = ownTurnsToday({ automations: store(autos, [...beats, manual]), caps: () => ({ ceiling: 1, spendCap: 100 }) }, { id: 'x' }, NOW)
     expect(t.used).toBe(0)
     expect(t.starts).toEqual({ wakes: 0, self: 0 })
     expect(ownCapHold(t)).toBeNull()
     expect(t.spent!.heartbeat).toBeCloseTo(31 * 0.25)
-    const capped = ownTurnsToday({ automations: store(autos, [...beats, manual]) }, { id: 'x', ownTurnsPerDay: 1, unattendedSpendPerDay: 5 }, NOW)
+    const capped = ownTurnsToday({ automations: store(autos, [...beats, manual]), caps: () => ({ ceiling: 1, spendCap: 5 }) }, { id: 'x' }, NOW)
     expect(ownCapHold(capped, { outsideCeiling: true })).toBe('spend')
+  })
+
+  it("a run of its own recurring work the owner fired by hand counts in neither cap; a heartbeat's «Run now» still costs", () => {
+    const manual = (id: string, c: number): Run => ({ ...run(id, c), cause: 'manual' }) as Run
+    const t = ownTurnsToday({ automations: store(autos, [manual('direct', 3), manual('accepted', 2), manual('heartbeat-x', 0.5)]) }, { id: 'x' }, NOW)
+    expect(t.used).toBe(0)
+    expect(t.spent).toEqual({ wakes: 0, heartbeat: 0.5, self: 0 })
   })
 
   it('turns without a price are counted, never dropped (G5-product)', () => {
@@ -112,9 +120,9 @@ describe('the day of its own turns (own-turns.ts)', () => {
   })
 
   it('an accepted one is braked by spend, not by the ceiling; a direct one by both', () => {
-    const over = ownTurnsToday(d, { id: 'x', unattendedSpendPerDay: 3, ownTurnsPerDay: 100 }, NOW)
+    const over = ownTurnsToday({ ...d, caps: () => ({ ceiling: 100, spendCap: 3 }) }, { id: 'x' }, NOW)
     expect(ownCapHold(over, { outsideCeiling: true })).toBe('spend')
-    const atCeiling = ownTurnsToday(d, { id: 'x', ownTurnsPerDay: 4, unattendedSpendPerDay: 100 }, NOW)
+    const atCeiling = ownTurnsToday({ ...d, caps: () => ({ ceiling: 4, spendCap: 100 }) }, { id: 'x' }, NOW)
     expect(ownCapHold(atCeiling)).toBe('ceiling')
     expect(ownCapHold(atCeiling, { outsideCeiling: true })).toBeNull()
   })
@@ -130,7 +138,7 @@ describe('the day of its own turns (own-turns.ts)', () => {
     const plan = (id: string, c: number | null): Run => ({ ...run(id, c), priced: false }) as Run
     const key = (id: string, c: number | null): Run => ({ ...run(id, c), priced: true }) as Run
     const mixed = { automations: store(autos, [plan('heartbeat-x', 40), plan('direct', null), key('direct', 1.5), key('accepted', null)]) }
-    const t = ownTurnsToday(mixed, { id: 'x', unattendedSpendPerDay: 5, ownTurnsPerDay: 100 }, NOW)
+    const t = ownTurnsToday({ ...mixed, caps: () => ({ ceiling: 100, spendCap: 5 }) }, { id: 'x' }, NOW)
     // the plan's $40 never brakes; its null is no «unpriced» either (G5 is a
     // model without a price on a provider that prices)
     expect(t.costUsd).toBeCloseTo(1.5)
@@ -149,17 +157,17 @@ describe('the day of its own turns (own-turns.ts)', () => {
 
   it('«Let it continue today» lifts both caps — today only (S16)', () => {
     const today = localYmd(NOW)
-    const t = ownTurnsToday(d, { id: 'x', unattendedSpendPerDay: 1, ownTurnsPerDay: 1, ownExemptDay: today }, NOW)
+    const t = ownTurnsToday({ ...d, caps: () => ({ ceiling: 1, spendCap: 1 }) }, { id: 'x', ownExemptDay: today }, NOW)
     expect(t.exempt).toBe(true)
     expect(ownCapHold(t)).toBeNull()
     expect(ownCapHold(t, { outsideCeiling: true })).toBeNull()
-    const yesterday = ownTurnsToday(d, { id: 'x', unattendedSpendPerDay: 1, ownExemptDay: '2026-11-10' }, NOW)
+    const yesterday = ownTurnsToday({ ...d, caps: () => ({ ceiling: 10, spendCap: 1 }) }, { id: 'x', ownExemptDay: '2026-11-10' }, NOW)
     expect(ownCapHold(yesterday)).not.toBeNull()
   })
 })
 
 describe('the per-agent knob is data and API (B1)', () => {
-  let app: FastifyInstance, registry: AgentRegistry
+  let app: FastifyInstance, limits: LimitsStore
   beforeEach(async () => {
     const base = mkdtempSync(join(tmpdir(), 'silos-spend-'))
     const root = join(base, 'projects')
@@ -168,9 +176,10 @@ describe('the per-agent knob is data and API (B1)', () => {
     for (const dir of [root, join(dataDir, 'trash'), folder]) mkdirSync(dir, { recursive: true })
     const index = claudeSessionIndex(root, join(dataDir, 'cache.json'))
     await index.init()
-    registry = new AgentRegistry(join(dataDir, 'agents.json'))
+    const registry = new AgentRegistry(join(dataDir, 'agents.json'))
     registry.load()
     registry.create({ id: 'x', name: 'X', folder })
+    limits = new LimitsStore(dataDir)
     const native = new NativeStore(join(dataDir, 'native.json'))
     const chat = new ChatService({
       registry,
@@ -193,6 +202,7 @@ describe('the per-agent knob is data and API (B1)', () => {
       liveMs: 120_000,
       agentTokens: new AgentTokens(dataDir),
       home: base,
+      limits,
     })
     asOwner(app, 't0k')
   })
@@ -200,13 +210,15 @@ describe('the per-agent knob is data and API (B1)', () => {
     await app.close()
   })
 
-  it("the owner's PATCH sets it, and the day's cap reads it; null goes back to the default", async () => {
+  it("the owner's PATCH sets it — at the agent's place in the limits store — and the day's cap reads it; null goes back to the default", async () => {
     const r = await app.inject({ method: 'PATCH', url: '/api/agents/x', headers: { host: '127.0.0.1:3210' }, payload: { unattendedSpendPerDay: 2 } })
     expect(r.statusCode).toBe(200)
-    const d = { automations: store([], []) }
-    expect(ownTurnsToday(d, registry.get('x')!, NOW).spendCap).toBe(2)
+    expect(r.json().agent.unattendedSpendPerDay).toBe(2)
+    expect(limits.at({ kind: 'agent', agent: 'x' })).toEqual({ ownSpendPerDay: 2 })
+    const d = { automations: store([], []), caps: (id: string) => limits.dayCaps(id, null) }
+    expect(ownTurnsToday(d, { id: 'x' }, NOW).spendCap).toBe(2)
     await app.inject({ method: 'PATCH', url: '/api/agents/x', headers: { host: '127.0.0.1:3210' }, payload: { unattendedSpendPerDay: null } })
-    expect(ownTurnsToday(d, registry.get('x')!, NOW).spendCap).toBe(UNATTENDED_SPEND_USD_DAY)
+    expect(ownTurnsToday(d, { id: 'x' }, NOW).spendCap).toBe(UNATTENDED_SPEND_USD_DAY)
   })
 })
 

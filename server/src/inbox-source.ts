@@ -11,6 +11,7 @@ import type { MessageStore } from './messages.js'
 import type { Automation, Run } from './automations-types.js'
 import type { OwnCapHit } from './own-turns.js'
 import { MASTER_ID } from './agent-registry.js'
+import type { QuietFact } from './quiet-turns.js'
 import {
   failedRunRow,
   missedRetryRow,
@@ -33,6 +34,7 @@ import {
   closedPlansOpenRow,
   tasksUnreadableRows,
   idleConsoleRows,
+  quietTurnRows,
   type ConsoleHeldWake,
   type InboxRow,
   type AccountUsage,
@@ -92,6 +94,8 @@ export interface KernelInboxDeps {
   // an agent's day on its own (own-turns.ts): its unpriced turns make a row
   ownToday?: (agentId: string) => { unpriced: number; unpricedModels?: string[] } | null
   ownTurnsCeilings?: () => ReadonlyArray<OwnCapHit>
+  // (spec B.3 piece 8) the unattended turns gone quiet (quiet-turns.ts)
+  quietTurns?: () => readonly QuietFact[]
   // (fail closed) the tasks whose newest audited turn could not be
   // read (task-mode/store.ts unreadableAudits)
   taskAuditsUnreadable?: () => ReadonlyArray<{ task: string; agent: string; ref: string; title: string; session: string; turnId: string; at: string }>
@@ -225,6 +229,18 @@ export function kernelInboxRows(d: KernelInboxDeps): InboxRow[] {
       )
     } catch (err) {
       console.warn('inbox: could not read the consoles holding wakes —', err instanceof Error ? err.message : err)
+    }
+  }
+  if (d.quietTurns) {
+    try {
+      out.push(
+        ...quietTurnRows(
+          d.quietTurns().filter((q) => live.has(q.agentId)),
+          { nameOf: d.nameOf, now: d.now },
+        ),
+      )
+    } catch (err) {
+      console.warn('inbox: could not read the quiet turns —', err instanceof Error ? err.message : err)
     }
   }
   if (d.taskAuditsUnreadable) {

@@ -64,6 +64,15 @@ export function opencodeConfigDenies(home: string): string[] {
     `${home.replace(/\/+$/, '')}/.config/opencode/**`,
   ]
 }
+/** opencodeConfigDenies as absolute patterns for a conversation in
+ *  `folder` (Harness.extraDenies): what the launch denies on top of the
+ *  overlay. The launch reads THIS list (fenceMapping turns each pattern of
+ *  its worktree back into the relative form OpenCode asks with), and so
+ *  does the trash door — one list. */
+export function opencodeExtraDenies(folder: string, home: string): string[] {
+  const f = folder.replace(/\/+$/, '') || '/'
+  return opencodeConfigDenies(home).map((p) => (isAbsolute(p) ? p : `${f}/${p}`))
+}
 export interface FenceMapping {
   permission: PermissionConfig
   unmapped: string[]
@@ -108,7 +117,13 @@ export function fenceMapping(fence: FenceOverlay, opts: FenceOptions): FenceMapp
     if (key === 'edit') setEdit(pattern, 'deny')
     else setPath('read', pattern, 'deny')
   }
-  if (opts.home !== undefined) for (const p of opencodeConfigDenies(opts.home)) setEdit(p, 'deny')
+  if (opts.home !== undefined) {
+    const wt = opts.worktree.replace(/\/+$/, '') || '/'
+    for (const p of opencodeExtraDenies(wt, opts.home)) {
+      if (p.startsWith(`${wt}/`)) set('edit', p.slice(wt.length + 1), 'deny')
+      else setEdit(p, 'deny')
+    }
+  }
   const allowRoots = (opts.allowPaths ?? []).map((raw) => raw.replace(/\/+$/, ''))
   for (const root of allowRoots) {
     const p = `${root}/**`

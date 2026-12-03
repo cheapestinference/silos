@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AutomationsStore } from './automations-store.js'
-import type { Automation } from './automations-types.js'
+import { MANUAL_CAUSE, type Automation } from './automations-types.js'
 import { counted, type Creation, type CreationsStore } from './creations.js'
 import type { Cut } from './control.js'
 import { heartbeatVerdict, isTainted, ownerCredentialCut, type EngineGaps, type RunAudit } from './heartbeat-audit.js'
@@ -20,6 +20,8 @@ import { cutWords, judgeCreation, judgeTurnOf, noteTainted, type PlansProvenance
 import { SILOS_AUTHOR } from './system-author.js'
 import { SELF_RECURRENT_MAX, SELF_RECURRENT_PER_WEEK } from './limits.js'
 import { ROUND_RECURRING_PROPOSED, selfRecurrentThisWeek, type TaskNow } from './proactive.js'
+import { isHeartbeat } from './heartbeat.js'
+import type { WorkClass } from './limits-store.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -673,10 +675,82 @@ export class Initiative {
     this.d.creations.update(c.by, c.id, { rejected: { at, why: note } })
   }
 
+  /** (spec A.2) The class of a task's work: asked or own. */
+  classOfTask(key: string): WorkClass {
+    return taskWorkClass(key, { origin: (k) => this.d.origins.get(k), creation: (agent, k) => this.d.creations.byRef(agent, k) })
+  }
+
   private nameOf(id: string): string {
     if (id === 'owner') return 'the owner'
     return this.d.agent(id)?.name ?? id
   }
+}
+
+// ---- asked or own (spec A.2) ------------------------------------------
+//
+// The class of an unattended turn: work the owner ASKED for — never cut by
+// default, never counted against the agent's day — or the agent's OWN
+// initiative, under the limits of what is its own. Derived from the task's
+// origin (plans-origins.json) and, for an own creation, from its `signal`:
+//
+//   the owner's own act, Give, Keep, Keep them all, an attended
+//   conversation                                  asked
+//   created by the agent with `signal: task:<key>` the class of <key> — the
+//                                                 decomposition of that work
+//                                                 (decision N1: every level)
+//   created by the agent and then kept or
+//   restored by the owner                         asked
+//   created in a heartbeat (message, run, row,
+//   proposal, ask) or from its mission            own
+//   unknown, provisional, baseline, unclaimed     own — until the owner
+//                                                 blesses it
+//
+// A run: an automation the owner (or a role pack) set up is asked; the
+// agent's own recurring work — accepted or not (decision N3) — is own,
+// except the run the owner fires by hand («Run now»: asked, that run);
+// every heartbeat, «Run now» included, is own. A
+// command's hand-over turn is its automation's run: the same class.
+const ASKED_HOWS: ReadonlySet<string> = new Set(['owner', 'give', 'keep', 'keep-all', 'attended'])
+
+export interface WorkClassReads {
+  origin: (key: string) => Origin | null
+  /** the creation entry of an own creation (creations.json byRef) */
+  creation: (agent: string, key: string) => Creation | null
+}
+
+/** The class of a task's work (see above). Never throws: what it cannot
+ *  read is own. */
+export function taskWorkClass(key: string, d: WorkClassReads, seen: Set<string> = new Set()): WorkClass {
+  if (seen.has(key)) return 'own'
+  seen.add(key)
+  let o: Origin | null = null
+  try {
+    o = d.origin(key)
+  } catch {
+    o = null
+  }
+  if (!o || !originIsKnown(o)) return 'own'
+  if (ASKED_HOWS.has(o.how)) return 'asked'
+  if (o.how !== 'creation' || !o.creation) return 'own'
+  let c: Creation | null = null
+  try {
+    c = d.creation(o.creation.agent, key)
+  } catch {
+    c = null
+  }
+  if (!c) return 'own'
+  if (c.keptAt || c.adopted) return 'asked'
+  const signal = typeof c.signal === 'string' ? c.signal.trim() : ''
+  if (signal.startsWith('task:')) return taskWorkClass(signal.slice('task:'.length), d, seen)
+  return 'own'
+}
+
+/** The class of a run of an automation. */
+export function runWorkClass(a: Pick<Automation, 'id' | 'origin'>, cause?: string): WorkClass {
+  if (a.origin === 'heartbeat' || isHeartbeat(a)) return 'own'
+  // the owner's «Run now» on its own recurring work: asked, that run
+  if (a.origin === 'self') return cause === MANUAL_CAUSE ? 'asked' : 'own'
+  return 'asked'
 }
 
 export interface Measures {

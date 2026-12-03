@@ -518,6 +518,15 @@ describe.skipIf(!tmuxOk())("real tmux on a private socket: a frozen tmux server 
     }
   })
 
+  it('an event loop blocked past the bound: a tmux call that finished still answers its output, never an empty success (silos#t80)', async () => {
+    const answer = tmuxExec(['-V'], {}, 50)
+    const until = Date.now() + 300
+    while (Date.now() < until) {
+      /* the boot's block, past the bound */
+    }
+    expect(String(await answer)).toMatch(/^tmux /)
+  })
+
   it('SIGSTOP the tmux server: probes time out (unknown), the token keeps classifying, no relaunch happens; SIGCONT: alive; a real kill: gone, token ended', async () => {
     const file = join(base, 'live-turns.json')
     const turns = new LiveTurns({ file })

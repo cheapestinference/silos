@@ -147,16 +147,57 @@ describe('team-plan is the one source of task conduct', () => {
 })
 
 describe('the others carry no task rule of their own', () => {
-  // (B2.11) changed on purpose: 0.2.4 named the `answered` wake; 0.2.5 renamed its wake source to English (`wakes`)
-  it('Task mode 0.2.5: its own rules only, pointing at team-plan', () => {
+  // (B2.11) changed on purpose: 0.2.4 named the `answered` wake; 0.2.5 renamed its wake source to English (`wakes`);
+  // 0.2.6: a done carries its evidence, a note says what was decided alone, and the description reads cold;
+  // 0.2.7 (superpowers-best-of#t14): the wake's method words and the bound disposition MOVED here from
+  // server/src/task-mode/briefing.ts, byte for byte, as its task-turn conduct unit — no sentence changed;
+  // 0.2.8 (superpowers-best-of#t15): the unit carries its measured record (conduct-measured.test.ts) — no sentence changed
+  it('Task mode 0.2.8: its own rules only, pointing at team-plan; the task-turn words are its own', () => {
     const m = JSON.parse(read('docs/standard/reference/task-mode.silo.json'))
-    expect(m.metadata.version).toBe('0.2.5')
+    expect(m.metadata.version).toBe('0.2.8')
+    expect(m.spec.conduct.map((u: { slot: string; texts: unknown }) => ({ slot: u.slot, texts: u.texts }))).toEqual([
+      {
+        slot: 'task-turn',
+        texts: {
+          wake: "Where a skill, a plan or you would stop for someone's approval, decide what is yours to decide and say it in a note; what is theirs is a `waitingOn` on this task, with `asked` — then end the turn. A rule of their domain the task leaves open (a limit, who is eligible, an amount, what counts as an error, what their user sees) is theirs: ask it before you build on a guess. Before a long step, note what already exists.",
+          disposition: 'Leave the task with an explicit disposition (your task-mode protocol).',
+        },
+      },
+    ])
+    // the words live once: the composer reads them, it does not carry a copy
+    expect(read('server/src/task-mode/briefing.ts')).not.toContain('Before a long step, note what already exists')
     expect(m.spec.producer.instructions.summary).toContain('another agent answered what you asked it through Silos')
     const protocol: string[] = m.spec.producer.instructions.protocol
     expect(protocol[0]).toContain("Tasks follow team-plan (or your briefing's Tasks rule)")
     expect(protocol.join(' ')).not.toMatch(/POST \/api\/tasks\/claim|plans\/tasks\.plan\.json|engine's checklist/)
-    expect(m.metadata.description).toContain('a task handed to you')
+    expect(m.metadata.description).toContain('one wake, one task')
+    expect(m.metadata.description).toContain('a done with its evidence')
+    expect(protocol.join(' ')).toContain('done (finished, its evidence sent with the release, nothing left to follow up)')
+    expect(protocol.join(' ')).toContain('— and what you decided alone: what, why, and what it costs if you are wrong.')
     expect(m.spec.producer.instructions.summary).toContain('a task handed to you')
+  })
+  // plans 0.8.3 (superpowers-best-of#t14): the unbound disposition and the review contract MOVED here,
+  // byte for byte, as its tasks and review conduct units — no sentence changed; 0.8.4 (superpowers-best-of#t15):
+  // each unit carries its measured record (conduct-measured.test.ts) — no sentence changed
+  it('Plans 0.8.4: the tasks and review words are its own', () => {
+    const m = JSON.parse(read('docs/standard/reference/plans.silo.json'))
+    expect(m.metadata.version).toBe('0.8.4')
+    expect(m.spec.conduct.map((u: { slot: string; texts: unknown }) => ({ slot: u.slot, texts: u.texts }))).toEqual([
+      {
+        slot: 'tasks',
+        texts: {
+          disposition:
+            'Leave the task with an explicit disposition: done (finished and verified) · in_review only with a real reviewer · blocked with dependsOn or waitingOn · in_progress only while you keep working here. A `done` says its evidence ("evidence" in the release).',
+        },
+      },
+      {
+        slot: 'review',
+        texts: {
+          'ask-row': 'a review: say first whether it does what was asked, then whether it is sound, each finding with a pointer; do not fix it yourself',
+        },
+      },
+    ])
+    expect(read('server/src/task-mode/briefing.ts')).not.toContain('in_progress only while you keep working here')
   })
   it('inbox.py names no skill', () => {
     for (const rel of ['plugin/hooks/inbox.py']) {

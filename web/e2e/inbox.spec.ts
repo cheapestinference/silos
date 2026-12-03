@@ -8,7 +8,17 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, cleanupTempDirs, E2E_PROPOSAL_ID, E2E_SKILL_CHANGE_ID, openNeedsYou, type E2EServer, shotsDir } from './helpers'
+import {
+  startServer,
+  cleanupTempDirs,
+  E2E_COLUMN_COMMAND_ID,
+  E2E_PROPOSAL_ID,
+  E2E_SKILL_CHANGE_ID,
+  E2E_TRASH_ID,
+  openNeedsYou,
+  type E2EServer,
+  shotsDir,
+} from './helpers'
 
 const SHOTS = process.env.SILOS_SHOTS ? shotsDir('needs-you') : null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -74,18 +84,19 @@ test('Seen acks THAT run: the row leaves and stays gone after a reload', async (
 })
 
 // An agent's automation proposal: the UX agent
-// proposed a command; Home shows all of it and only «Review ›»; the editor
-// opens on the proposal and its create resolves it; the proposal
-// leaves the inbox for good.
+// proposed a command; Home shows all of it — «Approve», «Approve and run»
+// and «Review ›»; the editor opens on the proposal and its create resolves
+// it; the proposal leaves the inbox for good.
 test('a proposed command: Review opens the editor, Create makes it and resolves the proposal; the row is gone', async ({ page }) => {
   await page.goto(`${srv.url}/?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const item = inbox.locator('li', { hasText: 'Refresh screenshots' })
   await expect(item).toBeVisible()
   await expect(item.getByText(/^UX · suggests · /)).toBeVisible()
-  await expect(inbox.getByTestId('proposal-command')).toContainText('/usr/bin/true shots')
+  await expect(inbox.getByTestId(`proposal-detail-${E2E_PROPOSAL_ID}`).getByTestId('proposal-command')).toContainText('/usr/bin/true shots')
   await expect(item.getByText('“the screenshots must be refreshed before each review”')).toBeVisible()
   await expect(item.getByRole('button', { name: 'Accept' })).toHaveCount(0)
+  await expect(item.getByRole('button', { name: 'Approve and run' })).toBeVisible()
   await shot(page, 'home-automation-proposal-row.png')
   await item.getByRole('button', { name: 'Review ›' }).click()
   await expect(page.getByTestId('editor-review')).toBeVisible()
@@ -145,4 +156,54 @@ test("a proposed change to a project skill: the sheet draws the diff; its conver
   const kept = readdirSync(join(srv.dataDir, 'trash', 'skills'))
   expect(kept).toHaveLength(1)
   expect(existsSync(join(srv.dataDir, 'trash', 'skills', kept[0]!, 'old-template.md'))).toBe(true)
+})
+
+// A command an agent proposed in a conversation, decided in its column: the
+// card paints it whole (the exec line, where, its limit, what a failure
+// does) and «Approve and run» creates it and starts one run now. Its once
+// had already passed: it is born paused — the run is the one asked for.
+test("a proposed command in its conversation's column: shown whole, «Approve and run» creates it and runs it now", async ({ page }) => {
+  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.locator('aside').first().getByText('E2E session with skill').first().click()
+  const card = page.getByTestId(`column-proposal-${E2E_COLUMN_COMMAND_ID}`)
+  await expect(card).toBeVisible()
+  // folded to its command line; Details opens the whole sheet
+  await card.getByRole('button', { name: 'Details' }).click()
+  await expect(card.getByTestId('proposal-command')).toHaveText("/usr/bin/true rotate --keep '7 days'")
+  await expect(card.getByTestId('proposal-once-passed')).toBeVisible()
+  if (SHOTS) await card.screenshot({ path: join(SHOTS, 'column-command-proposal.png') })
+  await card.getByRole('button', { name: 'Approve and run' }).click()
+  await expect(card).toHaveCount(0)
+  const list = await fetch(`${srv.url}/api/proposals?token=${srv.token}`)
+  const decided = ((await list.json()) as { proposals: Array<{ id: string; state: string; result?: string }> }).proposals.find(
+    (p) => p.id === E2E_COLUMN_COMMAND_ID,
+  )!
+  expect(decided.state).toBe('accepted')
+  const made = (await (await fetch(`${srv.url}/api/automations/${decided.result}?token=${srv.token}`)).json()) as {
+    automation: { paused: boolean; run: { argv: string[] } }
+  }
+  expect(made.automation).toMatchObject({ paused: true, run: { argv: ['/usr/bin/true', 'rotate', '--keep', '7 days'] } })
+  await expect
+    .poll(async () => ((await (await fetch(`${srv.url}/api/automations/${decided.result}/runs?token=${srv.token}`)).json()) as { runs: unknown[] }).runs.length)
+    .toBeGreaterThan(0)
+})
+
+// t53: an agent's request to move a file outside its projects to the trash —
+// Accept on its row moves the file into the trash and the row leaves
+test('a trash request: Accept moves the file to the trash and the row leaves', async ({ page }) => {
+  await page.goto(`${srv.url}/?token=${srv.token}`)
+  const inbox = await openNeedsYou(page)
+  const item = inbox.locator('li', { hasText: 'old-export.csv' })
+  await expect(item.first()).toBeVisible()
+  await expect(inbox.getByTestId(`trash-detail-${E2E_TRASH_ID}`)).toBeVisible()
+  await shot(page, 'home-trash-request.png')
+  await item.first().getByRole('button', { name: 'Accept' }).click()
+  // the row leaves at once (optimistic); the server's move is what counts
+  const moved = async (): Promise<string | undefined> =>
+    ((await (await fetch(`${srv.url}/api/trash/files?token=${srv.token}`)).json()) as { files: Array<{ proposal?: string; state: string }> }).files.find(
+      (f) => f.proposal === E2E_TRASH_ID,
+    )?.state
+  await expect.poll(moved).toBe('moved')
+  const proposals = (await (await fetch(`${srv.url}/api/proposals?token=${srv.token}`)).json()) as { proposals: Array<{ id: string; state: string }> }
+  expect(proposals.proposals.find((p) => p.id === E2E_TRASH_ID)?.state).toBe('accepted')
 })

@@ -24,24 +24,29 @@ export interface ActiveTrim {
 
 export const NO_TRIM: ActiveTrim = { chars: 0, tools: 0, echoed: false }
 
-export function activeTrim(turns: readonly Turn[], userText: string, text: string): ActiveTrim {
-  // the active turn's echo = the LAST real user turn (peer interSession
-  // ones don't count) — if it doesn't match userText, whatever got
-  // persisted after it belongs to ANOTHER exchange and nothing gets trimmed.
-  let echoIndex = -1
+// the active turn's echo = the LAST user turn of the owner's own exchange
+// (peer interSession turns and interjections — the owner's messages sent
+// INTO a running turn — don't count) — -1 when it doesn't match userText.
+function echoIndexOf(turns: readonly Turn[], userText: string): number {
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!
-    if (t.role !== 'user' || t.interSession) continue
-    if (stripAgentContext(t.text) === stripAgentContext(userText)) echoIndex = i
-    break
+    if (t.role !== 'user' || t.interSession || t.interjection) continue
+    return stripAgentContext(t.text) === stripAgentContext(userText) ? i : -1
   }
+  return -1
+}
+
+export function activeTrim(turns: readonly Turn[], userText: string, text: string): ActiveTrim {
+  // if the echo doesn't match userText, whatever got persisted after it
+  // belongs to ANOTHER exchange and nothing gets trimmed.
+  const echoIndex = echoIndexOf(turns, userText)
   if (echoIndex < 0) return NO_TRIM
 
   let chars = 0
   let tools = 0
   for (let i = echoIndex + 1; i < turns.length; i++) {
     const t = turns[i]!
-    if (t.interSession) continue
+    if (t.interSession || t.interjection) continue
     if (t.role !== 'assistant') break
     if (t.text.trim() === '') {
       // a tools-only turn (or a receipt marker, empty tools): live chips
@@ -59,4 +64,31 @@ export function activeTrim(turns: readonly Turn[], userText: string, text: strin
     chars += body.length
   }
   return { chars, tools, echoed: true }
+}
+
+// What the owner steered into the running turn and the transcript does not
+// show yet (t61). The steered bubbles live in `active.steered` until the turn
+// ends; once the engine has absorbed one, its interjection turn is in
+// `turns` — derived here at paint time, so a delta and a full load agree.
+// Each interjection after the echo hides one steered entry of the same text
+// (compared trimmed and cut as the server keeps them). Always toward showing
+// twice, never toward losing: no echo found → nothing is hidden.
+const STEER_KEY_MAX = 8000
+const steerKey = (s: string): string => s.trim().slice(0, STEER_KEY_MAX)
+
+export function steeredStillPending(turns: readonly Turn[], userText: string, steered: readonly string[]): string[] {
+  if (steered.length === 0) return []
+  const echoIndex = echoIndexOf(turns, userText)
+  if (echoIndex < 0) return [...steered]
+  const absorbed = new Map<string, number>()
+  for (let i = echoIndex + 1; i < turns.length; i++) {
+    const t = turns[i]!
+    if (t.role === 'user' && t.interjection) absorbed.set(steerKey(t.text), (absorbed.get(steerKey(t.text)) ?? 0) + 1)
+  }
+  return steered.filter((s) => {
+    const n = absorbed.get(steerKey(s)) ?? 0
+    if (n === 0) return true
+    absorbed.set(steerKey(s), n - 1)
+    return false
+  })
 }

@@ -14,7 +14,7 @@
 // git is asked once per call (callers compute the entry once and reuse it);
 // a missing git binary, a folder that isn't there, or a timeout fall back to
 // the folder's own path — never a throw.
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { canonicalFolder } from './folder-identity.js'
 
@@ -27,19 +27,51 @@ function withoutGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** The folder's canonical git root as Claude Code computes it, or null when
  *  the folder is in no repo (or git can't say). */
 export function canonicalGitRoot(folder: string): string | null {
-  let out: string
+  return gitRootAnswer(folder)?.root ?? null
+}
+
+/** The git root with the failure told apart: `{ root }` (null root = git
+ *  said the folder is in no repository), or null when git could not answer
+ *  (a timeout, no git binary, any other error) — a caller that must not
+ *  guess treats that as unknown, never as «not a repo». */
+export type GitRootAnswer = { root: string | null } | null
+
+const NOT_A_REPO = /not a git repository/i
+// an inherited GIT_DIR / GIT_WORK_TREE (a server started from a git hook)
+// would answer for THAT repo, not the folder's
+const gitEnv = (): NodeJS.ProcessEnv => ({ ...withoutGitEnv(process.env), GIT_OPTIONAL_LOCKS: '0' })
+
+export function gitRootAnswer(folder: string): GitRootAnswer {
   try {
-    out = execFileSync('git', ['-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000,
-      // an inherited GIT_DIR / GIT_WORK_TREE (a server started from a git
-      // hook) would answer for THAT repo, not the folder's
-      env: { ...withoutGitEnv(process.env), GIT_OPTIONAL_LOCKS: '0' },
-    })
-  } catch {
-    return null
+    const out = execFileSync('git', gitRootArgs(folder), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000, env: gitEnv() })
+    return { root: gitRootOf(out) }
+  } catch (err) {
+    return answerOfFailure(err)
   }
+}
+
+/** gitRootAnswer without blocking the event loop: the same question, the
+ *  same answer. */
+export function gitRootAnswerAsync(folder: string): Promise<GitRootAnswer> {
+  return new Promise((done) => {
+    execFile('git', gitRootArgs(folder), { encoding: 'utf8', timeout: 3000, env: gitEnv() }, (err, out, stderr) => {
+      done(err ? answerOfFailure(Object.assign(err, { stderr })) : { root: gitRootOf(out) })
+    })
+  })
+}
+
+// git's own «not a git repository» (exit 128, not killed) is an answer;
+// anything else is not
+function answerOfFailure(err: unknown): GitRootAnswer {
+  const e = err as { status?: unknown; code?: unknown; signal?: unknown; killed?: unknown; stderr?: unknown } | null
+  const status = typeof e?.status === 'number' ? e.status : typeof e?.code === 'number' ? e.code : null
+  if (status === 128 && !e?.signal && !e?.killed && NOT_A_REPO.test(String(e?.stderr ?? ''))) return { root: null }
+  return null
+}
+
+const gitRootArgs = (folder: string): string[] => ['-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel']
+
+function gitRootOf(out: string): string | null {
   const [common, top] = out.split('\n').map((l) => l.trim())
   if (!common || !isAbsolute(common)) return null
   // a normal checkout or a linked worktree: the common dir is <main>/.git,

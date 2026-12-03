@@ -41,7 +41,7 @@ describe('trash of an OpenCode session', () => {
     const registry = new AgentRegistry(join(data, 'agents.json'))
     registry.load()
     const index = claudeSessionIndex(root, join(data, 'cache.json'))
-    reader = new OpenCodeReader({ dataDir: data, registry, globalDb: oc.path, muted: [], ephemeralPrefix: null })
+    reader = new OpenCodeReader({ dataDir: data, registry, globalDb: oc.path, muted: [], ephemeralPrefixes: null })
     index.addReader(reader)
     await index.init()
     index.stopHeartbeat()

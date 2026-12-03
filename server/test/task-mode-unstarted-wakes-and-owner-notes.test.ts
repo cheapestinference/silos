@@ -97,7 +97,7 @@ function world(
   const turns: Turn[] = []
   const writes: Array<[string, string, unknown]> = []
   const notes: Array<[string, string]> = []
-  const store = new TaskModeStore(base)
+  const store = new TaskModeStore(base, undefined, () => now)
   const deps: TaskModeDeps = {
     store,
     plans: () => ({ reading: readingOf(tasks, unreadable) }),

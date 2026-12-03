@@ -72,6 +72,8 @@ import { HOUSE_DIMENSIONS, NATIVE_ERA_IDS, type BuiltinManifest, type Dimensions
 import { shippedLineup, type Lineup } from './catalog.js'
 import { bearerLocations } from './bearer-scope.js'
 import { resolveTheme } from './theme-rule.js'
+import { SLOT_NAMES, conductUnits, missingWords, protocolText, slotSpec, type ConductSlot } from '../conduct/catalog.js'
+import { conductFor, fillers, houseConduct, inAudience, placeInOrder, type ConductDeps } from '../conduct/resolve.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -157,6 +159,32 @@ export interface InstallerOptions {
   kernelKinds?: KernelKindSources
   // the dimensions that come with Silos (native.ts) — tests pass a fixture
   dimensions?: Dimensions
+  // who a silo binds — the ONE answer (producer-brief.ts boundProducers:
+  // Task mode's derived); absent = the operator's stored binding
+  producersOf?: (siloId: string) => string[] | null
+  // the agents in play, by id — whom a silo's conduct reaches is said by
+  // name (absent: nobody is listed)
+  agents?: () => string[]
+}
+
+// What a silo tells agents in one conduct slot (approval and its page).
+export interface ConductView {
+  slot: ConductSlot
+  says: string
+  reaches: string
+  points: Array<{ point: string; says: string; text: string; chars: number; cap: number; before: string | null }>
+  protocol: { chars: number; cap: number } | null
+  // who reads it: its audience (all = every agent in play, any-agent unbound)
+  readers: { all: boolean; agents: string[] }
+  // of those, whom it reaches NOW (an active silo; empty at approval)
+  inForce: string[]
+  replaces: { silo: string; name: string } | null
+  others: Array<{ silo: string; name: string }>
+  first: boolean
+  off: boolean
+  measured: Json | null
+  missing: Array<{ word: string; stops: string }>
+  clash?: { with: string[]; default: 'keep' }
 }
 
 // what one boot did with one builtin silo (installBuiltins)
@@ -199,6 +227,15 @@ export class SiloInstaller {
   private now(): number {
     return this.o.now?.() ?? Date.now()
   }
+  // the conduct resolver over this installer's registry and operator
+  get conduct(): ConductDeps {
+    return houseConduct({
+      registry: this.o.registry,
+      operator: this.o.operator,
+      producersOf: this.o.producersOf ?? ((id) => this.o.operator.producersOf(id)),
+      inPlay: (a) => this.inPlay(a),
+    })
+  }
   private inPlay(a: string): boolean {
     return (this.o.inPlay ?? this.o.isAgent)(a)
   }
@@ -223,9 +260,16 @@ export class SiloInstaller {
 
   // where each id stands in what Silos ships (catalog.ts shippedLineup) and,
   // for a recommended one, what uninstalling it gives up (native.ts `loses`)
-  lineup(): (id: string) => { lineup: Lineup | null; loses: string | null } {
+  // and the active silos that stop with it (native.ts `needs`)
+  lineup(): (id: string) => { lineup: Lineup | null; loses: string | null; stops: Array<{ id: string; name: string; loses: string | null }> } {
     const of = shippedLineup({ dimensions: this.dims })
-    return (id) => ({ lineup: of(id), loses: this.dims.loses(id) })
+    return (id) => ({ lineup: of(id), loses: this.dims.loses(id), stops: this.stopsWith(id) })
+  }
+
+  // The silos that cannot work without `id` and are active now: an
+  // uninstall of `id` stops them too (Task mode needs Plans — native.ts).
+  stopsWith(id: string): Array<{ id: string; name: string; loses: string | null }> {
+    return this.dims.neededBy(id).filter((d) => this.o.registry.get(d.id)?.status.state === 'active')
   }
 
   private get subsDir(): string {
@@ -576,6 +620,10 @@ export class SiloInstaller {
         // kernel resolved them (accent-soft derived), and what approving
         // does — it becomes a choice, nothing changes on screen
         look: lookOf(m, installed?.manifest ?? null),
+        // what it tells your agents (spec.conduct): per slot, who reads it,
+        // the full text, what it replaces and its size; a clash asks the
+        // owner to pick (approve answers 409 without the pick)
+        conduct: this.conductView(id, { manifest: m, producers }),
       },
     }
   }
@@ -595,6 +643,79 @@ export class SiloInstaller {
       return b && !('error' in b) ? [...(b.slotsOff ?? [])] : []
     }
     return []
+  }
+
+  // The conduct slots this manifest fills that another ACTIVE silo fills
+  // too — and that this silo did not fill already (an update keeps the
+  // place its slots hold; a slot it newly fills is asked).
+  conductClashes(id: string, m: Json): Array<{ slot: ConductSlot; with: string[]; withIds: string[] }> {
+    const had = new Set(this.installed(id)?.manifest ? conductUnits(this.installed(id)!.manifest!).map((u) => u.slot) : [])
+    const out: Array<{ slot: ConductSlot; with: string[]; withIds: string[] }> = []
+    for (const u of conductUnits(m)) {
+      if (had.has(u.slot)) continue
+      const others = fillers(u.slot, this.conduct).filter((f) => f.id !== id)
+      if (others.length > 0) out.push({ slot: u.slot, with: others.map((f) => f.name), withIds: others.map((f) => f.id) })
+    }
+    return out
+  }
+
+  // What a silo tells agents, slot by slot — the approval (`manifest`: the
+  // submission, `producers`: the binding weighed) and the silo's page (its
+  // installed manifest, its binding). Derived from the one resolver.
+  conductView(id: string, opts: { manifest?: Json; producers?: readonly string[] } = {}): ConductView[] {
+    const entry = this.installed(id) ?? this.o.registry.get(id)
+    const m = opts.manifest ?? entry?.manifest ?? null
+    if (!m) return []
+    const units = conductUnits(m)
+    if (units.length === 0) return []
+    const deps = this.conduct
+    const kernelBound = bindsThroughKernel(m)
+    const bound = opts.producers !== undefined && !kernelBound ? [...opts.producers] : deps.producersOf(id)
+    const name = isObj(m.metadata) && isStr(m.metadata.name) ? m.metadata.name : id
+    const me = { id, name, manifest: m }
+    const aud = { producersOf: (x: string) => (x === id ? bound : deps.producersOf(x)), inPlay: deps.inPlay }
+    const agents = (this.o.agents?.() ?? []).filter((a) => deps.inPlay(a))
+    const readers = agents.filter((a) => inAudience(me, a, aud))
+    const all = (bound ?? []).length === 0 && isObj(m.spec) && isObj((m.spec as Json).producer) && ((m.spec as Json).producer as Json).role === 'any-agent'
+    const active = entry?.status.state === 'active' && opts.manifest === undefined
+    const off = this.o.operator.conductOff(id)
+    const installedUnits = new Map((this.installed(id)?.manifest ? conductUnits(this.installed(id)!.manifest!) : []).map((u) => [u.slot, u.texts]))
+    const clashes = opts.manifest !== undefined ? this.conductClashes(id, m) : []
+    return units.map((u) => {
+      const spec = slotSpec(u.slot)!
+      const fill = fillers(u.slot, deps)
+      const others = fill.filter((f) => f.id !== id)
+      // what these readers read now: this silo's installed words (an
+      // update), else the first other silo that reaches one of them
+      const over = others.find((f) => readers.some((a) => inAudience(f, a, aud))) ?? others[0] ?? null
+      const before = opts.manifest !== undefined && installedUnits.has(u.slot) ? installedUnits.get(u.slot)! : (over?.unit.texts ?? null)
+      const inForce = active ? readers.filter((a) => conductFor(a, u.slot, deps)?.silo === id) : []
+      const protocol = spec.protocolCap !== undefined ? protocolText(m) : null
+      const clash = clashes.find((c) => c.slot === u.slot)
+      return {
+        slot: u.slot,
+        says: spec.says,
+        reaches: spec.reaches,
+        points: Object.entries(u.texts).map(([point, text]) => ({
+          point,
+          says: spec.points[point]?.says ?? point,
+          text,
+          chars: text.length,
+          cap: spec.points[point]?.cap ?? 0,
+          before: before ? (before[point] ?? null) : null,
+        })),
+        protocol: protocol === null ? null : { chars: protocol.length, cap: spec.protocolCap! },
+        readers: { all, agents: readers },
+        inForce,
+        replaces: opts.manifest !== undefined && installedUnits.has(u.slot) ? { silo: id, name } : over ? { silo: over.id, name: over.name } : null,
+        others: others.map((f) => ({ silo: f.id, name: f.name })),
+        first: fill[0]?.id === id,
+        off: off.includes(u.slot),
+        measured: u.measured ?? null,
+        missing: missingWords(u.slot, u.texts, protocol ?? ''),
+        ...(clash ? { clash: { with: clash.with, default: 'keep' as const } } : {}),
+      }
+    })
   }
 
   // ── decisions ──
@@ -639,6 +760,26 @@ export class SiloInstaller {
     if (!validation.ok) return { code: 409, body: { error: 'the submission no longer validates', validation } }
     const unmet = this.requirements(m, producers).filter((r) => r.met === false)
     if (unmet.length > 0) return { code: 409, body: { error: unmet.map((r) => r.what).join('; '), requirements: unmet } }
+    // a conduct slot another active silo fills is the owner's pick: «use
+    // these» or «keep the one in force» — never last-wins, never by omission
+    const clashes = this.conductClashes(id, m)
+    const picks = isObj(b.conduct) ? b.conduct : {}
+    const badPick = Object.entries(picks).find(([, v]) => v !== 'use' && v !== 'keep')
+    if (badPick) return { code: 400, body: { error: `conduct.${badPick[0]} must be "use" (these words) or "keep" (the ones in force)` } }
+    const unpicked = clashes.filter((c) => picks[c.slot] === undefined)
+    if (unpicked.length > 0)
+      return {
+        code: 409,
+        body: {
+          error: unpicked
+            .map(
+              (c) =>
+                `${c.slot}: ${String((m.metadata as Json).name)} and ${c.with.join(', ')} both tell agents this — pick «use these» or «keep the one in force»`,
+            )
+            .join('; '),
+          clash: unpicked,
+        },
+      }
 
     const before = this.installed(id)
     const prev = this.o.operator.get(id)
@@ -665,6 +806,7 @@ export class SiloInstaller {
       ...(prev?.provenance === 'builtin' ? { provenance: 'builtin' as const } : {}),
     })
     this.o.registry.loadOne(id)
+    for (const c of clashes) this.o.operator.setConductOrder(c.slot, placeInOrder(c.slot, id, picks[c.slot] === 'use' ? 'first' : 'last', this.conduct))
 
     // the sync automation — opt-in
     let automation: Automation | null = null
@@ -753,6 +895,8 @@ export class SiloInstaller {
     const entry = this.o.registry.get(id)
     if (!entry) return { code: 404, body: { error: `${id} is not installed` } }
     const now = new Date(this.now()).toISOString()
+    // what stops with it, read while it is still active (native.ts `needs`)
+    const stops = this.stopsWith(id)
     const dir = join(this.o.root, 'uninstalled')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const manifestFile = join(this.o.registry.registryDir, id, 'silo.json')
@@ -774,14 +918,27 @@ export class SiloInstaller {
       this.o.automations.update(prev.automationId, { paused: true, autoPaused: true })
       automation = { id: prev.automationId, paused: true }
     }
+    // its conduct slots go back to the next silo in each order (resolve.ts
+    // skips what is not active; the order forgets it, so a reinstall asks again)
+    const filled = entry.manifest ? conductUnits(entry.manifest).map((u) => u.slot) : []
+    for (const slot of filled) {
+      const stored = this.o.operator.conductOrder(slot)
+      if (stored.includes(id))
+        this.o.operator.setConductOrder(
+          slot,
+          stored.filter((x) => x !== id),
+        )
+    }
     this.o.registry.loadOne(id)
+    const conductBack = filled.map((slot) => ({ slot, to: fillers(slot, this.conduct)[0]?.name ?? null }))
     this.o.kernel.refresh(id)
     this.scanCache = null
+    const backSays = conductBack.map((b) => `${b.slot} goes back to ${b.to ?? 'nobody — Silos says nothing there'}`)
     this.o.events.append({
       silo: id,
       verb: 'uninstalled',
       by: 'owner',
-      text: `uninstalled ${entry.status.manifest.name ?? id} — its ${records} records, the owner's overlay and the journal stay${producers.length ? ` · still producing: ${producers.join(', ')}` : ''}`,
+      text: `uninstalled ${entry.status.manifest.name ?? id} — its ${records} records, the owner's overlay and the journal stay${producers.length ? ` · still producing: ${producers.join(', ')}` : ''}${stops.length ? ` · stops with it: ${stops.map((s) => s.name).join(', ')}` : ''}${backSays.length ? ` · ${backSays.join(' · ')}` : ''}`,
     })
     return {
       code: 200,
@@ -795,6 +952,10 @@ export class SiloInstaller {
         // the agents bound as producers that still exist — they may keep writing
         producers,
         automation,
+        // what its agents read instead, slot by slot (null: nothing)
+        conductBack,
+        // the active silos that cannot work without it (native.ts `needs`)
+        stops,
       },
     }
   }
@@ -837,7 +998,25 @@ export class SiloInstaller {
       patch.audienceOff = [...new Set(b.audienceOff as number[])]
       said.push(`audience back to you on entries: ${patch.audienceOff.join(', ') || 'none'}`)
     }
-    if (said.length === 0) return { code: 400, body: { error: 'send slotsOff, disabled, producers or audienceOff' } }
+    if (b.conductOff !== undefined) {
+      // a conduct slot off for this silo: its unit reaches nobody, the next
+      // silo in the order takes the slot (resolve.ts)
+      if (!Array.isArray(b.conductOff) || !b.conductOff.every((s) => isStr(s) && (SLOT_NAMES as readonly string[]).includes(s)))
+        return { code: 400, body: { error: `conductOff must list conduct slots (${SLOT_NAMES.join(', ')})` } }
+      patch.conductOff = [...new Set(b.conductOff as string[])]
+      said.push(`conduct off: ${patch.conductOff.join(', ') || 'none'}`)
+    }
+    let first: ConductSlot | null = null
+    if (b.conductFirst !== undefined) {
+      // «Use these instead»: this silo's unit goes first in that slot's order
+      const fills = conductUnits(this.o.registry.get(id)?.manifest ?? {}).map((u) => u.slot)
+      if (!isStr(b.conductFirst) || !fills.includes(b.conductFirst as ConductSlot))
+        return { code: 400, body: { error: `conductFirst must name a conduct slot this silo fills (${fills.join(', ') || 'none'})` } }
+      first = b.conductFirst as ConductSlot
+      said.push(`its ${first} words first`)
+    }
+    if (said.length === 0) return { code: 400, body: { error: 'send slotsOff, disabled, producers, audienceOff, conductOff or conductFirst' } }
+    if (first) this.o.operator.setConductOrder(first, placeInOrder(first, id, 'first', this.conduct))
     this.o.operator.patch(id, { ...patch, decidedAt: new Date(this.now()).toISOString() })
     this.o.registry.loadOne(id)
     this.o.kernel.refresh(id)

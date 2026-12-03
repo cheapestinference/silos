@@ -155,6 +155,9 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
         // words that refuse submitting it (the page offers no door then)
         ...(siloInstaller ? { provenance: siloInstaller.provenanceOf(d.id), native: siloInstaller.nativeRefusal(d.id) } : {}),
         ...(lineupOf ? lineupOf(d.id) : {}),
+        // what it tells your agents, slot by slot (spec.conduct — the
+        // page's «What it tells your agents»), from the one resolver
+        ...(siloInstaller ? { conduct: siloInstaller.conductView(d.id) } : {}),
       })),
       ...(siloInstaller ? { uninstalled: siloInstaller.uninstalled().map((u) => ({ ...u, ...lineupOf!(u.id) })) } : {}),
       // what this Silos DISTRIBUTES (silos/catalog.ts): the standard's

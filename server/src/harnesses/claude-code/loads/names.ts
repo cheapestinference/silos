@@ -12,10 +12,18 @@
 // only: the id of every KNOWN name is computed and compared. An id is never
 // split or turned back into a name; two known names with one id stay
 // unresolved, and say which they are. Names are data: every table is a Map.
+//
+// A connector-form name (`claude.ai …`) gets one more step: runs of `_`
+// collapse to one and a leading or trailing `_` goes (`claude.ai My  Docs
+// (v2)` → `claude_ai_My_Docs_v2`). Measured on 2.1.332 (tool names and
+// served skill names side by side in one transcript) and read again, same
+// body, in 2.1.333. Any other name keeps every `_` (`a  b` → `a__b`).
 
 /** The tool-name id the engine derives from a server's name. */
 export function toolIdOf(name: string): string {
-  return name.replace(/[^A-Za-z0-9_-]/g, '_')
+  const id = name.replace(/[^A-Za-z0-9_-]/g, '_')
+  if (!name.startsWith(CONNECTOR_PREFIX)) return id
+  return id.replace(/_+/g, '_').replace(/^_|_$/g, '')
 }
 
 /** The engine's name for a server a plugin ships. */

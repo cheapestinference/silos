@@ -22,6 +22,7 @@ import { AgentStateStore } from '../src/agent-state.js'
 import { AgentTokens } from '../src/agent-tokens.js'
 import type { Birth } from '../src/births-store.js'
 import { asOwner } from './helpers/owner.js'
+import { LimitsStore } from '../src/limits-store.js'
 
 // Territory: POST /api/console asks the territory dep for the agent's fence
 // and hands it to the console command — on a fresh console and on a resume.
@@ -96,6 +97,7 @@ describe("POST /api/console — the console carries the agent's fence", () => {
     const agentState = new AgentStateStore(join(base, 'data', 'agent-state'), tokens)
     const consoleEnvs: Record<string, string>[] = []
     const births = new Map<string, Birth>()
+    const limits = new LimitsStore(join(base, 'data'))
     const ensure = terminals.ensureConsole.bind(terminals)
     vi.spyOn(terminals, 'ensureConsole').mockImplementation((input) => {
       consoleEnvs.push(input.extraEnv ?? {})
@@ -118,11 +120,12 @@ describe("POST /api/console — the console carries the agent's fence", () => {
       agentTokens: tokens,
       dataDir: join(base, 'data'),
       births: { get: (id: string) => births.get(id) ?? null },
+      limits,
       ...(withTerritory ? { territory } : {}),
       ...(loadsCarried ? { loadsCarried } : {}),
     })
     asOwner(app, 't0k')
-    return { native, root, folder, index, seen, fence, asked, consoleEnvs, tokens, base, births, registry }
+    return { native, root, folder, index, seen, fence, asked, consoleEnvs, tokens, base, births, registry, limits }
   }
 
   it('a fresh console for an agent gets its fence', async () => {
@@ -305,6 +308,17 @@ describe("POST /api/console — the console carries the agent's fence", () => {
     const res = await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'writer' } })
     expect(res.statusCode).toBe(201)
     expect(consoleEnvs[0]!.SILOS_SESSION_ID).toBe((res.json() as { key: string }).key)
+  })
+
+  // shellMinutes (limits-store.ts) rides the console as the engine's env:
+  // over the agent's chain, nothing when no place holds a value
+  it("console env: shellMinutes over the agent's chain becomes BASH_*_TIMEOUT_MS; unset, nothing", async () => {
+    const { consoleEnvs, limits } = await setup(true)
+    expect((await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'writer', prompt: 'one' } })).statusCode).toBe(201)
+    expect(Object.keys(consoleEnvs[0]!).filter((k) => k.startsWith('BASH_'))).toEqual([])
+    limits.set({ kind: 'agent', agent: 'writer' }, { shellMinutes: 'none' })
+    expect((await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'writer', prompt: 'two' } })).statusCode).toBe(201)
+    expect(consoleEnvs[1]).toMatchObject({ BASH_MAX_TIMEOUT_MS: '2147483647', BASH_DEFAULT_TIMEOUT_MS: '2147483647' })
   })
 
   it('console env: SILOS_SESSION_ID is the resumed session on a resume', async () => {

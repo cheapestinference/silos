@@ -107,7 +107,7 @@ function checkName(name: string): void {
 const code = (err: unknown): string | undefined => (err as NodeJS.ErrnoException)?.code
 
 // A verified directory, pinned where the platform allows it.
-interface Pinned {
+export interface Pinned {
   dir: string
   at(name: string): string // the path that reaches <name> INSIDE the pinned dir
   list(): string[]
@@ -117,7 +117,7 @@ interface Pinned {
 
 // The directory is still the real directory it was resolved to: no component
 // of it became a link (or vanished) since. Throws ContainmentError otherwise.
-function verifyPath(dir: string): void {
+export function verifyPath(dir: string): void {
   let real: string
   try {
     real = realpathSync(dir)
@@ -128,7 +128,7 @@ function verifyPath(dir: string): void {
 }
 
 // null = the directory is not there
-function pin(dir: string): Pinned | null {
+export function pin(dir: string): Pinned | null {
   if (!canPin()) {
     try {
       if (!lstatSync(dir).isDirectory()) throw new ContainmentError(`${dir} is not a directory`)

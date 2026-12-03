@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionIndex } from '../src/session-index.js'
 import { ClaudeReader, claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
-import { SHELL_MAX_MS, TOOL_MAX_MS, agentAtWork, backgroundAtWork, conversationWorking, sessionAtWork, shellAtWork } from '../src/work-live.js'
+import { SHELL_MAX_MS, TOOL_MAX_MS, agentAtWork, backgroundAtWork, conversationWorking, sessionAtWork, setShellProof, shellAtWork } from '../src/work-live.js'
 import { BACKGROUND_BUSY, backgroundBusy, conversationLive } from '../src/conversation-live.js'
 import { boardCardOf } from '../src/board.js'
 import { metaOf as opencodeMetaOf } from '../src/harnesses/opencode/map.js'
@@ -379,9 +379,82 @@ describe('parked is not working; a background command it awaits is', () => {
     expect((await idx.refresh(FOLDER, 'aaa', false))!.shellSince).toBeUndefined()
   })
 
+  it('past the bound, proof of life decides: a process of the conversation still runs → work (and its row is served); gone → the bound', async () => {
+    const t = NOW - SHELL_MAX_MS - 3600_000
+    write(
+      open(t - 2000) +
+        use(t - 1000, 'tu_long', 'Bash', { command: 'gate-a && gate-b && stage0', run_in_background: true }) +
+        bgResult(t, 'tu_long', 'sh_long') +
+        closed(t + 1000),
+    )
+    const m = await meta()
+    try {
+      setShellProof(null)
+      expect(conversationWorking(m, NOW, LIVE)).toBe(false)
+      expect(idx.getContext(FOLDER, 'aaa')!.background).toBeUndefined()
+      setShellProof((id) => id === 'aaa')
+      expect(conversationWorking(m, NOW, LIVE)).toBe(true)
+      expect(idx.getContext(FOLDER, 'aaa')!.background).toEqual([expect.objectContaining({ id: 'sh_long' })])
+      // another conversation's live process proves nothing here
+      setShellProof((id) => id === 'other')
+      expect(conversationWorking(m, NOW, LIVE)).toBe(false)
+    } finally {
+      setShellProof(null)
+    }
+  })
+
   it("a background id that is not a Bash's (a Monitor answers with one too) is not a command it awaits", async () => {
     const t = NOW - 10 * 60_000
     write(open(t - 2000) + use(t - 1000, 'tu_m', 'Monitor', {}) + bgResult(t, 'tu_m', 'mon1') + closed(t + 1000))
     expect((await meta()).shellSince).toBeUndefined()
+  })
+})
+
+// The web has no process table: the session view carries the proof of life
+// (`shellAlive`, server.ts view) that keeps a command it awaits «working»
+// past SHELL_MAX_MS — the same proof the server's rule reads. It follows a
+// process attributed to the conversation (by the session id every child
+// inherits): present while one runs, gone once it ends; another
+// conversation's process proves nothing.
+describe("shellAlive — the session view's proof of life of an awaited command", () => {
+  it('reflects a live process attributed to the conversation, and only while it awaits a command', async () => {
+    const { MIN_ALIVE_MS, ProcessRecords, SILOS_SESSION_KEY, shellProof } = await import('../src/silos/processes.js')
+    const { shellAlive } = await import('../src/work-live.js')
+    const now = Date.now()
+    const base = mkdtempSync(join(tmpdir(), 'shell-alive-'))
+    const records = new ProcessRecords({
+      file: join(base, 'processes.json'),
+      sessionKeys: () => [SILOS_SESSION_KEY],
+      engineCommands: () => new Set(['engine']),
+      conversations: (ids) => new Map(ids.map((id) => [id, { session: id, folder: 'f', agent: 'builder', title: 'Benchmark', running: true }])),
+    })
+    const proc = (pid: number, ppid: number, argv: string[], session: string) => ({
+      pid,
+      ppid,
+      startTicks: pid * 10,
+      startedAt: now - 3 * 3600_000,
+      comm: argv[0]!,
+      argv,
+      cwd: '/home/user/shop',
+      cpuSeconds: 0,
+      rssBytes: 1024,
+      env: { [SILOS_SESSION_KEY]: session },
+    })
+    const engine = proc(10, 1, ['engine', '--resume', 'aaa'], 'aaa')
+    const shell = proc(20, 10, ['bash', '-c', 'gate-a && stage0'], 'aaa')
+    const table = (at: number, procs: ReturnType<typeof proc>[]) => ({ at, uid: 1000, procs, listeners: [], complete: true })
+    records.observe(table(now - 2 * MIN_ALIVE_MS, [engine, shell]))
+    records.observe(table(now, [engine, shell]))
+    setShellProof(shellProof({ threadOf: (id) => [id], awaitsShell: () => true, processes: records }).runs)
+    try {
+      const since = now - SHELL_MAX_MS - 3600_000
+      expect(shellAlive({ id: 'aaa', shellSince: since })).toBe(true)
+      expect(shellAlive({ id: 'aaa' })).toBe(false) // awaits nothing: no flag
+      expect(shellAlive({ id: 'bbb', shellSince: since })).toBe(false)
+      records.observe(table(now + 1000, []))
+      expect(shellAlive({ id: 'aaa', shellSince: since })).toBe(false)
+    } finally {
+      setShellProof(null)
+    }
   })
 })

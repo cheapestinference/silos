@@ -2,9 +2,14 @@
 
 Reference for the `team-plan` skill: how to get work, an answer or a review
 from another agent or a person, the two recipes, and what each answer means.
-What you may ask the owner, and the shape of `waitingOn`, are in
-[schema.md](schema.md) (`waitingOn`).
+What you may ask the owner is in SKILL.md («Asking and waiting»); the
+shape of `waitingOn` is in [schema.md](schema.md) (`waitingOn`).
 
+- Write it for someone who cannot ask you: its first note says what is
+  already decided (names, values, files), what done looks like — the
+  evidence that will close it — and what is left to them. Read it once as
+  its taker before you save it: every place you would have to guess, and a
+  wrong guess would matter, is a line missing.
 - **Work from another agent of the same project** → a task owned by that
   agent, and `dependsOn` it if you wait (same file). Creating the task
   wakes nobody that Silos wakes on its tasks — only the owner's gesture does

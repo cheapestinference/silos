@@ -34,7 +34,17 @@
 // and every switch of a home folder, is `refused` instead — said on the row.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { LoadsInput, LoadsInventory, LoadsOrigin, LoadsOwner, LoadsReading, LoadsRow, ResolvedNotice } from '../../contract.js'
+import type {
+  LoadsInput,
+  LoadsInventory,
+  LoadsOrigin,
+  LoadsOwner,
+  LoadsReading,
+  LoadsRow,
+  LoadsServedInput,
+  LoadsServedUnplaced,
+  ResolvedNotice,
+} from '../../contract.js'
 import { claudeJsonProjectOf } from '../../../claude-project-key.js'
 import {
   claudeManagedSettingsDir,
@@ -51,7 +61,8 @@ import { isConfigHome } from '../local-settings.js'
 import { startLogins } from './start-logins.js'
 import { matchBatches, readAccountBatches } from './account-batches.js'
 import { carriesOf } from './carries.js'
-import { CONNECTOR_PREFIX, nameResolver, pluginServerName } from './names.js'
+import { CONNECTOR_PREFIX, nameResolver, pluginServerName, type NameResolver } from './names.js'
+import { servedName, servedRowOf } from './skill-names.js'
 import { signInOf } from './sign-in.js'
 import { pluginServerEntries, sameServerAs, type PluginServerEntry } from './plugin-servers.js'
 import { ACCOUNT_CONNECTORS_URL, expectsOf, linesOf, withParent, type RowTiers, type TierSay } from './places.js'
@@ -848,6 +859,13 @@ export function claudeLoadsState(input: LoadsInput): {
     if (door) r.signIn = door
   }
 
+  // ---- what servers served (spec t62 R3, R6): each counted start's skills,
+  // by id, through the SAME resolver (resolver2) — a served listing adds no
+  // name and creates no row. Newest start first: the first start that lists
+  // a skill placed on a row gives it its list, as that start had it; a newer
+  // start kept whole stops the walk (an older list may be stale).
+  const servedUnplaced = servedOfRows(rows, input.served ?? [], resolver2)
+
   return {
     inventory: {
       engine: ENGINE,
@@ -855,10 +873,78 @@ export function claudeLoadsState(input: LoadsInput): {
       rows,
       origins,
       ...(resolved.length > 0 ? { notices: resolved } : {}),
+      ...(servedUnplaced.length > 0 ? { servedUnplaced } : {}),
       logins: batches.map((b, i) => ({ login: matches[i] ? emailOf(matches[i]!.login) : null, accountId: b.accountUuid, matched: matches[i]?.by ?? null })),
       notes,
     },
     beneath,
     launchOf: (key: string) => tiers.get(key)?.launch,
   }
+}
+
+type ServedSkill = { name: string; skill: string; description?: string }
+
+/** Sets `served` on the rows that take a counted start's served skills and
+ *  answers the ids no row takes (spec t62 R3, R6). */
+function servedOfRows(rows: LoadsRow[], starts: readonly LoadsServedInput[], resolver: NameResolver): LoadsServedUnplaced[] {
+  const ordered = [...starts].sort((a, b) => b.at - a.at)
+  // each start's skills, grouped by where they land: a row, or an id
+  const placed = ordered.map((s) => {
+    const byRow = new Map<LoadsRow, ServedSkill[]>()
+    const byId = new Map<string, { skills: ServedSkill[]; candidates: string[] }>()
+    for (const k of s.skills) {
+      const cut = servedName(k.name)
+      if (!cut) continue
+      const skill: ServedSkill = { name: k.name, skill: cut.skill, ...(k.description !== undefined ? { description: k.description } : {}) }
+      const resolution = resolver.resolve(cut.id)
+      const row = servedRowOf(rows, resolution, s.login)
+      if (row) {
+        const list = byRow.get(row)
+        if (list) list.push(skill)
+        else byRow.set(row, [skill])
+      } else {
+        const entry = byId.get(cut.id) ?? {
+          skills: [],
+          candidates: resolution.kind === 'name' ? [resolution.name] : resolution.kind === 'ambiguous' ? resolution.names : [],
+        }
+        entry.skills.push(skill)
+        byId.set(cut.id, entry)
+      }
+    }
+    return { start: s, byRow, byId }
+  })
+  // modes: which surfaces listed any of a row's (an id's) skills, among every counted start
+  const rowModes = new Map<LoadsRow, Set<'console' | 'chat'>>()
+  const idModes = new Map<string, Set<'console' | 'chat'>>()
+  for (const p of placed) {
+    if (!p.start.mode) continue
+    for (const row of p.byRow.keys()) {
+      const m = rowModes.get(row) ?? new Set()
+      m.add(p.start.mode)
+      rowModes.set(row, m)
+    }
+    for (const id of p.byId.keys()) {
+      const m = idModes.get(id) ?? new Set()
+      m.add(p.start.mode)
+      idModes.set(id, m)
+    }
+  }
+  const modesOf = (m: Set<'console' | 'chat'> | undefined): ('console' | 'chat')[] => (['console', 'chat'] as const).filter((x) => m?.has(x))
+  const unplaced = new Map<string, LoadsServedUnplaced>()
+  const taken = new Set<LoadsRow>()
+  for (const p of placed) {
+    // a start kept whole: nothing older is trusted, its own list is not whole
+    if (p.start.whole) break
+    const read = { at: p.start.at, mode: p.start.mode, login: p.start.login }
+    for (const [row, skills] of p.byRow) {
+      if (taken.has(row)) continue
+      taken.add(row)
+      row.served = { skills, read, modes: modesOf(rowModes.get(row)) }
+    }
+    for (const [id, e] of p.byId) {
+      if (unplaced.has(id)) continue
+      unplaced.set(id, { id, engine: ENGINE, skills: e.skills, candidates: e.candidates, read, modes: modesOf(idModes.get(id)) })
+    }
+  }
+  return [...unplaced.values()]
 }

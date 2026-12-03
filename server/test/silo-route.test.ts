@@ -346,6 +346,37 @@ describe('GET /api/silos', () => {
     expect(un.json()).toMatchObject({ uninstalled: 'documents', producers: ['finance'] })
     expect((await app.inject({ method: 'POST', url: '/api/silos/submissions/nope/approve', headers: H })).statusCode).toBe(404)
   })
+  it("each silo says what it tells agents (GET /api/silos conduct); the page's switch is the operator's order", async () => {
+    app = await build(true, false)
+    const H = { 'x-token': TOKEN }
+    const manifest = {
+      apiVersion: 'silo-standard/v0',
+      metadata: { id: 'careful-review', version: '0.1.0', name: 'Careful review' },
+      spec: { producer: { role: 'reviewer' }, conduct: [{ slot: 'review', texts: { 'ask-row': 'a review: run it first' } }] },
+    }
+    expect((await app.inject({ method: 'POST', url: '/api/silos/submissions', headers: H, payload: { manifest } })).statusCode).toBe(201)
+    expect(
+      (await app.inject({ method: 'POST', url: '/api/silos/submissions/careful-review/approve', headers: H, payload: { producers: ['finance'] } })).statusCode,
+    ).toBe(200)
+    const d = (await app.inject({ url: '/api/silos', headers: H })).json().silos.find((x: { id: string }) => x.id === 'careful-review')
+    expect(d.conduct).toEqual([
+      expect.objectContaining({
+        slot: 'review',
+        points: [expect.objectContaining({ point: 'ask-row', text: 'a review: run it first', chars: 22, cap: 200 })],
+        first: true,
+        off: false,
+        measured: null,
+      }),
+    ])
+    expect(
+      (await app.inject({ method: 'PATCH', url: '/api/silos/careful-review/operator', headers: H, payload: { conductFirst: 'task-turn' } })).statusCode,
+    ).toBe(400)
+    expect((await app.inject({ method: 'PATCH', url: '/api/silos/careful-review/operator', headers: H, payload: { conductOff: ['review'] } })).statusCode).toBe(
+      200,
+    )
+    const off = (await app.inject({ url: '/api/silos', headers: H })).json().silos.find((x: { id: string }) => x.id === 'careful-review')
+    expect(off.conduct[0]).toMatchObject({ off: true, inForce: [] })
+  })
   it('a pending submission rides Needs you with zero active silos — and leaves with the decision', async () => {
     app = await build(true, false)
     const H = { 'x-token': TOKEN }

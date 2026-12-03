@@ -5,6 +5,67 @@ All notable changes to Silos are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-03
+
+### Changed for installs
+
+- Nothing to do by hand. A `limits.json` that still carries `secondLook` or
+  `codeRule` loads as before; the next write drops them.
+
+### Added
+
+- **Agents ask, the owner trashes.** An agent asks to move a file to the
+  trash; the request shows in Needs you and in the conversation's column,
+  and Accept moves it. Settings › Maintenance › Trashed files restores it.
+  The trash stays closed to every agent.
+- **Limits by place.** Settings, project, agent, task and automation each
+  show their limit and where it comes from. Work the owner asks for runs
+  without a cap; caps apply only to what an agent starts on its own. A
+  live command run can be stopped.
+- **Trust an agent's proposals.** A per-agent switch (Runs on › Proposals)
+  accepts that agent's proposals at once. A mission or a crossing still
+  waits for you.
+- A command proposal is approved from the card that shows the whole
+  command, and can be run at once.
+- An agent's «done» carries its evidence: the release refuses a done
+  without it, and the evidence becomes the closing note.
+- Silos can change what it tells agents (conduct slots in the Silo
+  Standard). Installing such a silo shows the exact words and asks when two
+  silos clash.
+- Skills served by MCP servers show in Skills as their own read-only group.
+
+### Changed
+
+- Deleting an automation moves it to the trash, with Undo. A one-off
+  automation that has run reads «ended» and folds under «Clear ended».
+- The column's Subagents, Nested runs, Automations and Executing blocks
+  open only while something in them runs.
+- Task mode needs Plans. Removing Plans says what stops with it, and a
+  skill whose silo is off is no longer offered.
+
+### Fixed
+
+- **macOS.**
+  - Real consoles start; before, they failed with «posix_spawnp failed».
+  - Conversations land in their project: Silos' own temporary sessions
+    stay hidden, and a folder is stored as the disk spells it.
+  - Subscription usage reads a login kept in the Keychain.
+  - Disk sizes show.
+  - A stale lock no longer blocks the start.
+  - The hooks never trigger the Xcode tools install dialog.
+- Projects with very long paths find their conversations: folder keys follow
+  Claude Code's own naming.
+- Consoles no longer read as «gone» after every server start.
+- A fenced agent's shell starts again under Claude Code's sandbox; the
+  per-process deny rules made it too large to launch.
+- A message you send while a turn is running shows in the transcript as
+  «sent mid-turn».
+
+### Security
+
+- The fence also closes the macOS Keychain readers (`security
+find-generic-password` and kin).
+
 ## [0.5.0] - 2026-11-27
 
 ### Added

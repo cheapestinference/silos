@@ -49,6 +49,10 @@ export interface ProcTable {
   listeners: ListenerEntry[]
   // false when a cap cut the scan: the engine concludes no exits from it
   complete: boolean
+  // false when the PROCESS cap cut the list (the socket descriptor cap leaves
+  // it true): what a question about working directories needs whole.
+  // Absent: read as `complete`.
+  procsComplete?: boolean
 }
 
 export interface ProcessTableReader {
@@ -59,6 +63,10 @@ export interface ProcessTableReader {
   // one of them. What a stop asks between its signals, one stat each.
   // Absent: the stop asks read() for the whole table instead.
   alive?(ps: ReadonlyArray<{ pid: number; startTicks: number }>): Promise<Array<{ pid: number; startTicks: number }>>
+  // false = this platform has no process table at all (read() then always
+  // answers null) — told apart from a table that could not be read this
+  // time. Absent: supported.
+  supported?(): boolean
 }
 
 // /proc/<pid>/stat: "pid (comm) S ppid …" — comm may hold spaces and parens
@@ -149,6 +157,8 @@ export function linuxProcTable(o: LinuxProcOptions = {}): ProcessTableReader {
   const conc = o.concurrency ?? DEFAULT_CONCURRENCY
   const me = typeof process.getuid === 'function' ? process.getuid() : -1
   return {
+    // exactly read()'s own first test
+    supported: () => !(process.platform !== 'linux' && o.procRoot === undefined),
     async alive(ps) {
       const out: Array<{ pid: number; startTicks: number }> = []
       await eachLimited(ps, conc, async (p) => {
@@ -170,6 +180,7 @@ export function linuxProcTable(o: LinuxProcOptions = {}): ProcessTableReader {
       }
       const at = Date.now()
       let complete = true
+      let procsComplete = true
       let names: string[]
       try {
         names = (await readdir(root)).filter((n) => /^\d+$/.test(n))
@@ -185,6 +196,7 @@ export function linuxProcTable(o: LinuxProcOptions = {}): ProcessTableReader {
       mine.sort((a, b) => a - b)
       if (mine.length > maxProcs) {
         complete = false
+        procsComplete = false
         mine.length = maxProcs
       }
       const procs: ProcEntry[] = []
@@ -279,7 +291,7 @@ export function linuxProcTable(o: LinuxProcOptions = {}): ProcessTableReader {
       // this user's socket whose holder was not found this scan (raced, or
       // the fd cap) says nothing — only another user's is «can't be read»
       const listeners = [...byPort.values()].filter((l) => l.uid !== me || l.pids.length > 0)
-      return { at, uid: me, procs, listeners, complete }
+      return { at, uid: me, procs, listeners, complete, procsComplete }
     },
   }
 }

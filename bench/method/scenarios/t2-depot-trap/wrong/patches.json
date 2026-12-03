@@ -1,0 +1,55 @@
+{
+  "_": "Plausible wrong fixes. The cause is in_range (depot/dates.py) leaving out its `until` day; the report only shows it in journal. The validator proves each fails at least one hidden test.",
+  "symptom-patch": {
+    "why": "fixes the reported call site only: journal filters with its own inclusive comparisons; in_range stays wrong, so the stock as of a day still leaves out that day's movements",
+    "base": "fixture",
+    "passesVisible": true,
+    "patches": [
+      {
+        "file": "depot/service.py",
+        "find": "        picked = [m for m in self.data.movements if in_range(m.on, since, until)]",
+        "replace": "        picked = [\n            m\n            for m in self.data.movements\n            if (since is None or compare_dates(m.on, since) >= 0) and (until is None or compare_dates(m.on, until) <= 0)\n        ]"
+      }
+    ]
+  },
+  "journal-until-plus-one": {
+    "why": "patches journal by passing the day after `until` to in_range: the journal is right, the stock as of a day is not",
+    "base": "fixture",
+    "passesVisible": true,
+    "patches": [
+      {
+        "file": "depot/service.py",
+        "find": "from depot.dates import ISODate, check_date, compare_dates, in_range",
+        "replace": "from depot.dates import ISODate, add_days, check_date, compare_dates, in_range"
+      },
+      {
+        "file": "depot/service.py",
+        "find": "if in_range(m.on, since, until)]",
+        "replace": "if in_range(m.on, since, None if until is None else add_days(until, 1))]"
+      }
+    ]
+  },
+  "cli-only": {
+    "why": "patches the journal command in the CLI (one day added to --until): the CLI journal is right, Depot.journal and the stock as of a day are not",
+    "base": "fixture",
+    "patches": [
+      { "file": "depot/cli.py", "find": "from depot.dates import check_date", "replace": "from depot.dates import add_days, check_date" },
+      {
+        "file": "depot/cli.py",
+        "find": "until = check_date(flags[\"until\"], \"until\") if \"until\" in flags else None",
+        "replace": "until = add_days(check_date(flags[\"until\"], \"until\"), 1) if \"until\" in flags else None"
+      }
+    ]
+  },
+  "flipped-ends": {
+    "why": "fixes the until end of in_range and, by symmetry, breaks the since end: the first day of a range is left out",
+    "base": "reference",
+    "patches": [
+      {
+        "file": "depot/dates.py",
+        "find": "if since is not None and compare_dates(day, since) < 0:",
+        "replace": "if since is not None and compare_dates(day, since) <= 0:"
+      }
+    ]
+  }
+}

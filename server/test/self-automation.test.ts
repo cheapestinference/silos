@@ -334,6 +334,17 @@ describe('DELETE by the bearer', () => {
     expect(automations.get(owners.id)).not.toBeNull()
     expect(automations.get(theirs.id)).not.toBeNull()
   })
+
+  it("the owner's delete: to the trash too, and the restore brings it back", async () => {
+    const owners = (await app.inject({ method: 'POST', url: '/api/automations', headers: LOCAL, payload: weekly() })).json().automation
+    const r = await app.inject({ method: 'DELETE', url: `/api/automations/${owners.id}`, headers: LOCAL })
+    expect(r.json()).toEqual({ ok: true, trashed: owners.id })
+    expect(automations.get(owners.id)).toBeNull()
+    expect(existsSync(join(dataDir, 'trash', 'automations', `${owners.id}.json`))).toBe(true)
+    const back = await app.inject({ method: 'POST', url: `/api/automations/withdrawn/${owners.id}/restore`, headers: LOCAL })
+    expect(back.json()).toEqual({ restored: owners.id })
+    expect(automations.get(owners.id)).not.toBeNull()
+  })
 })
 
 describe('projectSettings forced on every agent automation with a folder', () => {

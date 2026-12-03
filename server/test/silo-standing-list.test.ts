@@ -67,10 +67,10 @@ const put = (name: string, v: Json): void => {
 const task = (id: string, status: string, extra: Json = {}): Json => ({ id, title: `task ${id}`, owner: 'writer', status, dependsOn: [], ...extra })
 const loc = (): string => `folder:${proj}`
 
-describe('the reference manifest (plans 0.8.2)', () => {
+describe('the reference manifest (plans 0.8.4)', () => {
   it('validates, and declares ensure-record for the reserved list, owner-only', () => {
     const m = plansManifest()
-    expect((m.metadata as Json).version).toBe('0.8.2')
+    expect((m.metadata as Json).version).toBe('0.8.4')
     const r = validateSilo(m)
     expect(r.errors).toEqual([])
     const a = ((m.spec as Json).actions as Json[]).find((x) => x.verb === 'ensure-record')
@@ -91,7 +91,7 @@ describe('the state rule — the standing list never finishes', () => {
     const { kernel } = setup()
     expect(kernel.reading('plans')!.records[0]!.record.state).toBe('active')
   })
-  it('an empty NAMED plan is active — nothing finished, nothing to close (plans 0.8.2)', () => {
+  it('an empty NAMED plan is active — nothing finished, nothing to close (plans 0.8.4)', () => {
     put('ship.plan.json', { title: 'Ship', tasks: [] })
     const { kernel } = setup()
     expect(kernel.reading('plans')!.records[0]!.record.state).toBe('active')

@@ -34,7 +34,9 @@ export function parseRunOutcome(finalMessage: string): { outcome?: RunOutcome; s
 
 // «exited 2» / «timed out after 10 min» / why it never started — how a
 // command leg's failure reads in the run's error and the hand-over prompt.
-export function commandFailureText(leg: Pick<CommandLeg, 'exitCode' | 'timedOut' | 'error'>, timeoutMs: number): string {
+export const COMMAND_STOPPED = 'stopped by you'
+export function commandFailureText(leg: Pick<CommandLeg, 'exitCode' | 'timedOut' | 'stopped' | 'error'>, timeoutMs: number): string {
+  if (leg.stopped) return COMMAND_STOPPED
   if (leg.timedOut) return `timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} min`
   if (leg.error) return leg.error
   return `exited ${leg.exitCode ?? '?'}`

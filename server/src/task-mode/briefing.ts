@@ -10,10 +10,22 @@
 //                  waiting for this conversation.
 //
 // Plain text, capped (BRIEFING_MAX): it travels as the console's first
-// prompt (one argv element) or as a headless turn's text. Notes are the
+// prompt (one argv element) or as a headless turn's text. Over the cap the
+// OLDEST notes give way first, and the briefing says how many it left out;
+// the lines after the notes (where the task lives, the unattended line, the
+// disposition) are never cut — they are how the turn must behave. Notes are the
 // owner's and the agents' words, quoted as notes — never instructions above
 // the task.
+//
+// The METHOD words are a silo's (catalogs.md «Conduct slots»): the wake's
+// body after «This turn is unattended…» and the last line come from the
+// unit in force for the agent (conduct/resolve.ts turnConduct — task-turn
+// when Silos wakes it, tasks otherwise), passed in as `conduct`. Absent,
+// they are Silos' own, read from task-mode.silo.json and plans.silo.json —
+// the first line, the frames and the recipes stay the kernel's.
 import { UNVERIFIED_OWNER, type TaskNote, type TaskSnap } from './evaluate.js'
+import { builtinText } from '../conduct/catalog.js'
+import type { TurnConduct } from '../conduct/resolve.js'
 
 export const BRIEFING_MAX = 4000
 const NOTE_MAX = 600
@@ -39,16 +51,41 @@ function where(t: Pick<TaskSnap, 'file' | 'id'>): string {
 }
 
 // The LAST line (R6 — the feed recognises a briefing by its FIRST): an agent
-// bound to Task mode has the protocol; one that is not is told the
-// dispositions in so many words.
-export const DISPOSITION_BOUND = 'Leave the task with an explicit disposition (your task-mode protocol).'
-export const DISPOSITION_UNBOUND =
-  'Leave the task with an explicit disposition: done (finished and verified) · in_review only with a real reviewer · blocked with dependsOn or waitingOn · in_progress only while you keep working here.'
-const disposition = (bound: boolean | undefined): string => (bound === false ? DISPOSITION_UNBOUND : DISPOSITION_BOUND)
+// bound to Task mode has the protocol (task-turn · disposition); one that is
+// not is told the dispositions in so many words (tasks · disposition).
+// Silos' own, read from their manifests.
+export const DISPOSITION_BOUND = builtinText('task-turn', 'disposition')
+export const DISPOSITION_UNBOUND = builtinText('tasks', 'disposition')
+// Silos' own words for a turn about one task — what a composer says when
+// no resolver is given
+export const builtinTurn = (bound: boolean): TurnConduct =>
+  bound ? { wake: builtinText('task-turn', 'wake'), disposition: DISPOSITION_BOUND } : { wake: null, disposition: DISPOSITION_UNBOUND }
+const disposition = (bound: boolean | undefined, conduct: TurnConduct | undefined): string | null => (conduct ?? builtinTurn(bound !== false)).disposition
 
-function cap(lines: string[]): string {
-  const text = lines.join('\n')
-  return text.length > BRIEFING_MAX ? `${text.slice(0, BRIEFING_MAX - 1)}…` : text
+// The line of an UNATTENDED wake (spec B.3 piece 3), just before the
+// disposition: nobody is there to answer inside the turn. `capMinutes` is the
+// wall cap resolved for THAT turn (limits-store.ts) — null: none, and the
+// line says no cut. An attended claim, «Work on this» and a heartbeat never
+// carry it. The kernel's frame («This turn is unattended…: never wait for a
+// person inside it.») is followed by the task-turn unit's `wake` text.
+export function unattendedLine(capMinutes: number | null, wake: string | null = builtinText('task-turn', 'wake')): string {
+  return `This turn is unattended${capMinutes === null ? '' : ` and is cut at ${capMinutes} minutes`}: never wait for a person inside it.${wake ? ` ${wake}` : ''}`
+}
+
+// `before` + the note lines + `after`: drop the oldest notes until it fits,
+// in their place a line with how many; should the head alone still not fit
+// (a title, the reasons), the head is clipped — `after` stays whole.
+const droppedLine = (n: number): string => `- (${n} older note${n === 1 ? '' : 's'} not shown here — read ${n === 1 ? 'it' : 'them'} in the plan)`
+function cap(before: string[], notes: string[], after: string[] = []): string {
+  const join = (kept: string[]): string => [...before, ...kept, ...after].join('\n')
+  let kept = notes
+  for (let dropped = 1; join(kept).length > BRIEFING_MAX && dropped <= notes.length; dropped++) kept = [droppedLine(dropped), ...notes.slice(dropped)]
+  const text = join(kept)
+  if (text.length <= BRIEFING_MAX) return text
+  const tail = ['', ...kept, ...after].join('\n')
+  const room = BRIEFING_MAX - tail.length
+  if (room < 2) return `${text.slice(0, BRIEFING_MAX - 1)}…`
+  return `${before.join('\n').slice(0, room - 1)}…${tail}`
 }
 
 export function wakeBriefing(
@@ -56,31 +93,34 @@ export function wakeBriefing(
   reasons: ReadonlyArray<{ says: string }>,
   notes: readonly TaskNote[],
   nameOf: (id: string) => string = (id) => id,
+  opts: { unattended?: { capMinutes: number | null }; conduct?: TurnConduct } = {},
 ): string {
+  const conduct = opts.conduct ?? builtinTurn(true)
   const lines = [
     `Silos woke you for ONE task — this turn is about ${t.ref} «${t.title}». Don't switch tasks: your other tasks get turns of their own.`,
     `Why: ${[...new Set(reasons.map((r) => r.says))].join('; ')}.`,
   ]
+  const after: string[] = []
   if (notes.length > 0) {
-    lines.push(
-      '',
-      'New notes on it:',
-      ...notes.map((n) => noteLine(n, nameOf)),
-      '',
-      'Acknowledge the latest note first and say how it changes your next action.',
-    )
+    lines.push('', 'New notes on it:')
+    after.push('', 'Acknowledge the latest note first and say how it changes your next action.')
   }
   // what a task this turn creates must say it answers: the exact form the
   // server matches
-  lines.push(
+  after.push(
     '',
     where(t),
     ...(t.key
       ? [`A task you create in this turn says "signal":"task:${t.key}" — that is this task's key in Silos, copied as it is; it is not a path on disk.`]
       : []),
-    DISPOSITION_BOUND,
+    ...(opts.unattended ? [unattendedLine(opts.unattended.capMinutes, conduct.wake)] : []),
+    ...(conduct.disposition ? [conduct.disposition] : []),
   )
-  return cap(lines)
+  return cap(
+    lines,
+    notes.map((n) => noteLine(n, nameOf)),
+    after,
+  )
 }
 
 // claimBriefing — the answer to an agent's own claim:
@@ -100,6 +140,7 @@ export function claimBriefing(
     bound?: boolean
     state?: string
     kept?: boolean
+    conduct?: TurnConduct
   },
   nameOf: (id: string) => string = (id) => id,
 ): string {
@@ -113,16 +154,20 @@ export function claimBriefing(
   if (queued.length > 0) lines.push('', `Waiting for you on it: ${[...new Set(queued.map((q) => q.says))].join('; ')}.`)
   const waiting = queued.flatMap((q) => q.notes)
   const latest = waiting.length > 0 ? waiting : t.notes.slice(-3)
-  if (latest.length > 0) lines.push('', waiting.length > 0 ? 'New notes on it:' : 'Its latest notes:', ...latest.map((n) => noteLine(n, nameOf)))
-  lines.push('', where(t), disposition(opts.bound))
-  return cap(lines)
+  if (latest.length > 0) lines.push('', waiting.length > 0 ? 'New notes on it:' : 'Its latest notes:')
+  const last = disposition(opts.bound, opts.conduct)
+  return cap(
+    lines,
+    latest.map((n) => noteLine(n, nameOf)),
+    ['', where(t), ...(last ? [last] : [])],
+  )
 }
 
 export function workBriefing(
   t: Pick<TaskSnap, 'ref' | 'title' | 'file' | 'id' | 'state' | 'notes'>,
   queued: ReadonlyArray<{ says: string; notes: readonly TaskNote[] }>,
   nameOf: (id: string) => string = (id) => id,
-  opts: { bound?: boolean } = {},
+  opts: { bound?: boolean; conduct?: TurnConduct } = {},
 ): string {
   const lines = [
     `The owner opened this conversation to work ONE task — ${t.ref} «${t.title}» (${t.state.replace('_', ' ')}). Stay on it; your other tasks get turns of their own.`,
@@ -130,10 +175,16 @@ export function workBriefing(
   const waiting = queued.flatMap((q) => q.notes)
   if (queued.length > 0) lines.push(`Waiting for you on it: ${[...new Set(queued.map((q) => q.says))].join('; ')}.`)
   const latest = waiting.length > 0 ? waiting : t.notes.slice(-3)
+  const after: string[] = []
   if (latest.length > 0) {
-    lines.push('', waiting.length > 0 ? 'New notes on it:' : 'Its latest notes:', ...latest.map((n) => noteLine(n, nameOf)))
-    if (waiting.length > 0 || latest.some((n) => n.by === 'owner')) lines.push('', 'Acknowledge the latest note first and say how it changes your next action.')
+    lines.push('', waiting.length > 0 ? 'New notes on it:' : 'Its latest notes:')
+    if (waiting.length > 0 || latest.some((n) => n.by === 'owner')) after.push('', 'Acknowledge the latest note first and say how it changes your next action.')
   }
-  lines.push('', where(t), disposition(opts.bound))
-  return cap(lines)
+  const last = disposition(opts.bound, opts.conduct)
+  after.push('', where(t), ...(last ? [last] : []))
+  return cap(
+    lines,
+    latest.map((n) => noteLine(n, nameOf)),
+    after,
+  )
 }

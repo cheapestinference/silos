@@ -131,6 +131,8 @@ function navEntries(): NavEntry[] {
     { label: 'Settings › Skills', onSelect: () => changePage({ kind: 'settings', tab: 'skills' }) },
     // what a new project starts with — its one house (spec tools-origin §8)
     { label: 'Settings › New projects — what your Claude account sends', onSelect: () => changePage({ kind: 'settings', tab: 'accounts' }) },
+    // your defaults of the limits on what happens without you (Limits)
+    { label: 'Settings › Unattended turns — your limits without you', onSelect: () => changePage({ kind: 'settings', tab: 'accounts' }) },
     // every ACTIVE silo's list page — a derived surface (the standard: ⌘K is
     // the law of the house, nothing active hides from it). With zero active
     // silos nothing is added. Records are one hop away on the page itself;

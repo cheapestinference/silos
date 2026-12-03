@@ -19,11 +19,13 @@ import {
   type Observation,
   type TaskSnap,
 } from '../src/task-mode/evaluate.js'
-import { wakeBriefing, workBriefing, BRIEFING_MAX } from '../src/task-mode/briefing.js'
+import { wakeBriefing, workBriefing, claimBriefing, unattendedLine, BRIEFING_MAX, DISPOSITION_BOUND, DISPOSITION_UNBOUND } from '../src/task-mode/briefing.js'
 import { TaskModeStore } from '../src/task-mode/store.js'
 import { TaskModeEngine, localDay, SEEN_REFRESH_MS, type TaskModeDeps } from '../src/task-mode/engine.js'
 import { OWN_TURNS_PER_DAY } from '../src/limits.js'
 import type { SiloReading } from '../src/silos/reader.js'
+import { turnConduct, type ConductDeps } from '../src/conduct/resolve.js'
+import { siloManifest } from './helpers/silo-manifests.js'
 
 const T0 = Date.parse('2026-11-03T09:00:00Z')
 const MIN = 60_000
@@ -353,6 +355,25 @@ describe('the briefing: scoped to one task, the reason, the notes, the acknowled
     )
     expect(long.length).toBeLessThanOrEqual(BRIEFING_MAX)
   })
+  it('over the cap the OLDEST notes give way and the count is said — the unattended and disposition lines are never cut', () => {
+    const notes = Array.from({ length: 8 }, (_, i) => ({ at: '', by: 'owner', text: `note${i} ` + 'z'.repeat(600) }))
+    const b = wakeBriefing(task('t4'), [{ says: 'a note from the owner' }], notes, undefined, { unattended: { capMinutes: 45 } })
+    expect(b.length).toBeLessThanOrEqual(BRIEFING_MAX)
+    const lines = b.split('\n')
+    expect(lines.at(-1)).toBe(DISPOSITION_BOUND)
+    expect(lines).toContain(unattendedLine(45))
+    expect(b).toContain('note7 ')
+    expect(b).not.toContain('note0 ')
+    const dropped = notes.filter((n) => !b.includes(n.text.slice(0, 6))).length
+    expect(dropped).toBeGreaterThan(0)
+    expect(b).toContain(`${dropped} older notes`)
+    // the work and claim briefings keep their last line the same way
+    const w = workBriefing(task('t4', { state: 'in_progress' }), [{ says: 'a note from the owner', notes }], undefined, { bound: false })
+    expect(w.length).toBeLessThanOrEqual(BRIEFING_MAX)
+    expect(w.split('\n').at(-1)).toBe(DISPOSITION_UNBOUND)
+    const c = claimBriefing(task('t4'), [], { linked: true, tookOver: false, queued: [{ says: 'x', notes }], bound: true })
+    expect(c.split('\n').at(-1)).toBe(DISPOSITION_BOUND)
+  })
 })
 
 // ── the engine over a real store and a fake plans reading ──
@@ -389,7 +410,17 @@ function readingOf(tasks: Array<Record<string, unknown>>): SiloReading {
 }
 const KEY = (id: string): string => `folder:/p/launch/tasks/${id}`
 
-function world(opts: { bound?: string[]; busy?: (s: string) => string | null; conv?: string | null; deliveryOff?: boolean; ready?: () => boolean } = {}) {
+function world(
+  opts: {
+    bound?: string[]
+    busy?: (s: string) => string | null
+    conv?: string | null
+    deliveryOff?: boolean
+    ready?: () => boolean
+    turnCapMs?: TaskModeDeps['turnCapMs']
+    conduct?: TaskModeDeps['conduct']
+  } = {},
+) {
   let now = T0
   let tasks: Array<Record<string, unknown>> = []
   const sent: Array<{ agentId: string; text: string; resume: string | null }> = []
@@ -397,9 +428,13 @@ function world(opts: { bound?: string[]; busy?: (s: string) => string | null; co
   const appended: Array<[string, string]> = []
   let finish: Array<() => void> = []
   let saves = 0
-  const store = new TaskModeStore(base, () => {
-    saves += 1
-  })
+  const store = new TaskModeStore(
+    base,
+    () => {
+      saves += 1
+    },
+    () => now,
+  )
   const deps: TaskModeDeps = {
     store,
     plans: () => ({ reading: readingOf(tasks) }),
@@ -427,6 +462,8 @@ function world(opts: { bound?: string[]; busy?: (s: string) => string | null; co
       return { turnId: `turn-${sent.length}`, done: p }
     },
     ...(opts.deliveryOff ? { deliveryOff: true } : {}),
+    ...(opts.turnCapMs ? { turnCapMs: opts.turnCapMs } : {}),
+    ...(opts.conduct ? { conduct: opts.conduct } : {}),
     // the agent's day on its own (own-turns.ts in life): the store's charged wakes
     ownToday: (agent, at) => ({
       used: store.usedToday(agent, localDay(at)),
@@ -487,6 +524,36 @@ describe('the engine: queued, delivered, superseded — never injected mid-turn'
     // the state lives in Silos' data dir, not in the plan
     expect(JSON.parse(readFileSync(join(base, 'task-mode', 'state.json'), 'utf8')).wakes).toHaveLength(1)
     await w.finishAll()
+  })
+
+  it('an unattended wake says the cap resolved for THAT turn, just before its disposition — none resolved: no cut', async () => {
+    const asked: Array<{ cls: string; agentId: string; task: string; folder: string | null }> = []
+    const unblock = (w: ReturnType<typeof world>): void => {
+      w.set([t('a', { owner: 'sam' }), t('t2', { dependsOn: ['a'] })])
+      w.engine.look()
+      w.at(T0 + MIN)
+      w.set([t('a', { owner: 'sam', state: 'done' }), t('t2', { dependsOn: ['a'] })])
+      w.engine.look()
+    }
+    const capped = world({
+      turnCapMs: (q) => {
+        asked.push(q)
+        return 45 * 60_000
+      },
+    })
+    unblock(capped)
+    const lines = capped.sent[0]!.text.split('\n')
+    expect(lines.at(-2)).toMatch(/^This turn is unattended and is cut at 45 minutes: never wait for a person inside it\./)
+    expect(asked).toEqual([{ cls: 'own', agentId: 'writer', task: KEY('t2'), folder: '/p' }])
+    await capped.finishAll()
+    rmSync(base, { recursive: true, force: true })
+    base = mkdtempSync(join(tmpdir(), 'task-mode-'))
+    const open = world({ turnCapMs: () => null })
+    unblock(open)
+    const last = open.sent[0]!.text.split('\n').at(-2)!
+    expect(last).toMatch(/^This turn is unattended: never wait for a person inside it\./)
+    expect(last).not.toContain('cut at')
+    await open.finishAll()
   })
 
   it("no conversation yet: a new one, whose id joins the task's conversations[]", () => {
@@ -780,5 +847,72 @@ describe('openTalk — the chat-lane twin of Work on this (t3)', () => {
       expect(busy.code).toBe(409)
       expect(busy.reason).toContain('a console has its conversation open')
     }
+  })
+})
+
+// The method words are the silos' (superpowers-best-of#t14): moved byte for
+// byte into task-mode.silo.json (task-turn) and plans.silo.json (tasks) and
+// read from there. No sentence changed — these literals are the words as
+// they stood in briefing.ts before the move.
+describe('the method words come from the manifests', () => {
+  const WAKE_BEFORE =
+    "Where a skill, a plan or you would stop for someone's approval, decide what is yours to decide and say it in a note; what is theirs is a `waitingOn` on this task, with `asked` — then end the turn. A rule of their domain the task leaves open (a limit, who is eligible, an amount, what counts as an error, what their user sees) is theirs: ask it before you build on a guess. Before a long step, note what already exists."
+  it('the default wake, claim and work briefings are byte-identical to the words before the move', () => {
+    expect(unattendedLine(45)).toBe(`This turn is unattended and is cut at 45 minutes: never wait for a person inside it. ${WAKE_BEFORE}`)
+    expect(unattendedLine(null)).toBe(`This turn is unattended: never wait for a person inside it. ${WAKE_BEFORE}`)
+    expect(DISPOSITION_BOUND).toBe('Leave the task with an explicit disposition (your task-mode protocol).')
+    expect(DISPOSITION_UNBOUND).toBe(
+      'Leave the task with an explicit disposition: done (finished and verified) · in_review only with a real reviewer · blocked with dependsOn or waitingOn · in_progress only while you keep working here. A `done` says its evidence ("evidence" in the release).',
+    )
+    // resolved over the shipped manifests, an agent reads exactly the default
+    const d: ConductDeps = {
+      silos: () => [
+        { id: 'task-mode', name: 'Task mode', manifest: siloManifest('task-mode') },
+        { id: 'plans', name: 'Plans', manifest: siloManifest('plans') },
+      ],
+      order: () => [],
+      off: () => [],
+      producersOf: (id) => (id === 'task-mode' ? ['writer'] : null),
+      inPlay: () => true,
+    }
+    const n = [{ at: '', by: 'owner', text: 'go' }]
+    expect(wakeBriefing(task('t4'), [{ says: 'x' }], n, undefined, { unattended: { capMinutes: 30 }, conduct: turnConduct('writer', true, d) })).toBe(
+      wakeBriefing(task('t4'), [{ says: 'x' }], n, undefined, { unattended: { capMinutes: 30 } }),
+    )
+    expect(workBriefing(task('t4'), [], undefined, { bound: false, conduct: turnConduct('sam', false, d) })).toBe(
+      workBriefing(task('t4'), [], undefined, { bound: false }),
+    )
+  })
+  it("a silo in force for ONE agent changes only that agent's wake — its body and its last line, never the frame", async () => {
+    const careful = {
+      apiVersion: 'silo-standard/v0',
+      metadata: { id: 'careful', version: '0.1.0', name: 'Careful' },
+      spec: { producer: { role: 'task-agent' }, conduct: [{ slot: 'task-turn', texts: { wake: 'Decide carefully.', disposition: 'Leave it carefully.' } }] },
+    }
+    const d: ConductDeps = {
+      silos: () => [
+        { id: 'task-mode', name: 'Task mode', manifest: siloManifest('task-mode') },
+        { id: 'careful', name: 'Careful', manifest: careful },
+      ],
+      order: () => ['careful', 'task-mode'],
+      off: () => [],
+      producersOf: (id) => (id === 'task-mode' ? ['writer', 'sam'] : ['writer']),
+      inPlay: () => true,
+    }
+    const w = world({ bound: ['writer', 'sam'], conduct: (a, b) => turnConduct(a, b, d) })
+    w.set([t('a', { owner: 'ana' }), t('t2', { dependsOn: ['a'] }), t('t3', { owner: 'sam', dependsOn: ['a'] })])
+    w.engine.look()
+    w.at(T0 + MIN)
+    w.set([t('a', { owner: 'ana', state: 'done' }), t('t2', { dependsOn: ['a'] }), t('t3', { owner: 'sam', dependsOn: ['a'] })])
+    w.engine.look()
+    const byAgent = new Map(w.sent.map((x) => [x.agentId, x.text]))
+    const writer = byAgent.get('writer')!.split('\n')
+    const sam = byAgent.get('sam')!.split('\n')
+    expect(writer.at(-1)).toBe('Leave it carefully.')
+    expect(writer.at(-2)).toBe('This turn is unattended: never wait for a person inside it. Decide carefully.')
+    expect(sam.at(-1)).toBe(DISPOSITION_BOUND)
+    expect(sam.at(-2)).toBe(unattendedLine(null))
+    expect(writer[0]).toMatch(/^Silos woke you for ONE task/)
+    await w.finishAll()
   })
 })

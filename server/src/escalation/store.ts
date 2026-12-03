@@ -15,7 +15,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readContainedTextOrNull, writeContained } from '../safe-file.js'
 import { backupCorruptJson } from '../json-store.js'
-import { DEFAULT_WINDOW_HOURS, MAX_WINDOW_HOURS, MIN_WINDOW_HOURS, type Case } from './evaluate.js'
+import { DEFAULT_WINDOW_HOURS, MIN_WINDOW_HOURS, type Case } from './evaluate.js'
 
 export const STATE_MAX_BYTES = 2 * 1024 * 1024
 export const CLOSED_KEEP = 50
@@ -34,7 +34,7 @@ const empty = (): EscalationState => ({ version: 1, settings: { windowHours: DEF
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export function validWindowHours(v: unknown): number | null {
-  return typeof v === 'number' && Number.isFinite(v) && v >= MIN_WINDOW_HOURS && v <= MAX_WINDOW_HOURS ? v : null
+  return typeof v === 'number' && Number.isFinite(v) && v >= MIN_WINDOW_HOURS ? v : null
 }
 
 export class EscalationStore {

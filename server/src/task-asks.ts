@@ -37,6 +37,7 @@ import { localDay } from './task-mode/engine.js'
 import { runOfTurn, type LiveTurn } from './live-turns.js'
 import { ANSWERS_PER_TASK_DAY, ANSWERS_WINDOW_MS, ASK_ACTION_MAX, ASK_ANSWER_MAX, ASK_ASKED_MAX, ASKS_PER_DAY } from './limits.js'
 import { nextSlot, type Period } from './period.js'
+import { builtinText } from './conduct/catalog.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -98,6 +99,10 @@ export interface TaskAsksDeps {
   markNote?(key: string, agentId: string, turn: LiveTurn, noteAt: string): void
   // the readOutside of the `ask` mark the fact's arming left, or null
   askReadOutside?(key: string, agentId: string, at: string): string[] | null
+  // the review contract this reviewer reads with a review ask — the `review`
+  // unit in force for it (conduct/resolve.ts; null: no silo's reaches it,
+  // the row says none). Absent: Silos' own (plans.silo.json)
+  reviewRow?(agentId: string): string | null
   // Task mode looks (and delivers) after a write
   look?(): void
   now?(): number
@@ -128,6 +133,8 @@ export interface Answered {
 }
 // one ask as `to` is shown it (its start briefing, its heartbeat packet,
 // GET /api/agents/<self>/asks): linked and open, the text from the store
+// `review`: the ask is a review (its task is in_review) — the words the
+// reviewer reads with it, from the `review` conduct unit in force for it
 export interface AskLine {
   key: string
   ref: string
@@ -138,6 +145,7 @@ export interface AskLine {
   asked: string
   at: string
   silos: boolean
+  review?: string
   readOutside?: string[]
 }
 
@@ -442,6 +450,7 @@ export class TaskAsks {
     const armed = Object.entries(this.d.store.armed()).filter(([, f]) => f.to === agentId)
     if (armed.length === 0) return []
     const byKey = new Map(this.d.tasks().map((t) => [t.key, t]))
+    const review = this.d.reviewRow ? this.d.reviewRow(agentId) : builtinText('review', 'ask-row')
     const out: AskLine[] = []
     for (const [key, f] of armed) {
       const t = byKey.get(key)
@@ -465,6 +474,7 @@ export class TaskAsks {
         asked: f.asked,
         at: f.at,
         silos: isSilosWait({ action: f.action }),
+        ...(t.state === 'in_review' && review ? { review } : {}),
         ...(outside && outside.length > 0 ? { readOutside: outside } : {}),
       })
     }

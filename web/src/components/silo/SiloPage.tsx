@@ -35,11 +35,12 @@ import {
   singleValuePerFacet,
   siloIconOf,
 } from '../../lib/silo-view'
-import type { SiloDescriptor, SiloRecordsPage, SiloRecordRow, SiloSubmissionRow } from '../../lib/types'
+import type { SiloDescriptor, SiloRecordsPage, SiloRecordRow, SiloStops, SiloSubmissionRow } from '../../lib/types'
 import { submissionFor } from '../../lib/silo-install'
 import { SiloRecordPage } from './SiloRecordPage'
 import { SiloReviewPage } from './SiloReviewPage'
 import { ProducerBinding } from './ProducerBinding'
+import { ConductUnits } from './SiloConduct'
 import { SiloTreePage } from './SiloTreePage'
 import { SiloLookPage, SiloLookSection } from './SiloLook'
 import { ConfirmButton } from '../ConfirmButton'
@@ -654,8 +655,22 @@ export function RecordsTable({
 // moves aside; records, files and conventions stay, with a Reinstall door
 // in Settings › Silos), and a refusal is shown in the server's words. A
 // recommended silo says first, plainly, what removing it gives up (the
-// server's `loses`, native.ts).
-function UninstallDoor({ id, name, loses }: { id: string; name: string; loses: string | null }) {
+// server's `loses`, native.ts), then each active silo that cannot work
+// without it and stops too, with what that one gives up (the server's
+// `stops`: Task mode needs Plans).
+function UninstallDoor({
+  id,
+  name,
+  loses,
+  stops,
+  back = [],
+}: {
+  id: string
+  name: string
+  loses: string | null
+  stops: SiloStops[]
+  back?: Array<string | null>
+}) {
   const loadSilos = useStore((s) => s.loadSilos)
   const changePage = useStore((s) => s.changePage)
   const [asking, setAsking] = useState(false)
@@ -678,7 +693,13 @@ function UninstallDoor({ id, name, loses }: { id: string; name: string; loses: s
       {asking ? (
         <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12.5px] text-ink-2">
           <span>
-            Uninstall {name}? {loses ? <span className="text-ink">{loses} </span> : null}Its records, files and conventions stay on disk, and Settings › Silos
+            Uninstall {name}? {loses ? <span className="text-ink">{loses} </span> : null}
+            {stops.map((s) => (
+              <span key={s.id} className="text-ink" data-testid={`silo-uninstall-stops-${s.id}`}>
+                {s.name} stops too{s.loses ? `: ${s.loses}` : '.'}{' '}
+              </span>
+            ))}
+            {back.length > 0 ? <span className="text-ink">{backWords(back)} </span> : null}Its records, files and conventions stay on disk, and Settings › Silos
             keeps a Reinstall door.
           </span>
           <button
@@ -718,6 +739,68 @@ function UninstallDoor({ id, name, loses }: { id: string; name: string; loses: s
         </p>
       ) : null}
     </div>
+  )
+}
+
+// what its agents read once it is gone, from the next silo in each place
+function backWords(back: Array<string | null>): string {
+  const names = [...new Set(back.filter((b): b is string => b !== null))]
+  if (names.length === 0) return 'What it tells your agents goes with it: nothing takes its place.'
+  return `What it tells your agents goes back to ${names.join(' and ')}${back.some((b) => b === null) ? ' where they have words; elsewhere nothing takes its place' : ''}.`
+}
+
+// «What it tells your agents» (spec.conduct) — folded: the words in force
+// and for whom, their size, how they were measured, and «Use X's instead»
+// only when another silo fills the same place. Moment 3, «What happens
+// without you»; the switch is the operator's order (PATCH …/operator
+// conductFirst), never an edit of the words.
+function ConductFold({ d }: { d: SiloDescriptor }) {
+  const agents = useStore((s) => s.agents)
+  const loadSilos = useStore((s) => s.loadSilos)
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const units = d.conduct ?? []
+  async function first(siloId: string | null, slot: string): Promise<void> {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.silos.operator(siloId ?? d.id, { conductFirst: slot })
+      await loadSilos()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="mt-4 max-w-[62ch]" aria-label="What it tells your agents" data-testid="silo-conduct">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="text-[12.5px] text-ink-2 underline-offset-2 hover:text-ink hover:underline"
+      >
+        What it tells your agents <span className="text-ink-3">· {units.length === 1 ? units[0]!.says.toLowerCase() : `${units.length} places`}</span>{' '}
+        {open ? '‹' : '›'}
+      </button>
+      {open ? (
+        <div className="mt-3">
+          <ConductUnits
+            units={units}
+            mode="page"
+            nameOf={(id) => agents.find((a) => a.id === id)?.name ?? id}
+            onFirst={(s, slot) => void first(s, slot)}
+            busy={busy}
+          />
+          {error ? (
+            <p role="alert" className="mt-2 text-[12px] text-terracotta">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
   )
 }
 
@@ -969,6 +1052,7 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
           {descriptor && descriptor.state === 'active' && list && !house ? <ViewSwitch d={descriptor} current={list.id} /> : null}
           {descriptor && descriptor.state === 'active' ? <SlotToggles silo={descriptor} /> : null}
           {descriptor && descriptor.state === 'active' ? <ProducerBinding silo={descriptor} /> : null}
+          {descriptor && descriptor.state === 'active' && (descriptor.conduct ?? []).length > 0 ? <ConductFold d={descriptor} /> : null}
           {/* a silo with records that also brings a look: the look, and its door */}
           {descriptor && descriptor.state === 'active' && descriptor.theme ? <SiloLookSection d={descriptor} /> : null}
 
@@ -1097,7 +1181,15 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
                   No silo named <span className="font-mono">{siloId}</span> is installed.
                 </p>
               ) : null}
-              {descriptor !== undefined ? <UninstallDoor id={siloId} name={descriptor.name ?? siloId} loses={descriptor.loses ?? null} /> : null}
+              {descriptor !== undefined ? (
+                <UninstallDoor
+                  id={siloId}
+                  name={descriptor.name ?? siloId}
+                  loses={descriptor.loses ?? null}
+                  stops={descriptor.stops ?? []}
+                  back={(descriptor.conduct ?? []).filter((u) => !u.off).map((u) => u.others[0]?.name ?? null)}
+                />
+              ) : null}
             </>
           )}
         </div>

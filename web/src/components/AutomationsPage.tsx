@@ -20,18 +20,19 @@
 import { TemplateFill } from './automation/Templates'
 import { ProposalReview } from './automation/ProposalReview'
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Pencil, Play, Zap } from 'lucide-react'
+import { Pause, Pencil, Play, Square, Zap } from 'lucide-react'
 import { AutomationIcon, CommandIcon, RowMenuIcon } from '../lib/icons'
 import { useStore } from '../store'
 import { api } from '../lib/api'
-import { argvLine, commandOf, earlierKeptThread, foldRangeLabel, foldRoutine, foldWords, isDone, promptGist } from '../lib/automations'
+import { argvLine, commandOf, earlierKeptThread, foldRangeLabel, foldRoutine, foldWords, isEnded, promptGist } from '../lib/automations'
 import { isBeatAutomation } from '../lib/automations-signal'
 import { MASTER_ID, ANYWHERE_LABEL } from '../lib/constants'
 import type { CommandRun } from '../lib/types'
 import { RunRow } from './RunRow'
 import { HeaderButton, PageHeader, Seal } from './PageHeader'
-import { AutomationFacts, BelongingSentence } from './automation/HeaderBits'
+import { AutomationFacts, BelongingSentence, useAutomationLive } from './automation/HeaderBits'
 import { AutomationEditor } from './automation/AutomationEditor'
+import { AutomationLimit } from './limits/AutomationLimit'
 import { UsageBlock, useFreshUsage } from './automation/AutomationUsage'
 import { beatHomeOpen, PAUSED_BEAT_WORDS } from '../lib/beat-home'
 import { openAgentControl } from './agent/doors'
@@ -290,6 +291,8 @@ export function AutomationsPage() {
   const id = page?.kind === 'automation' ? page.id : null
   const automation = automations.find((a) => a.id === id) ?? null
   const automationsLoaded = useStore((s) => s.automationsLoaded)
+  const nowTick = useStore((s) => s.nowTick)
+  const live = useAutomationLive(id ?? '')
 
   useEffect(() => {
     setEditing(false)
@@ -345,8 +348,9 @@ export function AutomationsPage() {
   if (editing) {
     return <AutomationEditor key={automation.id} mode="edit" automation={automation} onDone={() => setEditing(false)} />
   }
-  const done = isDone(automation)
-  const stateWord = done ? 'done' : automation.paused ? 'paused' : automation.approval ? 'asks first' : null
+  // an ended once says «ended» (AutomationFacts), never «paused»
+  const done = isEnded(automation, nowTick, live)
+  const stateWord = done ? 'ended' : live ? 'running' : automation.paused ? 'paused' : automation.approval ? 'asks first' : null
   const thread = automation.thread
   const keepInfo = thread.mode === 'keep' && thread.folder && thread.sessionId ? { folder: thread.folder, sessionId: thread.sessionId } : null
   const waiting = pending.filter((r) => r.automationId === automation.id)
@@ -434,6 +438,23 @@ export function AutomationsPage() {
                 </HeaderButton>
               </div>
             )}
+            {/* a live run ends here — a command with no time limit runs
+              until it ends, or until this */}
+            {automation.lastRun?.status === 'running' ? (
+              <HeaderButton
+                testId="automation-stop"
+                label="Stop"
+                onClick={() =>
+                  void api.automations
+                    .stop(automation.id)
+                    .catch(() => undefined)
+                    .then(() => useStore.getState().loadAutomationRuns(automation.id))
+                }
+              >
+                <Square size={15} aria-hidden="true" className="sm:hidden" />
+                <span className="hidden sm:inline">Stop</span>
+              </HeaderButton>
+            ) : null}
             <HeaderButton
               primary
               testId="automation-run-now"
@@ -471,7 +492,11 @@ export function AutomationsPage() {
           {command.onFailure === 'agent' ? <WhatItDoes prompt={automation.prompt} label={`What it asks ${agentName} when it fails`} /> : null}
         </>
       ) : (
-        <WhatItDoes prompt={automation.prompt} />
+        <>
+          <WhatItDoes prompt={automation.prompt} />
+          {/* its daily ceiling and the time limit of each run (Limits) */}
+          <AutomationLimit automation={automation} agent={agent} />
+        </>
       )}
       {/* what it spent: its 30 days, Usage's summary line */}
       <UsageBlock automation={automation} runs={runs} />

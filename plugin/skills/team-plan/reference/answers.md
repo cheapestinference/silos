@@ -53,15 +53,21 @@ releases — its run's outcome is its record; a turn of yours (`onFailure:
 ## Release
 
 Without a `"state"` the release sends the task back to `pending`, for
-someone to pick up. To leave it otherwise, add `"state"` to the body — `"state":"done"`,
-`"state":"blocked"` (write its `dependsOn` or `waitingOn` first) or
+someone to pick up. To leave it otherwise, add `"state"` to the body — `"state":"done"`
+(with `"evidence":"<what proves it>"` — a 409 «say what proves it first»
+without it, and nothing is released: send the release again with
+`"evidence"`, or leave it `in_review` with a `waitingOn` naming who reviews
+when you could not check it), `"state":"blocked"` (write its `dependsOn` or `waitingOn` first) or
 `"state":"in_review"` (write its `waitingOn` naming who reviews first — a
 409 «name who reviews first» otherwise, and nothing is released). The state
 changes only when the task is
 `in_progress` and this conversation was the last one working it; otherwise
 the status stays as it is and the answer says `"kept": "<status>"` (another
 conversation still works it, or you already set it). Releasing twice
-changes nothing (`"already": "released"`). The conversation stays in the
+changes nothing (`"already": "released"`). `"evidence"` (1 to 2,000
+characters) goes with any release: Silos writes it as your note in the
+same write — `Done — evidence: …` when the task is left done, `Evidence: …`
+otherwise — and the answer says `"noted": true`. The conversation stays in the
 task's history; claiming the task again from the same conversation revives
 the link. A 409 «not on <ref>» means this conversation was never linked to
 that task: nothing to release (after an OpenCode `/new` or a hand-started

@@ -141,6 +141,12 @@ export interface Automation {
   // where its own recurring work was decided: the run of the think
   // turn and the session it wrote — stamped by the server from the turn token
   createdIn?: { run: string; session: string }
+  // the conversation (session id) whose proposal it came from — stamped from
+  // the proposal's server-stamped `session` when the owner accepts it (one
+  // touch or through «Review ›»). Authorship: that conversation's column
+  // shows it on its «this conversation» radius. Survives an owner reshape:
+  // where it was proposed stays true
+  proposedIn?: string
   // what it answers: 'mission' or an item of the heartbeat's packet
   signal?: string
   // the line of its mission it serves (≤ 200), as the agent said it
@@ -166,15 +172,19 @@ export interface CommandRun {
   // (and `${SILOS_AGENT_STATE}`) is the one variable expanded, in argv and cwd.
   argv: string[]
   cwd?: string // absolute; default the agent's folder
-  timeoutMs?: number // default COMMAND_TIMEOUT_MS, at most COMMAND_TIMEOUT_MAX_MS
+  // when the exec is stopped: a number of ms (1000 or more, no ceiling),
+  // "none" (no limit at this automation), or absent — it follows the place,
+  // the same cap an agent turn of this run would get (limits-store.ts:
+  // automation › agent › project › global, by the run's class): work the
+  // owner asked for has none by default, the agent's own initiative 30 min
+  timeoutMs?: number | 'none'
   // on a non-ok exit (or a timeout): a Needs you row ('inbox'), or a turn
   // of the agent with the prompt + exit code + the log's tail ('agent')
   onFailure: 'inbox' | 'agent'
   okCodes?: number[] // exit codes that are not a failure; default [0]
 }
 
-export const COMMAND_TIMEOUT_MS = 10 * 60_000
-export const COMMAND_TIMEOUT_MAX_MS = 60 * 60_000
+export const COMMAND_TIMEOUT_MIN_MS = 1000
 
 export function isCommandRun(a: Pick<Automation, 'run'>): a is { run: CommandRun } {
   return a.run?.kind === 'command'
@@ -184,8 +194,9 @@ export function isCommandRun(a: Pick<Automation, 'run'>): a is { run: CommandRun
 // the failure was handed over to the agent (then the run's status, summary
 // and sessionKey are that turn's).
 export interface CommandLeg {
-  exitCode?: number // absent: it timed out, or never started
+  exitCode?: number // absent: it timed out, was stopped, or never started
   timedOut?: boolean
+  stopped?: boolean // the owner stopped it (POST /api/automations/:id/stop)
   error?: string // why it never started (ENOENT, a bad cwd…)
   durationMs: number
   lastLine?: string // last non-empty line of its (redacted) output, ≤ 200

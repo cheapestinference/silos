@@ -7,8 +7,18 @@ import type { Agent } from './types.js'
 import type { SessionIndex } from './session-index.js'
 import { installedPlugins, pluginResolver } from './plugin-enablement.js'
 import { sameFolder } from './folder-identity.js'
+import { skillSiloOffWhy } from './briefing-fragments.js'
 import { fallbackHarness, findHarness } from './harnesses/registry.js'
-import type { LoadsSkillAsk, LoadsSkillLine, LoadsSkillPlaces, LoadsSkills } from './harnesses/contract.js'
+import type {
+  LoadsOwner,
+  LoadsRow,
+  LoadsServedRead,
+  LoadsServedUnplaced,
+  LoadsSkillAsk,
+  LoadsSkillLine,
+  LoadsSkillPlaces,
+  LoadsSkills,
+} from './harnesses/contract.js'
 
 // a folder's subdirectories, sorted — a symlink counts (the engine loads a
 // linked skill directory; the caller checks what is inside); a missing or
@@ -33,7 +43,10 @@ function listDirs(dir: string): string[] {
 // the only thing the add route can copy into a folder.
 // 'account': sent by a Claude account the folder's conversations run on
 // (Harness.loads.skills — the engine's batches per login).
-export type SkillSource = 'project' | 'user' | 'plugin' | 'silos' | 'account'
+// 'mcp': served by an MCP server, as a start of a conversation in the folder
+// listed it (the folder's inventory, LoadsRow.served) — no file on this
+// machine; it goes on and off with its server, never by a skill gesture.
+export type SkillSource = 'project' | 'user' | 'plugin' | 'silos' | 'account' | 'mcp'
 
 // The three states of a (skill, folder) — see skill-states.ts — plus what is
 // merely known. The folder is the enforcement unit:
@@ -105,7 +118,34 @@ export interface SkillCatalogEntry {
    *  project, each agent of the folder — from the engine (HarnessLoads.
    *  skillPlaces); absent where the engine declares none */
   at?: LoadsSkillLine[]
+  /** source 'mcp': the server that serves it — its row in Tools (`key`,
+   *  what names and colours it), or, when no row takes it, the id and the
+   *  known names that share it (`key` null) */
+  server?:
+    { key: string; label: string; owner: LoadsOwner; carrier: string; login?: string | null } | { key: null; id: string; candidates: string[]; engine: string }
+  /** source 'mcp': how it was read — one start's time, surface and login */
+  read?: LoadsServedRead
+  /** source 'mcp': which surfaces listed any of its server's skills among
+   *  the folder's counted conversations */
+  modes?: ('console' | 'chat')[]
+  /** source 'mcp', asked for ONE conversation: whether the latest start of
+   *  its thread's newest session listed it. Absent: no start yet, or no
+   *  conversation asked */
+  here?: 'listed' | 'not-listed'
 }
+
+/** The skills MCP servers served in the agent's folder, for ITS engine
+ *  (the folder's served inventory: rows with `served`, the ids no row
+ *  takes) and, for one conversation, the names its latest start listed
+ *  (null: no start yet). null: nothing to say (index.ts binds it). */
+export type ServedSkillsOf = (
+  agent: Agent,
+  conversation?: SkillsConversation,
+) => {
+  rows: LoadsRow[]
+  unplaced: LoadsServedUnplaced[]
+  here?: ReadonlySet<string> | null
+} | null
 
 /** What an agent's engine reads of the skills its Claude account sends and
  *  the folder's positions (Harness.loads.skills), and whether it switches
@@ -130,10 +170,38 @@ export interface SilosSkillOffer {
   notOffered: { name: string; why: string }[]
 }
 
+/** The served skills an agent's catalog asks for (ServedSkillsOf): the
+ *  folder's served inventory through the seam, only rows and ids of the
+ *  agent's own engine (an engine that fills none gives none), and — asked
+ *  for one conversation — what the latest start of its thread's newest
+ *  session listed. */
+export function servedSkillsOf(
+  seam: { loads?: (folder: string) => { rows: LoadsRow[]; servedUnplaced: LoadsServedUnplaced[] } },
+  index: Pick<SessionIndex, 'metaById'> & Partial<Pick<SessionIndex, 'servedOf'>>,
+  agent: Agent,
+  conversation?: SkillsConversation,
+): ReturnType<ServedSkillsOf> {
+  if (!agent.folder || !seam.loads) return null
+  const label = findHarness(agent.framework ?? fallbackHarness().id)?.label
+  if (label === undefined) return null
+  const loads = seam.loads(agent.folder)
+  const rows = loads.rows.filter((r) => r.engine === label && r.served !== undefined)
+  const unplaced = loads.servedUnplaced.filter((u) => u.engine === label)
+  if (!conversation) return { rows, unplaced }
+  let newest: { folder: string; id: string; mtime: number } | null = null
+  for (const id of conversation.sessions) {
+    const m = index.metaById(id)
+    if (m && (newest === null || m.mtime > newest.mtime)) newest = { folder: m.folder, id: m.id, mtime: m.mtime }
+  }
+  const served = newest && index.servedOf ? index.servedOf(newest.folder, newest.id) : null
+  return { rows, unplaced, here: served ? new Set(served.skills.map((k) => k.name)) : null }
+}
+
 /** Why `name` can't be added — the add route's refusal and the picker's
  *  "not offered" line, from the catalog entry (one rule, two readers).
  *  null: the entry IS available. */
 export function notAddableWhy(name: string, entry: SkillCatalogEntry | undefined): string | null {
+  if (entry?.source === 'mcp') return servedWhy(name, entry)
   if (entry?.state === 'available' && entry.source === 'account')
     return `"${name}" comes from your Claude account — turn it on with its position in the project's Skills; nothing is copied`
   if (entry?.state === 'available') return null
@@ -144,6 +212,10 @@ export function notAddableWhy(name: string, entry: SkillCatalogEntry | undefined
       return `"${name}" already loads — this agent's engine is handed Silos' skills at every launch, there is nothing to add`
     return `"${name}" already loads in this folder — there is nothing to add`
   }
+  // a Silos skill whose silo is off is never offered (catalogFor): say why
+  // (every text follows its silo — briefing-fragments.ts)
+  const off = skillSiloOffWhy(name)
+  if (off !== null) return off
   return `"${name}" is not one of Silos' plugin skills — only those can be copied into a folder${entry?.seen === 'other-folder' ? ' (this one lives in another agent’s folder)' : entry?.seen === 'plugin-off' ? ' (this one comes with a Claude Code plugin — turn the plugin on in the project’s Tools)' : ''}`
 }
 
@@ -154,10 +226,18 @@ export function notAddableWhy(name: string, entry: SkillCatalogEntry | undefined
  *  operator's personal skill off too — and Silos never does that.
  *  Refused with those words instead of a gesture that changes nothing. */
 export function notHoldableWhy(name: string, entry: SkillCatalogEntry | undefined): string | null {
+  if (entry?.source === 'mcp') return servedWhy(name, entry)
   if (entry?.state === 'active' && entry.source === 'user' && entry.shadowed !== undefined) {
     return `"${name}" also exists as your personal skill (~/.claude/skills), which loads in every folder — turning off this folder's copy would change nothing, and Silos never turns a personal skill off`
   }
   return null
+}
+
+/** Why a skill an MCP server serves can't be added, held or positioned:
+ *  it goes on and off with its server (one sentence, every writing route). */
+export function servedWhy(name: string, entry: SkillCatalogEntry): string {
+  const server = entry.server ? (entry.server.key !== null ? entry.server.label : entry.server.id) : name.slice(0, Math.max(0, name.indexOf(':')))
+  return `"${name}" is served by the MCP server ${server} — it goes on and off with the server, in the project's Tools`
 }
 
 // Skills dimension (detail page) — full readme of a skill, read from its
@@ -254,6 +334,9 @@ export class CompleteService {
     private accountSkills?: AccountSkillsOf,
     // each skill's «Where it loads» (Harness.loads.skillPlaces). Absent: no lines.
     private skillPlaces?: SkillPlacesOf,
+    // the skills MCP servers served in the agent's folder (index.ts, through
+    // the served seam). Absent, or unfilled: no 'mcp' entry.
+    private servedSkills?: ServedSkillsOf,
   ) {}
 
   async files(agentId: string, q: string): Promise<string[]> {
@@ -297,10 +380,12 @@ export class CompleteService {
   // the folder neither loads nor holds. Everything else known (a transcript
   // name, another folder's copy, a disabled plugin's skill) is 'seen', with
   // where — listed for what it is, never addable.
-  async skillsCatalog(agentId: string, conversation?: SkillsConversation): Promise<SkillCatalogEntry[]> {
+  // `served: false`: without the skills MCP servers serve (Started with's
+  // own read, Settings › Skills — where skills sit on disk).
+  async skillsCatalog(agentId: string, conversation?: SkillsConversation, opts: { served?: boolean } = {}): Promise<SkillCatalogEntry[]> {
     const agent = this.registry.get(agentId)
     if (!agent) throw new Error('agent not found')
-    return this.catalogFor(agent, conversation)
+    return this.catalogFor(agent, conversation, opts.served !== false)
   }
 
   // A FOLDER's catalog (the project page — the project is the
@@ -352,8 +437,12 @@ export class CompleteService {
       const theirs = await this.catalogFor(draft(other))
       const label = findHarness(other)?.label ?? other
       const bare = (n: string): string => (n.includes(':') ? n.slice(n.lastIndexOf(':') + 1) : n)
+      // a served skill is matched on its full name only: `docs:pdf` is
+      // never another engine's `pdf`
+      const same = (x: SkillCatalogEntry, e: SkillCatalogEntry): boolean =>
+        x.source === 'mcp' || e.source === 'mcp' ? x.name === e.name : bare(x.name) === bare(e.name)
       for (const e of out) {
-        const t = theirs.find((x) => bare(x.name) === bare(e.name) && x.state === 'active') ?? theirs.find((x) => bare(x.name) === bare(e.name))
+        const t = theirs.find((x) => same(x, e) && x.state === 'active') ?? theirs.find((x) => same(x, e))
         const loadsHere = e.state === 'active'
         const loadsThere = t?.state === 'active'
         if (loadsHere === loadsThere) continue
@@ -391,7 +480,7 @@ export class CompleteService {
     return out
   }
 
-  private async catalogFor(agent: Agent, conversation?: SkillsConversation): Promise<SkillCatalogEntry[]> {
+  private async catalogFor(agent: Agent, conversation?: SkillsConversation, served = true): Promise<SkillCatalogEntry[]> {
     const visible = await this.visibleSkills(agent)
     const folder = agent.folder ?? null
     const held = this.held && folder ? this.held(folder) : []
@@ -432,6 +521,8 @@ export class CompleteService {
       const heldNames = new Set(held.map((h) => h.name))
       for (const [base, at] of this.diskSkills(this.silosSkillsDir, 'silos')) {
         if (loaded.has(base) || loaded.has(`silos:${base}`) || heldNames.has(base)) continue
+        // its silo is off: not offered (briefing-fragments.ts SKILL_SILOS)
+        if (skillSiloOffWhy(base) !== null) continue
         const i = out.findIndex((e) => e.name === base && e.state === 'seen')
         if (i >= 0) out.splice(i, 1)
         const description = this.describe(at.file)
@@ -440,7 +531,58 @@ export class CompleteService {
     }
     if (folder) this.withAccountSkills(agent, out)
     if (folder) this.withPlaces(agent, out, conversation)
+    if (folder && served) this.withServed(agent, out, conversation)
     return out
+  }
+
+  // One entry per skill an MCP server serves in the folder, for the agent's
+  // engine (spec t62 R7): while the row it is placed on loads (on, not
+  // standing aside), or, unplaced, while its id's newest start is counted.
+  // Always 'active', never addable; a 'seen' entry of the same full name
+  // gives way — it IS this skill.
+  private withServed(agent: Agent, out: SkillCatalogEntry[], conversation?: SkillsConversation): void {
+    let read: ReturnType<ServedSkillsOf> = null
+    try {
+      read = this.servedSkills?.(agent, conversation) ?? null
+    } catch {
+      read = null
+    }
+    if (!read) return
+    const here = read.here
+    const add = (
+      skill: { name: string; description?: string },
+      server: NonNullable<SkillCatalogEntry['server']>,
+      r: LoadsServedRead,
+      modes: ('console' | 'chat')[],
+    ): void => {
+      if (out.some((e) => e.name === skill.name && e.source === 'mcp')) return
+      const i = out.findIndex((e) => e.name === skill.name && e.state === 'seen')
+      if (i >= 0) out.splice(i, 1)
+      out.push({
+        name: skill.name,
+        ...(skill.description !== undefined ? { description: skill.description } : {}),
+        source: 'mcp',
+        state: 'active',
+        server,
+        read: { ...r },
+        modes: [...modes],
+        ...(conversation && here ? { here: here.has(skill.name) ? ('listed' as const) : ('not-listed' as const) } : {}),
+      })
+    }
+    for (const row of read.rows) {
+      if (!row.served || row.state !== 'active' || row.replacedBy) continue
+      const server = {
+        key: row.key,
+        label: row.label,
+        owner: row.origin.owner,
+        carrier: row.origin.carrier,
+        ...(row.origin.login !== undefined ? { login: row.origin.login } : {}),
+      }
+      for (const k of row.served.skills) add(k, server, row.served.read, row.served.modes)
+    }
+    for (const u of read.unplaced) {
+      for (const k of u.skills) add(k, { key: null, id: u.id, candidates: [...u.candidates], engine: u.engine }, u.read, u.modes)
+    }
   }
 
   // The skills the Claude account sends (one entry per login's copy) and
@@ -605,18 +747,34 @@ export class CompleteService {
     // name with a personal twin is not denied — it is already listed above,
     // as the personal skill it is.)
     const heldHere = this.held && agent.folder ? new Set(this.held(agent.folder).map((h) => h.name)) : new Set<string>()
+    // Silos' own skills whose silo is off are denied the same way (assemble.ts
+    // skillsOffNow — every text follows its silo)
     for (const r of load.roots ?? []) {
-      for (const [n, at] of this.diskSkills(r.dir, 'plugin')) if (!heldHere.has(n)) put(n, { ...at, plugin: r.plugin })
+      for (const [n, at] of this.diskSkills(r.dir, 'plugin'))
+        if (!heldHere.has(n) && !(r.plugin === 'silos' && skillSiloOffWhy(n) !== null)) put(n, { ...at, plugin: r.plugin })
     }
     // Skills derived from SESSIONS can carry transcript artifacts (a
     // tool_use named "Skill" whose input.skill isn't actually one, e.g.
     // "Bash") — real skills are lowercase slugs, so anything not starting
     // with [a-z] is discarded. Disk and agents are NOT filtered: the owner
     // controls what's there.
-    const named = new Set<string>()
-    for (const s of this.index.allSessions()) for (const sk of s.skills) if (/^[a-z]/.test(sk)) named.add(sk)
-    for (const a of this.registry.list(true)) for (const sk of a.skills) named.add(sk)
-    for (const n of named) if (!out.has(n)) out.set(n, this.locate(n, agent.folder))
+    //
+    // A TRANSCRIPT name some session ever listed as served by an MCP server
+    // (index.servedSkillNames) that no file on this machine has is left out:
+    // a chat's failed `Skill docs:pdf` plants no machine-wide «seen» skill
+    // (spec t62 R8). A DECLARED name (an agent's `skills`) always stays.
+    const served = typeof this.index.servedSkillNames === 'function' ? this.index.servedSkillNames() : new Set<string>()
+    const transcript = new Set<string>()
+    for (const s of this.index.allSessions()) for (const sk of s.skills) if (/^[a-z]/.test(sk)) transcript.add(sk)
+    const declared = new Set<string>()
+    for (const a of this.registry.list(true)) for (const sk of a.skills) declared.add(sk)
+    for (const n of transcript) {
+      if (out.has(n) || declared.has(n)) continue
+      const at = this.locate(n, agent.folder)
+      if (at === null && served.has(n)) continue
+      out.set(n, at)
+    }
+    for (const n of declared) if (!out.has(n)) out.set(n, this.locate(n, agent.folder))
     return out
   }
 

@@ -22,6 +22,7 @@ import { api } from '../../lib/api'
 import type { AgentView, ContextScope, MemoryFileInfo, MemoryLayers } from '../../lib/types'
 import { ownerText } from '../../lib/owners'
 import { readBase64 } from '../../lib/upload'
+import { mungeFolder } from '../../lib/folder-key'
 import { BackBar, MemoryDetail } from './KnowsDetail'
 import { knowsDoors, subjectFolder, type FromConversation } from './KnowsAnatomy'
 import { useHarness } from '../../lib/harnesses'
@@ -42,8 +43,8 @@ export function noteSlug(title: string): string {
 
 // The folder's auto-memory dir: next to the notes it already has, else
 // where the server's MemoryService.list looks for them —
-// <~/.claude>/projects/<folder with / and . as ->/memory (the server's
-// mungePath, NOT lib/home's broader mungeFolder). The server's whitelist
+// <~/.claude>/projects/<the folder's munged name>/memory (lib/home's
+// mungeFolder, the engine's own naming). The server's whitelist
 // has the last word on any write.
 function autoMemoryDir(layers: MemoryLayers, folder: string): string {
   // the server says the dir itself (the agent's own under memory per
@@ -52,7 +53,7 @@ function autoMemoryDir(layers: MemoryLayers, folder: string): string {
   const first = layers.autoMemory[0]
   if (first) return first.path.slice(0, first.path.lastIndexOf('/'))
   const claudeDir = layers.global.path.slice(0, layers.global.path.lastIndexOf('/'))
-  return `${claudeDir}/projects/${folder.replace(/[/.]/g, '-')}/memory`
+  return `${claudeDir}/projects/${mungeFolder(folder)}/memory`
 }
 
 function freePath(dir: string, slug: string, taken: Set<string>): string {

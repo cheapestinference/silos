@@ -18,6 +18,7 @@ import type { SiloOperatorStore } from './operator.js'
 import { kernelKind } from './kernel-kinds.js'
 import { BRIEFING_FRAGMENTS } from '../briefing-fragments.js'
 import type { VaultCredential } from '../vault-store.js'
+import { conductUnits, type ConductSlot } from '../conduct/catalog.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -35,6 +36,11 @@ export interface ProducerBriefDeps {
   // an agent in play (listed, not archived): an archived agent is briefed as
   // no silo's producer (surfaces.ts routes nothing to it)
   inPlay?: (agentId: string) => boolean
+  // the silo whose unit is in force for (agent, slot) — conduct/resolve.ts.
+  // A silo filling `task-turn` carries that slot's protocol in its
+  // instructions: only the one in force for the agent delivers it (one
+  // protocol, replaced, never added). Absent: every bound silo delivers.
+  inForce?: (agentId: string, slot: ConductSlot) => string | null
 }
 
 // The credentials sentence: the names the Vault really gives this agent that
@@ -126,7 +132,8 @@ export function producerBrief(manifest: Json, agentId: string, credentialNames: 
   const sources = (Array.isArray(spec.sources) ? spec.sources : []).filter(isObj)
   // a silo over a kernel kind the kernel writes ABOUT its bound agents
   // (task-wake): they write nothing in it — no record places, no routes
-  if (!bindsThroughKernel(manifest)) {
+  // a silo with no sources (conduct only) has no records and no routes
+  if (!bindsThroughKernel(manifest) && sources.length > 0) {
     for (const s of sources) {
       if (s.root === 'agent-state') out.push(`Your records live at $SILOS_AGENT_STATE/${String(s.glob)} — one record per file.`)
       else out.push(`Your records live in each project you work in, at ${String(s.glob)} — one record per file.`)
@@ -174,6 +181,12 @@ export function instructedElsewhere(manifest: Json, has: readonly string[]): boo
   return has.includes(skill) || (BRIEFING_FRAGMENTS as readonly string[]).includes(skill)
 }
 
+function briefs(manifest: Json): boolean {
+  const spec = isObj(manifest.spec) ? manifest.spec : {}
+  const producer = isObj(spec.producer) ? spec.producer : {}
+  return isObj(producer.instructions) || isObj(producer.sync) || (Array.isArray(spec.sources) && spec.sources.length > 0)
+}
+
 // A silo whose only source is a kernel kind the kernel writes about the
 // agents bound to it (kernel-kinds.ts `binds: 'producers'` — Task mode's
 // wakes): its producers are bound to a PROTOCOL, not to records.
@@ -181,6 +194,18 @@ export function bindsThroughKernel(manifest: Json): boolean {
   const spec = isObj(manifest.spec) ? manifest.spec : {}
   const sources = (Array.isArray(spec.sources) ? spec.sources : []).filter(isObj)
   return sources.length === 1 && sources[0]!.root === 'kernel' && kernelKind(String(sources[0]!.kind))?.binds === 'producers'
+}
+
+// Who a silo binds — ONE answer for the briefing, actions and surfaces. A
+// silo whose producers are DERIVED (Task mode: each agent's control) answers
+// from `derived`; its stored operator list, frozen at its last approval, is
+// never read for it. Every other silo's binding is the owner's, stored
+// (silos#t86).
+export function boundProducers(
+  derived: Readonly<Record<string, () => Iterable<string>>>,
+  stored: (siloId: string) => string[] | null,
+): (siloId: string) => string[] | null {
+  return (siloId) => (Object.hasOwn(derived, siloId) ? [...derived[siloId]!()] : stored(siloId))
 }
 
 // Every ACTIVE silo this agent is bound to produce, as one block — null when
@@ -192,7 +217,11 @@ export function producerBriefFor(agentId: string, has: readonly string[], deps: 
   for (const e of deps.registry.list()) {
     if (e.status.state !== 'active' || !e.manifest) continue
     if (instructedElsewhere(e.manifest, has)) continue
+    // nothing to brief: no instructions, no records, no sync (a silo that
+    // only fills conduct slots adds no always-on text)
+    if (!briefs(e.manifest)) continue
     if (!(deps.operator.producersOf(e.id) ?? []).includes(agentId)) continue
+    if (deps.inForce && conductUnits(e.manifest).some((u) => u.slot === 'task-turn') && deps.inForce(agentId, 'task-turn') !== e.id) continue
     blocks.push(producerBrief(e.manifest, agentId, deps.credentialNames?.(agentId) ?? [], deps.operator.audienceOff(e.id)))
   }
   return blocks.length > 0 ? `# Silos\n\n${blocks.join('\n\n')}` : null

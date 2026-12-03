@@ -184,6 +184,7 @@ describe('plugin recipes: the bearer, always', () => {
     ...fragments,
     'plugin/context/reference/tasks.md',
     'plugin/context/reference/automations.md',
+    'plugin/context/reference/trash.md',
     'plugin/context/hand-started.md',
     'plugin/skills/heartbeat/SKILL.md',
     'plugin/skills/team-plan/SKILL.md',
@@ -563,7 +564,7 @@ describe('session-start hook: /clear proof of life', () => {
     // release without a state = back to pending; the
     // recipe is plugin/context/recipes/release.sh, filled, as a fenced block
     expect(ctx).toContain(
-      'This console was working on «Ship the thing» (ship#t3). Continue it — or, if you are switching to something else, release it (it goes back to pending; add "state" to say done/blocked/in_review — in_review only with waitingOn naming who reviews it):\n```\n' +
+      'This console was working on «Ship the thing» (ship#t3). Continue it — or, if you are switching to something else, release it (it goes back to pending; add "state" to say done (with "evidence"), blocked or in_review — in_review only with waitingOn naming who reviews it):\n```\n' +
         recipeText('release', { slug: 'ship', id: 't3' }) +
         '\n```',
     )

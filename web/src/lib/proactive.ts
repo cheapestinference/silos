@@ -6,7 +6,7 @@
 // each gesture sends, the agent page's Heartbeat and Proactive rows, the
 // marker of the sidebar and the Org.
 // Pure: every surface paints from here, so a word is said once.
-import { PROACTIVE_OPEN_MAX, PROACTIVE_PER_DAY, PROACTIVE_PER_DAY_MAX, PROACTIVE_PER_DAY_MIN } from '../../../server/src/limits'
+import { PROACTIVE_OPEN_MAX, PROACTIVE_PER_DAY, PROACTIVE_PER_DAY_MIN } from '../../../server/src/limits'
 import {
   cadenceWords,
   capitalized,
@@ -21,7 +21,7 @@ import {
 } from './period'
 import type { AgentView, HeartbeatSkip, HeartbeatKind, Position, ProactiveHolds, ProactiveSetting } from './types'
 
-export { PROACTIVE_PER_DAY, PROACTIVE_PER_DAY_MAX, PROACTIVE_PER_DAY_MIN }
+export { PROACTIVE_PER_DAY, PROACTIVE_PER_DAY_MIN }
 
 /** The words of each position, in the switch's order — a ladder: each step
  *  does what the one below does, and more. */
@@ -189,7 +189,7 @@ export function sheetTitle(name: string, already: boolean): { title: string; but
 }
 
 /** The count's range, said when it is not a whole number in it. */
-export const PER_DAY_RANGE_WORDS = `A whole number from ${PROACTIVE_PER_DAY_MIN} to ${PROACTIVE_PER_DAY_MAX}.`
+export const PER_DAY_RANGE_WORDS = `A whole number, ${PROACTIVE_PER_DAY_MIN} or more.`
 
 /** The sentence under the switch in Proactive: `rest` is the period
  *  editor's door (▾), at the head of its sentence. It never promises a
@@ -315,8 +315,8 @@ export function skipRowWords(reason: string, name: string): string {
   return s.replace(/\s+—\s+rounds wait\b.*$/, '')
 }
 
-/** A whole number from 1 to 50 (the server's 400 otherwise). */
+/** A whole number, 1 or more (the server's 400 otherwise): a default, never a ceiling. */
 export function perDayOk(v: string): number | null {
   const n = Number(v.trim())
-  return v.trim() !== '' && Number.isInteger(n) && n >= PROACTIVE_PER_DAY_MIN && n <= PROACTIVE_PER_DAY_MAX ? n : null
+  return v.trim() !== '' && Number.isSafeInteger(n) && n >= PROACTIVE_PER_DAY_MIN ? n : null
 }

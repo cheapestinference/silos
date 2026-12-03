@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "books": [
+    { "isbn": "9780141439518", "title": "Pride and Prejudice", "author": "Jane Austen", "copies": 1 },
+    { "isbn": "9780262033848", "title": "Introduction to Algorithms", "author": "Cormen et al.", "copies": 1 }
+  ],
+  "members": [
+    { "id": "ada", "name": "Ada Lovelace", "joined": "2025-12-01" },
+    { "id": "alan", "name": "Alan Turing", "joined": "2025-12-01" }
+  ],
+  "loans": [
+    { "id": "l1", "isbn": "9780141439518", "memberId": "ada", "out": "2026-01-01", "due": "2026-01-15", "returned": "2026-02-04" },
+    { "id": "l2", "isbn": "9780141439518", "memberId": "alan", "out": "2026-02-05", "due": "2026-02-19", "returned": null }
+  ],
+  "holds": [{ "id": "h1", "isbn": "9780141439518", "memberId": "ada", "placed": "2026-02-06", "status": "waiting", "readyOn": null }],
+  "payments": [{ "id": "p1", "memberId": "ada", "cents": 100, "on": "2026-02-04" }],
+  "nextLoan": 3,
+  "nextHold": 2,
+  "nextPayment": 2
+}

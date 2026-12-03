@@ -66,17 +66,25 @@ export type DuRun = (paths: readonly string[]) => Promise<number | null>
 export type DiskStat = (path: string) => Promise<{ capBytes: number; usedBytes: number }>
 export type MemStat = () => { usedBytes: number; totalBytes: number; load: number }
 
-// `du -sb` as a bounded child: its stdout is read even when it exits 1 (a
+// `du` as a bounded child: its stdout is read even when it exits 1 (a
 // file it could not read is skipped, the rest still counts); a timeout or a
-// missing du says null.
-export function execDu(o: { timeoutMs?: number } = {}): DuRun {
+// missing du says null. GNU du (Linux) counts bytes with -b; the BSD du of
+// macOS has no -b — it refused every call there, and the sizes never
+// showed — so off Linux it counts KiB (-k, allocated, not apparent: close
+// enough for a size on screen) and the sum is turned back into bytes.
+export function duArgs(platform: NodeJS.Platform): { flag: string; unit: number } {
+  return platform === 'linux' ? { flag: '-sb', unit: 1 } : { flag: '-sk', unit: 1024 }
+}
+
+export function execDu(o: { timeoutMs?: number; platform?: NodeJS.Platform } = {}): DuRun {
+  const { flag, unit } = duArgs(o.platform ?? process.platform)
   return (paths) =>
     new Promise((resolve) => {
       if (paths.length === 0) {
         resolve(0)
         return
       }
-      execFile('du', ['-sb', '--', ...paths], { timeout: o.timeoutMs ?? DU_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+      execFile('du', [flag, '--', ...paths], { timeout: o.timeoutMs ?? DU_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
         if (err && ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as { killed?: boolean }).killed)) {
           resolve(null)
           return
@@ -86,7 +94,7 @@ export function execDu(o: { timeoutMs?: number } = {}): DuRun {
         for (const line of String(stdout).split('\n')) {
           const m = /^(\d+)\t/.exec(line)
           if (m) {
-            sum += Number(m[1])
+            sum += Number(m[1]) * unit
             any = true
           }
         }

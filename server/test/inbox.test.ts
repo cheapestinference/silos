@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import {
   composeInbox,
+  proposalRow,
   failedRunRow,
   missedRetryRow,
   territoryOffRow,
@@ -30,7 +31,10 @@ import {
   type InboxRow,
 } from '../src/inbox.js'
 import { kernelInboxRows, agentNameOf } from '../src/inbox-source.js'
+import { proposalWords } from '../src/proposals-view.js'
 import { NeedsYouAcksStore } from '../src/needs-you-acks.js'
+import { QuietTurns } from '../src/quiet-turns.js'
+import type { WorkSignals } from '../src/work-live.js'
 import { AutomationsStore } from '../src/automations-store.js'
 import { AgentStateStore } from '../src/agent-state.js'
 import { MessageStore } from '../src/messages.js'
@@ -820,6 +824,80 @@ describe('GET /api/board inbox + POST /api/needs-you/ack', () => {
   })
 })
 
+// (spec B.3 piece 8) a quiet turn: one `due` row per conversation, its doors
+// the conversation, the existing stop route (its turn id) and Seen of that
+// quiet stretch; gone when the turn works again
+describe('a quiet turn is one row per conversation, Seen by its stretch, gone when it works again', () => {
+  it('the row says who, how long and on what; Seen hides that stretch; a new stretch returns; an archived agent has none', () => {
+    const quiet = new QuietTurns({ liveMs: 120_000 })
+    quiet.track('turn-1', { agentId: 'builder', what: 'Close the month', kind: 'task', ref: 'folder:/home/user/books/p/tasks/t1' })
+    quiet.track('turn-2', { agentId: 'builder', what: 'Close the month', kind: 'task', ref: 'folder:/home/user/books/p/tasks/t1' })
+    quiet.session('turn-1', '-home-user-books/sess-1')
+    quiet.session('turn-2', '-home-user-books/sess-1')
+    let s: WorkSignals = { mtime: NOW - 3_600_000, turnOpen: true }
+    quiet.sweep(NOW, () => s)
+    quiet.sweep(NOW + 12 * 60_000, () => s)
+    const agents = [{ id: 'builder', name: 'Builder' } as Agent]
+    const rows = (at: number) => kernelInboxRows({ agents, nameOf, now: at, quietTurns: () => quiet.quiet() }).filter((r) => r.kind === 'quietTurn')
+    const [row, ...more] = rows(NOW + 12 * 60_000)
+    expect(more).toEqual([])
+    expect(row).toMatchObject({
+      kind: 'quietTurn',
+      urgency: 'due',
+      agentId: 'builder',
+      session: { id: 'sess-1', folder: '-home-user-books' },
+      minutes: 12,
+      task: 'folder:/home/user/books/p/tasks/t1',
+      ack: { kind: 'quietTurn', key: 'sess-1', version: iso(NOW) },
+    })
+    expect(['turn-1', 'turn-2']).toContain((row as Extract<InboxRow, { kind: 'quietTurn' }>).turnId)
+    expect(row!.voice).toBe('Builder has been quiet for 12 min on «Close the month» — nothing written, no tool running')
+    const seen = (k: string, key: string) => (k === 'quietTurn' && key === 'sess-1' ? iso(NOW) : null)
+    expect(composeInbox({ ...empty, kernel: rows(NOW + 12 * 60_000), ackedVersion: seen })).toEqual([])
+    expect(kernelInboxRows({ agents: [], nameOf, now: NOW + 12 * 60_000, quietTurns: () => quiet.quiet() }).filter((r) => r.kind === 'quietTurn')).toEqual([])
+    // it writes again: the row leaves on its own; a new quiet stretch comes back past Seen
+    s = { mtime: NOW + 13 * 60_000, turnOpen: true }
+    quiet.sweep(NOW + 13 * 60_000, () => s)
+    expect(rows(NOW + 13 * 60_000)).toEqual([])
+    quiet.sweep(NOW + 20 * 60_000, () => s)
+    quiet.sweep(NOW + 30 * 60_000, () => s)
+    expect(composeInbox({ ...empty, kernel: rows(NOW + 30 * 60_000), ackedVersion: seen }).map((r) => r.kind)).toEqual(['quietTurn'])
+  })
+})
+
 // A plan task of yours: `due` when an agent's task waits on it
 // directly or its own date is a week away or past, said in the voice; `at` =
 // the due date's local midnight. Everything else stays routine.
+
+// t53: a trash request waits in Needs you like any proposal — Accept ·
+// Dismiss directly; a private path's row carries the flag
+describe('a trash request in Needs you', () => {
+  const p = {
+    id: '00000000-0000-0000-0000-0000000000aa',
+    by: 'builder',
+    at: '2026-11-30T10:00:00.000Z',
+    kind: 'trash' as const,
+    reason: 'an old key',
+    input: { path: '/home/user/.ssh/old' },
+    state: 'pending' as const,
+    expiresAt: '2026-12-14T10:00:00.000Z',
+    inputHash: 'h',
+  }
+  const words = (priv: boolean) =>
+    proposalWords(p, {
+      registry: { get: () => null },
+      trashWords: () => ({ path: p.input.path, asked: p.input.path, resolved: false, private: priv, where: 'outside its projects' }),
+    })
+  it('a pending trash proposal is a due row, accepted directly; a private path carries private: true', () => {
+    const row = proposalRow(
+      { id: p.id, by: p.by, at: p.at, kind: 'trash', reason: p.reason, review: false, inputHash: 'h', words: words(true) },
+      () => 'Builder',
+    )
+    expect(row).toMatchObject({ kind: 'proposal', urgency: 'due', proposalKind: 'trash', review: false, private: true })
+    const plain = proposalRow(
+      { id: p.id, by: p.by, at: p.at, kind: 'trash', reason: p.reason, review: false, inputHash: 'h', words: words(false) },
+      () => 'Builder',
+    )
+    expect((plain as { private?: boolean }).private).toBeUndefined()
+  })
+})

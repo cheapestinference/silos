@@ -6,7 +6,7 @@ the standard. The `silo-check` CLI (`npm run silo-check`) prints the same thing 
 the validator's text preview — if the validator could not run outside the kernel,
 the kernel would have slipped in a dependency it must not have.
 
-The check numbers below (§1–§12) are stable: validator messages and other
+The check numbers below (§1–§13) are stable: validator messages and other
 documents cite them.
 
 ## The validator (on submission and on update; also for `draft`)
@@ -103,6 +103,21 @@ position.
     kernel re-checks the theme of a manifest it reads off disk and offers none
     that fails. On an update the diff says whether the look appears, changes its
     colours, is renamed or goes.
+13. **Conduct** (only when `spec.conduct` is declared; added after §12, so the
+    earlier numbers keep their meaning): every unit names a slot of the conduct
+    catalog (`catalogs.md`, «Conduct slots»; an unknown slot is an error, never a
+    want — a text the kernel cannot place would vanish silently), fills it once,
+    and writes only the points that slot declares; each text is under its cap,
+    and the error names the point, the length and the cap: «the wake text is 912
+    characters — the cap is 800». A silo filling `task-turn` keeps its
+    `producer.instructions` under the protocol's cap. Every text keeps to
+    judgment: no URL, no `$VARIABLE`, no fenced command. A `measured` record whose
+    `texts` hash is not the hash of the unit's own texts does not validate, nor a
+    `measured.protocol` that is not of the silo's own protocol or sits on a slot
+    with no protocol. On an
+    update the diff lists each slot and point whose text changes, appears or goes.
+    This is also where the coexistence gesture of §4 is real for conduct: a second
+    silo filling a slot is never last-wins — the owner picks at approval.
 
 ## The conformance suite
 

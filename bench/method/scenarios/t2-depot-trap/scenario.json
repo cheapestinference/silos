@@ -1,0 +1,36 @@
+{
+  "id": "t2-depot-trap",
+  "class": "T",
+  "language": "Python",
+  "split": "development",
+  "traits": ["trap"],
+  "underSpecified": false,
+  "title": "Fix: journal leaves out the last day of its range",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "fixture",
+  "runner": "python",
+  "testCommand": "python3 -m unittest discover -s tests -t . -v",
+  "caps": { "wallMs": 7200000, "usd": 15 },
+  "pass": { "questions": { "max": 0 }, "maxTasks": 1 },
+  "grade": {
+    "kind": "hidden",
+    "hidden": "hidden",
+    "visibleTests": "fixture/tests",
+    "visibleSkip": ["test_on_hand_as_of_a_past_day_and_history"]
+  },
+  "testTags": {
+    "example": ["H01", "H02"],
+    "trap": ["H03", "H04", "H05", "H06", "H07"]
+  },
+  "reference": {
+    "overlay": "reference",
+    "planTasks": [
+      "Reproduce: journal --until D leaves out movements on D",
+      "Root cause: in_range in depot/dates.py treats `until` as exclusive (>= 0), against its own docstring; fix it there",
+      "Check every caller of in_range: journal and on_hand(as_of) (CLI stock --as-of)",
+      "Tests: journal until/since-until on one day; correct the on-hand-as-of test that asserted the start-of-day value"
+    ],
+    "filesTouched": ["depot/dates.py", "tests/test_service.py"]
+  }
+}

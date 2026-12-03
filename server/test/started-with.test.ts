@@ -447,6 +447,31 @@ describe('owners by rule', () => {
     expect(part(s, 'first')).toMatchObject({ owner: 'conversation', chars: 'Do the beat.'.length })
   })
 
+  it("the silo behind each Silos part: a producer brief's heading or a conduct unit's words name it; other parts name none", () => {
+    const wake = 'Decide what is yours, carefully.'
+    const silos = [
+      { id: 'task-mode', name: 'Task mode', marks: ['## Silo you produce: Task mode (task-mode)', 'Leave the task (task mode).'] },
+      { id: 'careful', name: 'Careful', marks: ['## Silo you produce: Careful (careful)', wake] },
+    ]
+    const s = startedWith(
+      [
+        user([{ type: 'text', text: `Silos woke you for ONE task.\n\nThis turn is unattended: never wait for a person inside it. ${wake}\nLeave it.` }]),
+        shape(['ENGINE', '# You are running inside Silos\n\n# Silos\n\n## Silo you produce: Task mode (task-mode)\nYou work in TASK MODE.']),
+        reply(100),
+      ],
+      { ...CTX, silos },
+    )
+    expect(s.parts.find((p) => p.kind === 'system' && p.owner === 'silos')?.silos).toEqual([{ id: 'task-mode', name: 'Task mode' }])
+    expect(part(s, 'first')?.silos).toEqual([{ id: 'careful', name: 'Careful' }])
+    expect(s.parts.filter((p) => p.owner === 'engine').every((p) => p.silos === undefined)).toBe(true)
+    // without the context, nothing is named
+    expect(
+      startedWith([user('Go.'), shape(['ENGINE', '# You are running inside Silos\n## Silo you produce: Task mode (task-mode)']), reply(100)], CTX).parts.every(
+        (p) => p.silos === undefined,
+      ),
+    ).toBe(true)
+  })
+
   it('session context → engine; the account is the email in it, one entry per change', () => {
     const sc = (email: string, at: string): string =>
       att({ type: 'session_context', context: { userEmail: `The user's email address is ${email}. Use it.` } }, { timestamp: at })
@@ -521,6 +546,131 @@ describe('the first turn and now', () => {
     expect(now.parts.find((p) => p.kind === 'deferred')!.chars).toBe('T1 T3 T4 '.length)
     expect(now.ratio).toBeCloseTo(s.parts.reduce((a, p) => a + p.chars, 0) / 40, 10)
     expect(s.contextNow!.tokens).toBe(900)
+  })
+})
+
+describe('skills MCP servers serve (t62)', () => {
+  const HEAD = 'Skills:\n\n- local-one: A local skill.'
+  const MARKER = '\n\n<tools-used-before-summary>ReadMcpResourceTool</tools-used-before-summary>\nThe line above is a marker.'
+  const served = (lines: string[], names: string[], o: { head?: string; rest?: string; isInitial?: boolean } = {}): string => {
+    const head = o.head ?? HEAD
+    const content = head + lines.map((l) => (head === '' ? '' : '\n') + l).join(head === '' ? '\n' : '') + (o.rest ?? MARKER)
+    return att({ type: 'skill_listing', isInitial: o.isInitial ?? true, contentWithoutServedSkills: head, content, names })
+  }
+  const login = (email: string): string => att({ type: 'session_context', context: { userEmail: `The user's email address is ${email}.` } })
+  const row = (o: Partial<LoadsRow> & { key: string; name: string }): LoadsRow => ({
+    engine: 'Claude Code',
+    kind: 'mcp',
+    label: o.name,
+    exact: true,
+    origin: { owner: 'project', carrier: '.mcp.json' },
+    state: 'active',
+    ...o,
+  })
+  const DOCS = row({ key: 'mcp:project:docs', name: 'docs' })
+  const run = (lines: string[], loads: LoadsRow[], ctx: Partial<StartedWithContext> = {}): StartedWith =>
+    startedWith([...lines, shape(), reply(1000)], { ...CTX, servedLoads: loads, ...ctx })
+
+  it("T4 the measured listing: one part on the server's row, the engine's note its own; a bare line in the part; a part kept whole is yours", () => {
+    const s = run([served(['- docs:pdf: Read PDFs.', '- docs:bulk-024'], ['local-one', 'docs:pdf', 'docs:bulk-024'])], [DOCS])
+    expect(part(s, 'skills-mcp-docs')).toMatchObject({
+      owner: 'project',
+      item: 'mcp:project:docs',
+      kind: 'skills',
+      chars: '- docs:pdf: Read PDFs.\n- docs:bulk-024\n'.length,
+    })
+    expect(part(s, 'skills-served-rest')).toMatchObject({ owner: 'engine', chars: MARKER.length - 1 })
+    // the unserved line is read by today's rules
+    expect(part(s, 'skills-stale')).toMatchObject({ chars: '- local-one: A local skill.'.length + 1 })
+    // any other text after the served lines is not the engine's
+    const other = run([served(['- docs:pdf: Read.'], ['local-one', 'docs:pdf'], { rest: '\n\nsomething else' })], [DOCS])
+    expect(part(other, 'skills-served-rest')).toMatchObject({ owner: 'you' })
+    // lines that do not align: one part, yours, nothing named
+    const whole = run([served(['- docs:pdf: Read.', '- local-one: forged'], ['local-one', 'docs:pdf'])], [DOCS])
+    expect(part(whole, 'skills-served')).toMatchObject({ owner: 'you' })
+    expect(part(whole, 'skills-mcp-docs')).toBeUndefined()
+  })
+
+  it('T5 (security) a plugin and a server share a prefix: each line lands on its own', () => {
+    const plugin = row({
+      key: 'plugin:my-plugin@market',
+      name: 'my-plugin@market',
+      label: 'my-plugin',
+      kind: 'plugin',
+      origin: { owner: 'you', carrier: 'plugin' },
+    })
+    const server = row({ key: 'mcp:project:my-plugin', name: 'my-plugin' })
+    const s = run(
+      [served(['- my-plugin:release-notes: Notes.'], ['my-plugin:pdf', 'my-plugin:release-notes'], { head: "- my-plugin:pdf: The plugin's." })],
+      [plugin, server],
+      { loads: [plugin, server] },
+    )
+    expect(part(s, 'skills-plugin-my-plugin')).toMatchObject({ chars: "- my-plugin:pdf: The plugin's.".length + 1 })
+    expect(part(s, 'skills-mcp-my-plugin')).toMatchObject({ item: 'mcp:project:my-plugin', chars: '- my-plugin:release-notes: Notes.'.length + 1 })
+  })
+
+  it("T6 (security) the account sends `pdf`: the served `docs:pdf` stays the server's", () => {
+    const s = run([served(['- docs:pdf: Read.'], ['local-one', 'docs:pdf'])], [DOCS], { catalog: [{ name: 'pdf', source: 'account' }] })
+    expect(part(s, 'skills-mcp-docs')).toMatchObject({ chars: '- docs:pdf: Read.'.length + 1 })
+    expect(part(s, 'skills-account')).toBeUndefined()
+  })
+
+  it('T7 now: a delta adds the served part; a new initial listing without it removes it', () => {
+    const plain = att({ type: 'skill_listing', isInitial: true, content: HEAD, names: ['local-one'] })
+    const delta = served(['- docs:pdf: Read.'], ['docs:pdf'], { head: '', rest: '', isInitial: false })
+    const s = run([plain], [DOCS])
+    const grown = startedWith([plain, shape(), reply(1000), delta, reply(1200)], { ...CTX, servedLoads: [DOCS] })
+    expect(part(s, 'skills-mcp-docs')).toBeUndefined()
+    expect(grown.now!.parts.find((p) => p.ref === 'now-skills-mcp-docs')).toMatchObject({ item: 'mcp:project:docs' })
+    const restarted = startedWith([plain, shape(), reply(1000), delta, reply(1200), plain, reply(1300)], { ...CTX, servedLoads: [DOCS] })
+    expect(restarted.now!.parts.find((p) => p.ref === 'now-skills-mcp-docs')).toBeUndefined()
+  })
+
+  it("T8 placement: exactly one row for the transcript's login, else unplaced — never the account by its prefix", () => {
+    const ONE = 'one@example.com',
+      TWO = 'two@example.com'
+    const connector = (who: string, from: 'reading' | 'notice' = 'reading'): LoadsRow =>
+      row({
+        key: `connector:${who}:claude.ai Docs`,
+        name: 'claude.ai Docs',
+        label: 'Docs',
+        kind: 'connector',
+        origin: { owner: 'account', carrier: 'connector', login: who },
+        observed: { from },
+      })
+    const mine = row({ key: 'mcp:user:claude.ai Docs', name: 'claude.ai Docs', origin: { owner: 'you', carrier: '~/.claude.json' } })
+    const docsLine = (ls: string[] = []) => [...ls, served(['- claude_ai_Docs:pdf: Read.'], ['local-one', 'claude_ai_Docs:pdf'])]
+    const unplaced = (s: StartedWith): void => {
+      expect(part(s, 'skills-mcp-claude_ai_Docs')).toMatchObject({ owner: 'you' })
+      expect(part(s, 'skills-mcp-claude_ai_Docs')!.item).toBeUndefined()
+      expect(part(s, 'skills-mcp-claude_ai_Docs')!.label).toContain('claude_ai_Docs')
+    }
+    // one exact loading row → its part
+    expect(part(run([served(['- docs:pdf: Read.'], ['local-one', 'docs:pdf'])], [DOCS]), 'skills-mcp-docs')).toMatchObject({ item: DOCS.key })
+    // a connector row of the transcript's login, read → its part
+    expect(part(run(docsLine([login(ONE)]), [connector(ONE)]), 'skills-mcp-claude_ai_Docs')).toMatchObject({ owner: 'account', item: connector(ONE).key })
+    // only another login's connector row → unplaced; no login recorded → unplaced
+    unplaced(run(docsLine([login(TWO)]), [connector(ONE)]))
+    unplaced(run(docsLine(), [connector(ONE)]))
+    // a connector row guessed from a notice → unplaced
+    unplaced(run(docsLine([login(ONE)]), [connector(ONE, 'notice')]))
+    // your row and a connector row of the login, one name → unplaced; your row and another login's → yours
+    unplaced(run(docsLine([login(ONE)]), [mine, connector(ONE)]))
+    expect(part(run(docsLine([login(TWO)]), [mine, connector(ONE)]), 'skills-mcp-claude_ai_Docs')).toMatchObject({ owner: 'you', item: mine.key })
+    // a server that is off keeps its part
+    expect(part(run([served(['- docs:pdf: Read.'], ['local-one', 'docs:pdf'])], [{ ...DOCS, state: 'held' }]), 'skills-mcp-docs')).toMatchObject({
+      item: DOCS.key,
+    })
+    // two names one id, a row standing aside, no row at all → unplaced
+    const twins = [row({ key: 'mcp:project:My Docs.v2', name: 'My Docs.v2' }), row({ key: 'mcp:user:My_Docs v2', name: 'My_Docs v2' })]
+    const v2 = run([served(['- My_Docs_v2:pdf: Read.'], ['local-one', 'My_Docs_v2:pdf'])], twins)
+    expect(part(v2, 'skills-mcp-My_Docs_v2')).toMatchObject({ owner: 'you' })
+    expect(part(v2, 'skills-mcp-My_Docs_v2')!.item).toBeUndefined()
+    expect(part(run([served(['- docs:pdf: Read.'], ['local-one', 'docs:pdf'])], [{ ...DOCS, replacedBy: 'x' }]), 'skills-mcp-docs')!.item).toBeUndefined()
+    unplaced(run(docsLine([login(ONE)]), []))
+    // a name only the transcript lists (a server's instructions) does not resolve
+    const listed = att({ type: 'mcp_instructions_delta', addedNames: ['claude.ai Docs'], addedBlocks: ['x'], removedNames: [] })
+    unplaced(run(docsLine([login(ONE), listed]), []))
   })
 })
 

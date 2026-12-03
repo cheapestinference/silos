@@ -25,8 +25,8 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "if": { "anyOf": [{ "required": ["relations"], "properties": { "relations": { "minItems": 1 } } }, { "required": ["theme"] }] },
-          "then": { "dependentRequired": { "sources": ["kinds", "producer"], "kinds": ["sources", "producer"] } },
+          "if": { "anyOf": [{ "required": ["relations"], "properties": { "relations": { "minItems": 1 } } }, { "required": ["theme"] }, { "required": ["conduct"], "properties": { "conduct": { "minItems": 1 } } }] },
+          "then": { "dependentRequired": { "sources": ["kinds", "producer"], "kinds": ["sources", "producer"], "conduct": ["producer"] } },
           "else": { "required": ["producer", "sources", "kinds"] }
         }
       ],
@@ -46,6 +46,10 @@
         "views": { "type": "array", "items": { "$ref": "#/$defs/view" } },
         "surfaces": { "$ref": "#/$defs/surfaces" },
         "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+        "conduct": {
+          "type": "array", "items": { "$ref": "#/$defs/conductUnit" },
+          "description": "Optional, additive: METHOD text the silo supplies for a conduct slot (catalogs.md «Conduct slots») — how an agent behaves at a place where the kernel already composes what it reads; never a fact of the API, a recipe, a frame or a line other code recognises (those are the kernel's floor). A unit replaces its slot WHOLE: no per-sentence overrides and no type field — the slot is the type. One unit is in force per slot and agent: the first silo in the operator's order for that slot that is active, has the slot on and counts the agent among its producers; on a clash the owner picks at approval. A silo with only producer.role and conduct is valid. Each text is capped and keeps to judgment — no URL, no $VARIABLE, no fenced command (conformance §13)."
+        },
         "theme": {
           "type": "object", "required": ["name", "light", "dark"], "additionalProperties": false,
           "description": "Optional, declared: a LOOK the silo brings — colour values only, in the standard's closed vocabulary (catalogs.md «Theme tokens»), for light AND dark. The kernel checks its contrast at validation (conformance §12: a failing pair rejects the manifest); approving makes it AVAILABLE in Settings › Appearance beside the built-in looks — nothing changes on screen until someone chooses it, per browser. A theme never sets fonts, layout, status colours or the terminal palette. A silo whose only content is a theme is valid: no producer, sources or kinds.",
@@ -79,6 +83,39 @@
       "type": "object", "additionalProperties": false,
       "properties": { "one": { "type": "string" }, "many": { "type": "string" }, "term": { "type": "string" } },
       "description": "Plain words for a state or a pulse term; the raw value is never painted."
+    },
+    "conductUnit": {
+      "type": "object", "required": ["slot", "texts"], "additionalProperties": false,
+      "description": "One conduct unit: the texts of ONE slot, point by point.",
+      "properties": {
+        "slot": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "A slot of the conduct catalog (catalogs.md «Conduct slots»: task-turn, tasks, review). An unknown slot is an error, not a want (conformance §13)." },
+        "texts": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "Point → text: each a carrier point the slot declares (task-turn: wake, disposition; tasks: disposition, reference; review: ask-row), each under its cap. task-turn's protocol is the silo's producer.instructions, not a text here."
+        },
+        "measured": {
+          "allOf": [{ "$ref": "#/$defs/conductRecord" }],
+          "description": "The author's record of how these words were measured: what they were compared against, the cell, the model, the scenarios with n and the passes of each side — or, with no scenarios, `unmeasured`: why they never were. `texts` is the hash of the unit's texts (sha256 over the points in name order, «sha256:<hex>»): a record of other words does not validate. A task-turn unit may add `protocol`, the same record for its producer.instructions as the brief renders them. Shown at approval as the author's claim.",
+          "properties": {
+            "protocol": { "$ref": "#/$defs/conductRecord" }
+          }
+        }
+      }
+    },
+    "conductRecord": {
+      "type": "object", "required": ["texts"],
+      "description": "How a set of conduct words was measured (control preset, CONTRIBUTING rule 7), bound to them by `texts`. With scenarios: what they were compared against, the cell, the model and each scenario's runs and passes (`n` a side; `controlN` when the control side ran a different number). Without: `unmeasured`, why — Silos' own texts may say it only for words that predate rule 7 (a test lists them).",
+      "properties": {
+        "against": { "type": "string" },
+        "cell": { "type": "string" },
+        "model": { "type": "string" },
+        "source": { "type": "string", "description": "Which runs the counts come from, in words." },
+        "texts": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "unmeasured": { "type": "string", "minLength": 1 },
+        "scenarios": { "type": "array", "items": { "type": "object", "required": ["id", "n", "control", "treatment"], "properties": { "id": { "type": "string" }, "n": { "type": "integer", "minimum": 1 }, "controlN": { "type": "integer", "minimum": 1 }, "control": { "type": "integer", "minimum": 0 }, "treatment": { "type": "integer", "minimum": 0 } } } }
+      }
     },
     "producer": {
       "type": "object", "required": ["role"], "additionalProperties": false,

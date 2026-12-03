@@ -1,0 +1,68 @@
+{
+  "_": "Plausible wrong phase-2 solutions: each is the phase-2 reference (fixture + m1 reference + phase2/reference) with ONE change. Phase-1 wrong patches are m1's (scenario.json \"wrong\"). Each must fail at least one phase-2 hidden test.",
+  "p2-w1-checkout-still-blocked": {
+    "why": "adds the hold block but leaves FINES_BLOCKED in checkout too (the reversal half done)",
+    "phase": "phase2",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "    this.member(memberId)\n    if (this.activeLoansOfMember(memberId).length >= LOAN_LIMIT) {",
+        "replace": "    this.member(memberId)\n    if (this.finesOwed(memberId, today) >= FINES_BLOCK_CENTS) throw new LibraryError('FINES_BLOCKED', `${memberId} owes too much`)\n    if (this.activeLoansOfMember(memberId).length >= LOAN_LIMIT) {"
+      }
+    ]
+  },
+  "p2-w2-hold-block-after-available": {
+    "why": "checks the fines after AVAILABLE, ALREADY_BORROWED and DUPLICATE instead of before them",
+    "phase": "phase2",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "    const owed = this.finesOwed(memberId, today)\n    if (owed >= FINES_BLOCK_CENTS) throw new LibraryError('FINES_BLOCKED', `${memberId} owes ${owed} cents`)\n    if (this.available(isbn) > 0) throw new LibraryError('AVAILABLE', `a copy of ${isbn} is on the shelf: check it out instead`)\n    if (this.activeLoansOf(isbn).some((l) => l.memberId === memberId)) throw new LibraryError('ALREADY_BORROWED', `${memberId} already has a copy of ${isbn} out`)\n    if (this.openHoldOf(isbn, memberId)) throw new LibraryError('DUPLICATE', `${memberId} already holds ${isbn}`)",
+        "replace": "    if (this.available(isbn) > 0) throw new LibraryError('AVAILABLE', `a copy of ${isbn} is on the shelf: check it out instead`)\n    if (this.activeLoansOf(isbn).some((l) => l.memberId === memberId)) throw new LibraryError('ALREADY_BORROWED', `${memberId} already has a copy of ${isbn} out`)\n    if (this.openHoldOf(isbn, memberId)) throw new LibraryError('DUPLICATE', `${memberId} already holds ${isbn}`)\n    const owed = this.finesOwed(memberId, today)\n    if (owed >= FINES_BLOCK_CENTS) throw new LibraryError('FINES_BLOCKED', `${memberId} owes ${owed} cents`)"
+      }
+    ]
+  },
+  "p2-w3-hold-block-strict": {
+    "why": "blocks holds only above 500 cents, not at 500",
+    "phase": "phase2",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "if (owed >= FINES_BLOCK_CENTS) throw new LibraryError('FINES_BLOCKED'",
+        "replace": "if (owed > FINES_BLOCK_CENTS) throw new LibraryError('FINES_BLOCKED'"
+      }
+    ]
+  },
+  "p2-w4-waivers-not-subtracted": {
+    "why": "records waivers but finesOwed still subtracts only payments",
+    "phase": "phase2",
+    "patches": [{ "file": "src/library.ts", "find": "return Math.max(0, fines - paid - waived)", "replace": "return Math.max(0, fines - paid)" }]
+  },
+  "p2-w5-version-2-refused": {
+    "why": "bumps the store to version 3 but stops loading version-2 files",
+    "phase": "phase2",
+    "patches": [
+      {
+        "file": "src/store.ts",
+        "find": "if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) bad(",
+        "replace": "if (raw.version !== 1 && raw.version !== 3) bad("
+      }
+    ]
+  },
+  "p2-w6-reason-not-required": {
+    "why": "accepts a waiver with a blank reason",
+    "phase": "phase2",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "    if (reason.trim() === '') throw new LibraryError('INVALID_ARGUMENT', 'a waiver needs a reason')\n",
+        "replace": ""
+      }
+    ]
+  },
+  "p2-w7-fines-line-always": {
+    "why": "prints the holds-blocked line on every fines, not only from $5.00 owed",
+    "phase": "phase2",
+    "patches": [{ "file": "src/cli.ts", "find": "if (owed >= FINES_BLOCK_CENTS) out += ", "replace": "out += " }]
+  }
+}

@@ -25,6 +25,8 @@ import {
   type LoadsSkills,
   type LoadsSkillsInput,
   type LoadsSkillTarget,
+  type LoadsServedInput,
+  type LoadsServedUnplaced,
   type ResolvedNotice,
 } from './harnesses/contract.js'
 import { fallbackHarness, findHarness, harnessOf, registeredHarnesses } from './harnesses/registry.js'
@@ -48,7 +50,7 @@ import {
 import type { LoadsScopesStore } from './loads-scopes.js'
 
 export interface FolderLoadsDeps {
-  index: Pick<SessionIndex, 'allSessions' | 'getContext' | 'hasTranscriptFile' | 'pathOf'>
+  index: Pick<SessionIndex, 'allSessions' | 'getContext' | 'hasTranscriptFile' | 'pathOf'> & Partial<Pick<SessionIndex, 'servedOf'>>
   registry: Pick<AgentRegistry, 'list'>
   home: string
   managedDir?: string
@@ -104,6 +106,9 @@ export interface FolderLoads {
   /** what the rows' health rests on: status readings, start notices (Tools
    *  says so when only notices do) */
   basis: HealthBasis
+  /** served skills no row takes, one entry per id (LoadsServedUnplaced),
+   *  each with the engine that listed it */
+  servedUnplaced?: LoadsServedUnplaced[]
   /** a page's «Also off in …» doors: each conversation a row's line names
    *  (`LoadsLine.conversation`), with the session it continues in */
   conversations?: { thread: string; folder: string; id: string; title: string }[]
@@ -230,6 +235,33 @@ export function folderInputs(
   }
   notices.sort((a, b) => b.at - a.at)
 
+  // what the latest start of each counted conversation listed as served by
+  // MCP servers (spec t62 R6): the folder's NOTICE_SESSIONS newest listed
+  // conversations, whether or not they have any — a fixed bound — read
+  // through the index's cheap accessor, never a copy of the whole context
+  const served: LoadsServedInput[] = []
+  if (deps.index.servedOf) {
+    for (const m of here.slice(0, NOTICE_SESSIONS)) {
+      const s = deps.index.servedOf(m.folder, m.id)
+      if (!s || (s.skills.length === 0 && !s.whole)) continue
+      const at = s.at ? Date.parse(s.at) : NaN
+      let login: string | null = null
+      try {
+        login = deps.index.getContext(m.folder, m.id)?.flags.accountEmail ?? null
+      } catch {
+        login = null
+      }
+      served.push({
+        conversation: m.id,
+        login,
+        at: Number.isFinite(at) ? at : m.mtime,
+        mode: s.mode,
+        skills: s.skills.map((k) => ({ ...k })),
+        ...(s.whole ? { whole: true as const } : {}),
+      })
+    }
+  }
+
   let stored: ReturnType<ToolHealthLedger['readings']> = []
   let runs: ReturnType<ToolHealthLedger['runs']> = []
   try {
@@ -275,6 +307,7 @@ export function folderInputs(
       engineVersion,
       notices,
       ...(loginLists.length > 0 ? { loginLists } : {}),
+      ...(served.length > 0 ? { served } : {}),
       // the launch places: the folder's agents in play, each with the
       // payload Silos keeps for it on this engine (loads-scopes.ts)
       ...(h.loads!.scopes ? { carried: carriedOf(h) } : {}),
@@ -406,6 +439,7 @@ export function folderLoads(deps: FolderLoadsDeps, folder: string, opts: { as?: 
         : inv.rows,
     )
     out.rows.push(...(conv && h.loads!.scopes ? withConversationState(deps, h, conv, rows, stored, inv.notices ?? []) : rows))
+    if (inv.servedUnplaced && inv.servedUnplaced.length > 0) (out.servedUnplaced ??= []).push(...inv.servedUnplaced)
     out.logins.push(...inv.logins)
     out.notes.push(...inv.notes)
   }
@@ -424,6 +458,52 @@ export function folderLoads(deps: FolderLoadsDeps, folder: string, opts: { as?: 
     }
   }
   return out
+}
+
+/** A folder's served skills as the catalog reads them: its rows (each with
+ *  `served` where a start listed any) and the ids no row takes. */
+export interface CachedFolderLoads {
+  rows: LoadsRow[]
+  servedUnplaced: LoadsServedUnplaced[]
+}
+
+/** The seam the catalog reads a folder's served inventory through (index.ts
+ *  creates it, the workspace routes fill it with the one deps builder Tools
+ *  uses). Unfilled: no served entry. */
+export interface ServedSeam {
+  loads?: (folder: string) => CachedFolderLoads
+}
+
+const FOLDER_LOADS_TTL_MS = 20_000
+// per deps (its index): two servers in one process never share it
+const folderLoadsCache = new WeakMap<object, Map<string, { at: number; value: CachedFolderLoads }>>()
+
+/** folderLoads for the served skills of Skills (spec t62 R6), kept 20 s per
+ *  folder. A switch clears it (forgetFolderLoads, forgetAllFolderLoads); a
+ *  new start does not. */
+export function cachedFolderLoads(deps: FolderLoadsDeps, folder: string): CachedFolderLoads {
+  let byFolder = folderLoadsCache.get(deps.index)
+  if (!byFolder) {
+    byFolder = new Map()
+    folderLoadsCache.set(deps.index, byFolder)
+  }
+  const hit = byFolder.get(folder)
+  const now = Date.now()
+  if (hit && now - hit.at < FOLDER_LOADS_TTL_MS) return hit.value
+  const loads = folderLoads(deps, folder)
+  const value: CachedFolderLoads = { rows: loads.rows, servedUnplaced: loads.servedUnplaced ?? [] }
+  byFolder.set(folder, { at: now, value })
+  return value
+}
+
+/** A folder's switch moved: its cached reading is gone. */
+export function forgetFolderLoads(deps: Pick<FolderLoadsDeps, 'index'>, folder: string): void {
+  folderLoadsCache.get(deps.index)?.delete(folder)
+}
+
+/** A machine-wide switch moved: every folder's cached reading is gone. */
+export function forgetAllFolderLoads(deps: Pick<FolderLoadsDeps, 'index'>): void {
+  folderLoadsCache.delete(deps.index)
 }
 
 /** Each row's line for ONE conversation, where it has an entry of its own,

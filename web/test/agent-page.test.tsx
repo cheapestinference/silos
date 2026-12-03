@@ -1554,7 +1554,7 @@ describe('AgentPage — its automations (the automations resident)', () => {
     expect(useStore.getState().page).toEqual({ kind: 'automation', id: 'a-mine' })
   })
 
-  it('paused shows as a word; a finished once reads "done" (never "paused"); a failed last run is named', () => {
+  it('paused shows as a word; a finished once reads "ended" (never "paused"); a failed last run is named', () => {
     open(makeAgent({ id: 'a1', name: 'Ana' }), 'control')
     useStore.setState({
       automations: [
@@ -1572,7 +1572,7 @@ describe('AgentPage — its automations (the automations resident)', () => {
     render(<AgentPage />)
     const item = (name: string): HTMLElement => screen.getByText(name).closest<HTMLElement>('[data-testid="automation-item"]')!
     expect(within(item('Paused one')).getByText('paused')).toBeInTheDocument()
-    expect(within(item('Done one')).getByText('done')).toBeInTheDocument()
+    expect(within(item('Done one')).getByText('ended')).toBeInTheDocument()
     expect(within(item('Done one')).queryByText('paused')).toBeNull()
     expect(within(item('Failed one')).getByText('last run failed')).toBeInTheDocument()
     // the tab holds them all: no door to the rest
@@ -2224,18 +2224,16 @@ describe("AgentPage — Memory: every instruction file, its switch, the conversa
         id: 'claude-code',
         label: 'Claude Code',
         rows: [
-          ...rows
-            .slice(0, 3)
-            .map((r) => ({
-              path: r.path,
-              key: `instruction:${r.path}`,
-              family: 'off-only',
-              at: [
-                { place: 'project', result: 'on', keptIn: '.claude/settings.local.json', switch: { names: [r.path] } },
-                agentLine,
-                ...(conv ? [{ place: 'conversation', conversation: 't1', agent: 'a1', result: 'on', switch: { names: [r.path] } }] : []),
-              ],
-            })),
+          ...rows.slice(0, 3).map((r) => ({
+            path: r.path,
+            key: `instruction:${r.path}`,
+            family: 'off-only',
+            at: [
+              { place: 'project', result: 'on', keptIn: '.claude/settings.local.json', switch: { names: [r.path] } },
+              agentLine,
+              ...(conv ? [{ place: 'conversation', conversation: 't1', agent: 'a1', result: 'on', switch: { names: [r.path] } }] : []),
+            ],
+          })),
           { path: rows[3]!.path, key: 'instruction:agent', family: 'off-only', at: [], inert: 'Silos adds it' },
         ],
       },

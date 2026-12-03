@@ -635,6 +635,7 @@ describe('every recipe that writes names its turn', () => {
     'plugin/hooks/pre-cron.sh',
     'plugin/context/reference/tasks.md',
     'plugin/context/reference/automations.md',
+    'plugin/context/reference/trash.md',
     'plugin/skills/team-plan/SKILL.md',
     ...readdirSync(new URL('../../plugin/skills/team-plan/reference/', import.meta.url)).map((f) => `plugin/skills/team-plan/reference/${f}`),
     'plugin/skills/heartbeat/SKILL.md',

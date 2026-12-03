@@ -7,7 +7,7 @@ import { MASTER_ID, ANYWHERE_LABEL } from '../../lib/constants'
 import { basename } from '../../lib/routes'
 import { relTime } from '../../lib/rel-time'
 import { automationRunsOnLabel } from '../../lib/runs-on'
-import { argvLine, argvShort, commandOf, doneLabel, isDone, nextRunWhen, runStatusLabel, triggerSummary } from '../../lib/automations'
+import { argvLine, argvShort, commandOf, endedLabel, isEnded, nextRunWhen, runStatusLabel, triggerSummary } from '../../lib/automations'
 import { ANYWHERE_ROLE } from '../agent/WhoCard'
 import type { AgentView, Automation, CommandRun, Thread } from '../../lib/types'
 import { missionLine } from '../../lib/mission'
@@ -111,15 +111,24 @@ export function BelongingSentence({
   )
 }
 
+/** a run of this automation is in flight: a live 'run' event said so, or
+ *  the runs its open page holds have one running or queued */
+export function useAutomationLive(id: string): boolean {
+  return useStore(
+    (s) => s.automationsLive[id] !== undefined || s.automationRuns.some((r) => r.automationId === id && (r.status === 'running' || r.status === 'queued')),
+  )
+}
+
 // the cadence, as the band's one line of facts: its state when it has one
-// (paused · asks first · done) · what triggers it · what it runs on when not
+// (paused · asks first · ended) · what triggers it · what it runs on when not
 // its agent's default · when next · how the last went. Facts truncate, never
 // wrap — the title, actions and tabs keep their place.
 export function AutomationFacts({ automation, stateWord = null }: { automation: Automation; stateWord?: string | null }) {
   const nowTick = useStore((s) => s.nowTick)
   const providers = useStore((s) => s.providers)
   const catalog = useStore((s) => s.catalog)
-  const done = isDone(automation)
+  const live = useAutomationLive(automation.id)
+  const done = isEnded(automation, nowTick, live)
   // a once's trigger already says when; `next` would repeat it — and in the
   // words the list uses ("tomorrow 06:30"), never a countdown to the minute
   const next = done || automation.paused || automation.trigger.kind === 'once' ? null : nextRunWhen(automation, nowTick)
@@ -127,18 +136,19 @@ export function AutomationFacts({ automation, stateWord = null }: { automation: 
   // a command runs on no model: the label would say something untrue
   const on = commandOf(automation) ? null : automationRunsOnLabel(automation.runsOn, providers, catalog)
   const parts = [
-    done ? doneLabel(automation) : triggerSummary(automation.trigger),
+    done ? endedLabel(automation) : triggerSummary(automation.trigger),
     on ? `on ${on}` : null,
     next ? `next ${next}` : null,
     last && !done ? `last ${runStatusLabel(last.status)} ${relTime(Date.parse(last.at), nowTick)}` : null,
   ].filter((p): p is string => !!p)
-  // done says itself in the first part (doneLabel); the word would repeat it
-  const word = done ? null : stateWord
+  // an ended once says Ended — never the «paused» its flag holds — in
+  // settled ink: nothing is off, nothing will fire again
+  const word = done ? 'ended' : stateWord
   // each part its own fact: on a phone they wrap whole, never «daily 06:30…»
   return (
     <>
       {word ? (
-        <Fact testId="automation-state" className="font-medium text-terracotta">
+        <Fact testId="automation-state" className={done ? 'font-medium text-ink-2' : 'font-medium text-terracotta'}>
           {word}
         </Fact>
       ) : null}

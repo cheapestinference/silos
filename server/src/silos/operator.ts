@@ -10,7 +10,10 @@
 //       "automationId": "…",           // the sync automation created at approval (opt-in)
 //       "conventions": [...],          // what it read — kept so an uninstalled silo's files can still be watched
 //       "name": "Invoices", "decidedAt": "…", "installedAt": "…", "uninstalledAt": "…",
-//       "provenance": "builtin" } } } // only for a silo that comes with Silos (native.ts)
+//       "provenance": "builtin",       // only for a silo that comes with Silos (native.ts)
+//       "conductOff": ["review"] } },  // conduct slots the operator turned off for this silo
+//   "conduct": { "order": { "task-turn": ["careful", "task-mode"] } } }
+//                                     // the owner's order per conduct slot (conduct/resolve.ts)
 //
 // The registry reads its decisions from here (SiloOperatorView). Approvals,
 // switches and bindings live nowhere else.
@@ -40,11 +43,22 @@ export interface OperatorSilo {
   // comes with Silos, silos/native.ts); absent = through the door (a
   // submission the owner approved). Kept across an uninstall and a reinstall.
   provenance?: 'builtin'
+  // conduct slots the operator turned off for this silo: its unit for
+  // that slot reaches nobody, the next silo in the order takes it
+  conductOff?: string[]
+}
+
+// the owner's order per conduct slot: silo ids, first in force first
+// (conduct/resolve.ts); a silo the order does not list comes after, by
+// when it was installed
+export interface OperatorConduct {
+  order: Record<string, string[]>
 }
 
 export interface OperatorState {
   version: 1
   silos: Record<string, OperatorSilo>
+  conduct?: OperatorConduct
 }
 
 export class SiloOperatorStore implements SiloOperatorView {
@@ -85,8 +99,16 @@ export class SiloOperatorStore implements SiloOperatorView {
           if (silos[id]!.provenance !== 'builtin') delete silos[id]!.provenance
           if (typeof silos[id]!.keptRecords !== 'number' || !Number.isFinite(silos[id]!.keptRecords!) || silos[id]!.keptRecords! < 0)
             delete silos[id]!.keptRecords
+          if (v.conductOff !== undefined) silos[id]!.conductOff = strings(v.conductOff)
         }
-        this.state = { version: 1, silos }
+        const order: Record<string, string[]> = {}
+        const rawOrder =
+          raw.conduct && typeof raw.conduct === 'object' && raw.conduct.order && typeof raw.conduct.order === 'object'
+            ? (raw.conduct.order as Record<string, unknown>)
+            : {}
+        for (const [slot, ids] of Object.entries(rawOrder))
+          if (Array.isArray(ids)) order[slot] = [...new Set(ids.filter((x): x is string => typeof x === 'string'))]
+        this.state = { version: 1, silos, ...(Object.keys(order).length > 0 ? { conduct: { order } } : {}) }
       }
     } catch {
       if (text !== '') backupCorruptJson(this.file, text, 'silos operator', { mode: 0o600 })
@@ -145,5 +167,23 @@ export class SiloOperatorStore implements SiloOperatorView {
   // needs-you entries whose granted producer-agent audience the operator vetoed
   audienceOff(id: string): number[] {
     return [...(this.state.silos[id]?.audienceOff ?? [])]
+  }
+
+  // the conduct slots the operator turned off for a silo
+  conductOff(id: string): string[] {
+    return [...(this.state.silos[id]?.conductOff ?? [])]
+  }
+
+  // the owner's order for one conduct slot (as stored; the resolver appends
+  // what it does not list)
+  conductOrder(slot: string): string[] {
+    return [...(this.state.conduct?.order[slot] ?? [])]
+  }
+
+  setConductOrder(slot: string, ids: readonly string[]): void {
+    const order = { ...(this.state.conduct?.order ?? {}) }
+    order[slot] = [...new Set(ids)]
+    this.state.conduct = { order }
+    this.save()
   }
 }

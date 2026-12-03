@@ -40,7 +40,7 @@
 export const OWNER = 'owner' // the human owner, as the last hop names it
 export const DEFAULT_WINDOW_HOURS = 24
 export const MIN_WINDOW_HOURS = 1
-export const MAX_WINDOW_HOURS = 24 * 14
+// no ceiling: the owner's wait between asks is any number of hours from 1
 
 export interface Subject {
   id: string // task:<key> · row:<silo>:<entry>:<key>

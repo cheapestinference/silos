@@ -3,7 +3,7 @@
 // Types only plus one pure helper (isFileBacked); the lookups live in the
 // leaf registry.ts and the engines register in index.ts.
 
-import type { Agent, DiskSubagent, SessionContext, SessionMeta, TranscriptTurn } from '../types.js'
+import type { Agent, DiskSubagent, ServedAtStart, SessionContext, SessionMeta, TranscriptTurn } from '../types.js'
 import type { FenceOverlay } from '../territory.js'
 import type { ProvidersStore, ResolvedProvider } from '../providers-store.js'
 import type { PermissionConfig } from './fence-rules.js'
@@ -72,6 +72,13 @@ export interface HarnessReader {
    *  and metaById() are O(1) reads); without it, list() is called on every
    *  allSessions(). */
   revision?(): number
+  /** Every skill name any of its conversations ever listed as served by an
+   *  MCP server (SessionContext.served, every start), as published — cheap,
+   *  kept between revisions. Absent: an engine whose servers serve none. */
+  servedSkillNames?(): ReadonlySet<string>
+  /** One conversation's SessionContext.served as published, without
+   *  copying its whole context. Absent: as above. */
+  servedOf?(folder: string, id: string): ServedAtStart | null
   init(): Promise<void>
   getMeta(folder: string, id: string): SessionMeta | null
   getContext(folder: string, id: string): SessionContext | null
@@ -247,6 +254,15 @@ export interface Harness {
    *  with no `framework` runs on it. Every other harness declares ownsId. */
   readonly fallback?: true
   ownsId?(id: string): boolean
+  /** The fallback's folder key — Silos' one name for the folder a
+   *  conversation ran in (SessionMeta.folder, the native registry's and
+   *  convPrefs' keys), for every engine: the fallback reads its sessions from
+   *  folders it names this way on disk, so the key is its naming rule.
+   *  `key(cwd)` names a folder; `within(key, cwd)` says whether a key is
+   *  `cwd`'s own or a path under it's (a worktree beside it). Read on the
+   *  fallback only; absent there, a key is the path with every character
+   *  outside [A-Za-z0-9] as '-' (agent-registry.ts mungePath). */
+  readonly folderKeys?: { key(cwd: string): string; within(key: string, cwd: string): boolean }
   readonly traits: HarnessTraits
   readonly providers: HarnessProviderRules
   readonly ui: HarnessUiFacts
@@ -283,6 +299,27 @@ export interface Harness {
    *  all registered engines, once per territory. Absent = nothing beyond
    *  what fenceFor already denies itself. */
   configFiles?(folder: string, home: string): string[]
+  /** What this engine's launch denies ON TOP of the overlay for a
+   *  conversation in `folder` — absolute paths or globs, Edit rank. The
+   *  launch reads it for its worktree, and the trash door for every known
+   *  territory and every folder above one (t53 R2): what the launch closes
+   *  to Edit, the door never moves. Absent = nothing on top. */
+  extraDenies?(folder: string, home: string): string[]
+  /** Other spellings of the root of the engine's plugin tree that its own
+   *  plugin record may use (seals.ts R1): absolute paths that, when they
+   *  are a link to that root, stand for it. Derived from `dataDir` alone —
+   *  the seal's boot pass needs them before any service exists. Absent =
+   *  none: a record path is watchable only under the root itself. */
+  pluginRootAliases?(dataDir: string, home: string): string[]
+  /** Who moves the engine's marketplace plugins (seals.ts R8): the engine's
+   *  own effective auto-update rule for each marketplace, read from a
+   *  snapshot of its files. Absent = undeterminable for every marketplace:
+   *  each marketplace event asks the owner, never goes quiet. */
+  marketplaceJudge?(ctx: MarketplaceJudgeCtx): MarketplaceJudgeSource
+  /** The env names that gate that judge's update pass: the terminal service
+   *  keeps those values of the consoles' env, and nothing else
+   *  (MarketplaceJudgeCtx.consoleEnv). Absent = none. */
+  readonly marketplaceGateEnv?: readonly string[]
   /** Absolute paths (or globs) of the files this engine could LOAD into a
    *  conversation of a project from `dir`, a folder ABOVE that project —
    *  instructions, rules, settings, skills, MCP or engine config. The whole
@@ -362,6 +399,46 @@ export interface Harness {
    *  files and transcripts, never writes. Absent = the engine lists none:
    *  Memory shows no instruction rows for it, never another engine's. */
   readonly instructions?: HarnessInstructions
+}
+
+/** The engine's answer about its marketplaces over ONE snapshot of its
+ *  files (Harness.marketplaceJudge; the seal's R8). Pure once built. */
+export interface MarketplaceJudge {
+  /** effective autoUpdate: true = it updates by itself, false = it does
+   *  not, null = undeterminable */
+  autoUpdates(marketplace: string): boolean | null
+  /** the engine removed this plugin key because its marketplace delisted it */
+  delisted(key: string): boolean
+  /** Whether `key` was installed as a dependency: `record` maps plugin keys
+   *  to the folder they load from; the keys of `record` that are not in
+   *  `added` are the qualified parents, the keys in `added` may qualify
+   *  through a chain of them. true when a parent's manifest lists `key`,
+   *  directly or through added keys that are listed in turn. */
+  dependencyOf(key: string, added: readonly string[], record: Readonly<Record<string, { installPath: string | null }>>): boolean
+  /** false when the snapshot lacked the agent folders or the consoles'
+   *  environment: every verdict is then null and the seal defers */
+  readonly complete: boolean
+}
+
+/** What the judge is built from (never the agent registry: the seal's boot
+ *  pass runs before it exists). */
+export interface MarketplaceJudgeCtx {
+  dataDir: string
+  home: string
+  managedDir: string
+  /** the folders of the agents on this engine, from the seal's verified
+   *  agents.json; [] when there is none; null = it does not parse */
+  folders: () => Array<{ folder: string | null }> | null
+  /** the engine's update gates as a NEW console gets them (the tmux
+   *  server's global environment); null = not known yet */
+  consoleEnv: () => Record<string, string> | null
+}
+
+/** A judge per read: `now()` reads the snapshot synchronously, `nowAsync()`
+ *  with fs.promises — the same judge from the same files. */
+export interface MarketplaceJudgeSource {
+  now(): MarketplaceJudge
+  nowAsync(): Promise<MarketplaceJudge>
 }
 
 /** Where an instruction file comes from (spec memory-places §3: the head). */
@@ -952,6 +1029,10 @@ export interface LoadsInput {
    *  one is not listed), newest first — what the engine told the model at
    *  each start: some failures, the sign-ins */
   notices?: LoadsNotice[]
+  /** what the latest start of each of the folder's counted conversations
+   *  (its newest listed ones, newest first) listed as served by MCP servers
+   *  — only those whose start recorded any. Names are the engine's. */
+  served?: LoadsServedInput[]
   /** each login's list of what its account sends (the ledger's
    *  `logins.json`: its newest reading in ANY folder taken with that
    *  origin on, or «See what it sends»), for the logins of the folder's
@@ -1220,6 +1301,47 @@ export interface TurnToolStatus {
   servers: TurnToolStatusServer[]
 }
 
+/** One conversation's latest start, as LoadsInput.served carries it. */
+export interface LoadsServedInput {
+  conversation: string
+  /** the login the conversation recorded (null: none) */
+  login: string | null
+  /** the start's time (ms; 0 when unknown) */
+  at: number
+  mode: 'console' | 'chat' | null
+  skills: { name: string; description?: string }[]
+  whole?: true
+}
+
+/** How a server's served skills were read: one start of a conversation —
+ *  never its id, never its agent. */
+export interface LoadsServedRead {
+  at: number
+  mode: 'console' | 'chat' | null
+  login: string | null
+}
+
+/** What a server's row serves (LoadsRow.served): the list of the newest
+ *  counted start that listed any of its skills, as it had it. `modes`:
+ *  which surfaces listed any of them among the counted conversations. */
+export interface LoadsServed {
+  skills: { name: string; skill: string; description?: string }[]
+  read: LoadsServedRead
+  modes: ('console' | 'chat')[]
+}
+
+/** Served skills whose id no row takes (two known names, none, a guessed
+ *  connector, an agent's own server) — one entry per id. */
+export interface LoadsServedUnplaced {
+  id: string
+  engine: string
+  skills: { name: string; skill: string; description?: string }[]
+  /** the known names that share the id (empty: none has it) */
+  candidates: string[]
+  read: LoadsServedRead
+  modes: ('console' | 'chat')[]
+}
+
 /** Who a row belongs to: an owner of the web's lib/owners.ts, or null — a
  *  thing seen loading that Silos can't place. */
 export type LoadsOwner = 'agent' | 'project' | 'you' | 'account' | null
@@ -1287,6 +1409,8 @@ export interface LoadsRow {
   detail?: string
   /** what a plugin carries, from its manifest and folders */
   carries?: LoadsCarries
+  /** a server's or connector's: the skills a start listed as served by it */
+  served?: LoadsServed
   /** a server's or connector's health (server-side, from the ledger) */
   health?: LoadsHealth
   /** set by the engine: the project's own switch file turns this row off —
@@ -1349,6 +1473,8 @@ export interface LoadsInventory {
   /** the input's start notices with the engine's own names (rows' health
    *  where no reading lists them — start-health.ts) */
   notices?: ResolvedNotice[]
+  /** served skills no row takes (LoadsServedUnplaced) */
+  servedUnplaced?: LoadsServedUnplaced[]
   /** what an account origin sends, as a whole: whether this project loads
    *  it, and the head's switch (or what decides it) — the head of each
    *  account group on Project › Tools */
@@ -1526,6 +1652,9 @@ export interface StartedWithPart {
   /** the plugin it comes with (its shown name), for a plugin's servers,
    *  skills and subagent types */
   group?: string
+  /** the silos whose words it carries (a producer brief, a conduct unit) —
+   *  At start names each, with a door to its page */
+  silos?: Array<{ id: string; name: string }>
 }
 
 export interface StartedWithMcpFailure {
@@ -1588,11 +1717,18 @@ export interface StartedWithContext {
   /** the folder's inventory (Harness.loads): a part's owner, label and
    *  item come from its row — of two copies of a plugin, the live one */
   loads?: LoadsRow[]
+  /** the rows a served listing's skills are placed on (the folder's served
+   *  inventory, of the conversation's engine) — absent: every served part
+   *  is unplaced */
+  servedLoads?: LoadsRow[]
   catalog: { name: string; source?: string }[]
   /** Silos' own plugin folder (its hooks are Silos') */
   silosPluginDir: string
   /** the project folder (a worktree's main checkout) */
   projectDir: string | null
+  /** the active silos and the exact texts that show a part carries their
+   *  words (conduct/catalog.ts siloMarks) — absent: no part names a silo */
+  silos?: Array<{ id: string; name: string; marks: string[] }>
 }
 
 /** A measurement plus the exact text of every part, by `ref`. */
@@ -1691,7 +1827,7 @@ export interface HarnessBootContext {
   registry: AgentRegistry
   asks: AsksStore
   muted: readonly string[]
-  ephemeral: string | null
+  ephemeral: readonly string[] | null
   /** SILOS_NO_MODEL_CATALOG=1 → false: the runtime returns no modelFetcher. */
   modelCatalog: boolean
   log(line: string): void
@@ -1729,7 +1865,7 @@ export interface HarnessStartContext {
   convPrefs: ConversationPrefsStore
   root: string
   muted: readonly string[]
-  ephemeral: string | null
+  ephemeral: readonly string[] | null
 }
 
 /** A conversation an append is built for (conversation files): any

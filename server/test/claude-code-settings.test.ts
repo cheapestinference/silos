@@ -1,7 +1,12 @@
-import { describe, it, expect } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, lstatSync, symlinkSync, realpathSync, rmSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { claudeMarketplaceJudge, MARKETPLACE_GATE_ENV } from '../src/harnesses/claude-code/marketplace-autoupdate.js'
+import { agentFoldersOf } from '../src/seals.js'
+import { gitRootAnswer } from '../src/claude-project-key.js'
+import type { MarketplaceJudge, MarketplaceJudgeCtx } from '../src/harnesses/contract.js'
 import { readClaudeSettings, writeCleanupPeriodDays, CLEANUP_DEFAULT_DAYS } from '../src/harnesses/claude-code/settings.js'
 
 function dir(): string {
@@ -301,5 +306,384 @@ describe("editUserSettings — the user file's one writer", () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ model: 'opus', theme: 'light', enabledPlugins: { a: false } })
     // no temp file left beside it
     expect(readdirSync(d).filter((f) => f.includes('.tmp-'))).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// the marketplace judge (seals.ts R8): Claude Code 2.1.332's effective
+// autoUpdate per marketplace, emulated from its files (spec t64 §3b/§3c).
+// Engine knowledge: the real default names appear here, and only here.
+// ---------------------------------------------------------------------------
+
+describe('marketplace judge — effective autoUpdate as Claude Code 2.1.332 computes it', () => {
+  type World = { base: string; home: string; dataDir: string; managedDir: string }
+  const json = (p: string, v: unknown): void => {
+    mkdirSync(dirname(p), { recursive: true })
+    writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v))
+  }
+  function world(): World {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'deck-judge-')))
+    const w = { base, home: join(base, 'home'), dataDir: join(base, 'data'), managedDir: join(base, 'managed') }
+    mkdirSync(join(w.home, '.claude', 'plugins'), { recursive: true })
+    mkdirSync(w.dataDir, { recursive: true })
+    return w
+  }
+  const known = (w: World, v: unknown): void => json(join(w.home, '.claude', 'plugins', 'known_marketplaces.json'), v)
+  const user = (w: World, v: unknown): void => json(join(w.home, '.claude', 'settings.json'), v)
+  const claudeJson = (w: World, v: unknown): void => json(join(w.home, '.claude.json'), v)
+  const ekm = (entries: Record<string, Record<string, unknown>>): { extraKnownMarketplaces: Record<string, unknown> } => ({
+    extraKnownMarketplaces: Object.fromEntries(Object.entries(entries).map(([k, e]) => [k, { source: { source: 'github', repo: `example/${k}` }, ...e }])),
+  })
+  const git = { source: { source: 'git', url: 'https://example.com/m.git' } }
+  type Opts = { folders?: Array<{ folder: string | null }> | null; consoleEnv?: Record<string, string> | null }
+  const ctx = (w: World, o: Opts = {}): MarketplaceJudgeCtx => ({
+    dataDir: w.dataDir,
+    home: w.home,
+    managedDir: w.managedDir,
+    folders: () => (o.folders === undefined ? [] : o.folders),
+    consoleEnv: () => (o.consoleEnv === undefined ? {} : o.consoleEnv),
+  })
+  const judge = (w: World, o: Opts = {}): MarketplaceJudge => claudeMarketplaceJudge(ctx(w, o), 'linux').now()
+  const trust = (w: World, key: string, accepted = true): void => claudeJson(w, { projects: { [key]: { hasTrustDialogAccepted: accepted } } })
+  const project = (folder: string, v: unknown): void => json(join(folder, '.claude', 'settings.json'), v)
+  const gitInit = (dir: string): void => {
+    mkdirSync(dir, { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main', dir])
+    execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'])
+  }
+
+  it('precedence: a settings entry beats the known entry, which beats the default; the known entry alone decides when no settings declare it', () => {
+    const w = world()
+    known(w, { 'acme-tools': { ...git, autoUpdate: true }, 'claude-plugins-official': { ...git, autoUpdate: false }, 'other-tools': { ...git } })
+    expect(judge(w).autoUpdates('acme-tools')).toBe(true)
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(false)
+    user(w, ekm({ 'acme-tools': { autoUpdate: false }, 'claude-plugins-official': { autoUpdate: true } }))
+    expect(judge(w).autoUpdates('acme-tools')).toBe(false)
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(true)
+    expect(judge(w).autoUpdates('other-tools')).toBe(false)
+  })
+
+  it("defaults: the official names on (any case), the off-list, a reserved name and a third party off; a claude.ai or plugin-directory source can't be told", () => {
+    const w = world()
+    const names = ['claude-plugins-official', 'Claude-Plugins-Official', 'knowledge-work-plugins', 'first-party-plugins', 'healthcare', 'acme-tools']
+    known(w, {
+      ...Object.fromEntries(names.map((n) => [n, git])),
+      'ai-synced': { source: { source: 'claudeai' } },
+      'dir-src': { source: { source: 'pluginDirectory' } },
+    })
+    const j = judge(w)
+    expect(names.map((n) => j.autoUpdates(n))).toEqual([true, true, false, false, false, false])
+    expect(j.autoUpdates('ai-synced')).toBeNull()
+    expect(j.autoUpdates('dir-src')).toBeNull()
+    expect(j.complete).toBe(true)
+  })
+
+  it("the account's own updater switch (.claude.json), the host pin and an unknown console env", () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git })
+    claudeJson(w, { autoUpdates: false, installMethod: 'npm' })
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(false)
+    claudeJson(w, { autoUpdates: false, installMethod: 'native', autoUpdatesProtectedForNative: true })
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(true)
+    expect(judge(w, { consoleEnv: { CLAUDE_CODE_AUTOUPDATER_DISABLED_BY_HOST: '1' } }).autoUpdates('claude-plugins-official')).toBeNull()
+    const blind = judge(w, { consoleEnv: null })
+    expect(blind.autoUpdates('claude-plugins-official')).toBeNull()
+    expect(blind.complete).toBe(false)
+  })
+
+  it("the host pin: only an unset value or «false» is no pin — «0» or any other value can't be told, never on", () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git })
+    const pinned = (v: string): boolean | null =>
+      judge(w, { consoleEnv: { CLAUDE_CODE_AUTOUPDATER_DISABLED_BY_HOST: v } }).autoUpdates('claude-plugins-official')
+    expect(['0', 'no', 'yes'].map(pinned)).toEqual([null, null, null])
+    expect(['false', ''].map(pinned)).toEqual([true, true])
+  })
+
+  it("a git call that fails is no «not a repository»: that folder's context can't be told, never trusted or untrusted by guess", () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git })
+    const repo = join(w.base, 'repo')
+    gitInit(repo)
+    const sub = join(repo, 'sub')
+    // the repository says off, trusted at its root
+    project(sub, ekm({ 'claude-plugins-official': { autoUpdate: false } }))
+    trust(w, repo)
+    expect(gitRootAnswer(sub)).toEqual({ root: repo })
+    expect(gitRootAnswer(w.home)).toEqual({ root: null })
+    expect(judge(w, { folders: [{ folder: sub }] }).autoUpdates('claude-plugins-official')).toBe(false)
+    // no git at all: the trust key is unknown — null, never the default «on»
+    vi.stubEnv('PATH', join(w.base, 'no-bin'))
+    try {
+      expect(gitRootAnswer(sub)).toBeNull()
+      expect(judge(w, { folders: [{ folder: sub }] }).autoUpdates('claude-plugins-official')).toBeNull()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    // git answers with an error of its own (a broken .git file)
+    const odd = join(w.base, 'odd')
+    json(join(odd, '.git'), 'garbage')
+    expect(gitRootAnswer(odd)).toBeNull()
+    expect(judge(w, { folders: [{ folder: odd }] }).autoUpdates('claude-plugins-official')).toBeNull()
+  })
+
+  it('the env gates: off in the console env or a settings env block, the rule again when forced; the host pin «managed» counts a managed true only', () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git, 'acme-tools': git })
+    expect(judge(w, { consoleEnv: { DISABLE_AUTOUPDATER: '1' } }).autoUpdates('claude-plugins-official')).toBe(false)
+    expect(judge(w, { consoleEnv: { DISABLE_AUTOUPDATER: '1', FORCE_AUTOUPDATE_PLUGINS: '1' } }).autoUpdates('claude-plugins-official')).toBe(true)
+    user(w, { env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } })
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(false)
+    user(w, {})
+    json(join(w.managedDir, 'managed-settings.json'), ekm({ 'acme-tools': { autoUpdate: true } }))
+    const pinned = judge(w, { consoleEnv: { CLAUDE_CODE_AUTOUPDATER_DISABLED_BY_HOST: 'managed' } })
+    expect(pinned.autoUpdates('acme-tools')).toBe(true)
+    expect(pinned.autoUpdates('claude-plugins-official')).toBe(false)
+  })
+
+  it("the consoles' env comes from tmux's global environment alone; Silos' own env only on a definite «no server» or no tmux; unknown otherwise, retried", async () => {
+    const { TerminalService } = await import('../src/terminal-service.js')
+    const { AgentRegistry } = await import('../src/agent-registry.js')
+    const { claudeSessionIndex } = await import('../src/harnesses/claude-code/reader.js')
+    const w = world()
+    known(w, { 'claude-plugins-official': git })
+    const registry = new AgentRegistry(join(w.base, 'agents.json'))
+    registry.load()
+    const index = claudeSessionIndex(join(w.base, 'projects'), join(w.base, 'cache.json'))
+    const services: Array<InstanceType<typeof TerminalService>> = []
+    const service = (runner: () => Promise<string>): InstanceType<typeof TerminalService> => {
+      const s = new TerminalService(registry, index, 30 * 60_000, 60_000, {
+        tmuxSocket: `judge-fake-${process.pid}`,
+        tmuxRunner: runner,
+        consoleEnvNames: () => MARKETPLACE_GATE_ENV,
+        sessionsDir: join(w.base, 'sessions'),
+        appendDir: join(w.base, 'append'),
+        envDir: join(w.base, 'env'),
+      })
+      services.push(s)
+      return s
+    }
+    const fail = (e: Record<string, unknown>) => async (): Promise<string> => {
+      throw Object.assign(new Error('tmux failed'), e)
+    }
+    const verdict = (s: InstanceType<typeof TerminalService>): boolean | null =>
+      claudeMarketplaceJudge({ ...ctx(w), consoleEnv: () => s.consoleEnv() }, 'linux')
+        .now()
+        .autoUpdates('claude-plugins-official')
+    vi.stubEnv('DISABLE_AUTOUPDATER', '1')
+    try {
+      // tmux answers without the switch: the server's own env does not count
+      const clean = service(async () => 'PATH=/usr/bin\nHOME=/home/user\n')
+      await clean.refreshConsoleEnv()
+      expect(verdict(clean)).toBe(true)
+      const off = service(async () => 'PATH=/usr/bin\nDISABLE_AUTOUPDATER=1\n')
+      await off.refreshConsoleEnv()
+      expect(verdict(off)).toBe(false)
+      // no server: the next console starts it with Silos' clean env
+      const none = service(fail({ status: 1, signal: null, stderr: 'no server running on /tmp/tmux-1000/judge' }))
+      await none.refreshConsoleEnv()
+      expect(verdict(none)).toBe(false)
+      // no tmux at all: definite too
+      const missing = service(fail({ code: 'ENOENT' }))
+      await missing.refreshConsoleEnv()
+      expect(verdict(missing)).toBe(false)
+      // a timeout: unknown — and read again next time
+      let first = true
+      const slow = service(async () => {
+        if (first) {
+          first = false
+          throw Object.assign(new Error('timeout'), { status: null, signal: 'SIGKILL', stderr: '' })
+        }
+        return 'PATH=/usr/bin\n'
+      })
+      expect(slow.consoleEnv()).toBeNull()
+      await slow.refreshConsoleEnv()
+      expect(verdict(slow)).toBeNull()
+      await slow.refreshConsoleEnv()
+      expect(verdict(slow)).toBe(true)
+    } finally {
+      vi.unstubAllEnvs()
+      for (const s of services) {
+        s.killAll()
+        s.stopReaper()
+      }
+    }
+  })
+
+  it('trust: a project entry counts only where the account trusts the folder (keyed at the repository root); an unreadable .claude.json makes every marketplace of its contexts undeterminable', () => {
+    const w = world()
+    const folder = join(w.base, 'work')
+    project(folder, ekm({ 'acme-tools': { autoUpdate: true } }))
+    known(w, { 'claude-plugins-official': git, 'acme-tools': git })
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('acme-tools')).toBe(false)
+    trust(w, folder)
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('acme-tools')).toBe(true)
+    trust(w, folder, false)
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('acme-tools')).toBe(false)
+    // an unreadable .claude.json: every marketplace of that account's contexts
+    claudeJson(w, '{ not json')
+    const j = judge(w, { folders: [{ folder }] })
+    expect(j.autoUpdates('acme-tools')).toBeNull()
+    expect(j.autoUpdates('claude-plugins-official')).toBeNull()
+    // inside a repository the key is its root, not the folder
+    const repo = join(w.base, 'repo')
+    gitInit(repo)
+    const sub = join(repo, 'sub')
+    project(sub, ekm({ 'acme-tools': { autoUpdate: true } }))
+    trust(w, sub)
+    expect(judge(w, { folders: [{ folder: sub }] }).autoUpdates('acme-tools')).toBe(false)
+    trust(w, repo)
+    expect(judge(w, { folders: [{ folder: sub }] }).autoUpdates('acme-tools')).toBe(true)
+  })
+
+  it("the local file: at the repository root (a worktree's at its main checkout's); a pre-2.1.211 copy in the folder loses to the root's on the same name", () => {
+    const w = world()
+    const repo = join(w.base, 'repo')
+    gitInit(repo)
+    const sub = join(repo, 'sub')
+    mkdirSync(sub, { recursive: true })
+    json(join(repo, '.claude', 'settings.local.json'), ekm({ 'acme-tools': { autoUpdate: true } }))
+    json(join(sub, '.claude', 'settings.local.json'), ekm({ 'acme-tools': { autoUpdate: false }, 'beta-tools': { autoUpdate: true } }))
+    trust(w, repo)
+    const j = judge(w, { folders: [{ folder: sub }] })
+    expect(j.autoUpdates('acme-tools')).toBe(true)
+    expect(j.autoUpdates('beta-tools')).toBe(true)
+    const wt = join(w.base, 'wt')
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt])
+    expect(judge(w, { folders: [{ folder: wt }] }).autoUpdates('acme-tools')).toBe(true)
+  })
+
+  it('the context set: a folderless agent reads managed + user; a broken project file, a broken agents.json, an archived or other-engine agent', () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git, 'acme-tools': git })
+    user(w, ekm({ 'acme-tools': { autoUpdate: true } }))
+    expect(judge(w, { folders: [{ folder: null }] }).autoUpdates('acme-tools')).toBe(true)
+    const broken = join(w.base, 'broken')
+    project(broken, '{ nope')
+    const j = judge(w, { folders: [{ folder: broken }] })
+    expect(j.autoUpdates('acme-tools')).toBeNull()
+    expect(j.autoUpdates('claude-plugins-official')).toBeNull()
+    // the folders come from agents.json: archived and other-engine agents are no context
+    const off = join(w.base, 'off')
+    project(off, ekm({ 'acme-tools': { autoUpdate: false } }))
+    trust(w, off)
+    const agents = Buffer.from(
+      JSON.stringify({ agents: [{ id: 'a', folder: off, archived: true }, { id: 'b', folder: off, framework: 'opencode' }, { id: 'c' }] }),
+    )
+    const folders = agentFoldersOf(agents, (fw) => (fw ?? 'claude-code') === 'claude-code')
+    expect(folders).toEqual([{ folder: null }])
+    expect(judge(w, { folders }).autoUpdates('acme-tools')).toBe(true)
+    expect(agentFoldersOf(null)).toEqual([])
+    const unparsable = agentFoldersOf(Buffer.from('{ nope'))
+    expect(unparsable).toBeNull()
+    const blind = judge(w, { folders: unparsable })
+    expect(blind.autoUpdates('acme-tools')).toBeNull()
+    expect(blind.complete).toBe(false)
+    // no agents: the accounts alone (managed + user)
+    expect(judge(w, { folders: [] }).autoUpdates('acme-tools')).toBe(true)
+  })
+
+  it("whole-entry merge: a project entry without autoUpdate masks the user's; managed beats both; a later drop-in replaces the managed file's entry whole", () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git, 'acme-tools': git })
+    const folder = join(w.base, 'work')
+    user(w, ekm({ 'acme-tools': { autoUpdate: true }, 'claude-plugins-official': { autoUpdate: false } }))
+    project(folder, ekm({ 'acme-tools': {}, 'claude-plugins-official': {} }))
+    trust(w, folder)
+    const j = judge(w, { folders: [{ folder }] })
+    expect(j.autoUpdates('acme-tools')).toBe(false)
+    expect(j.autoUpdates('claude-plugins-official')).toBe(true)
+    json(join(w.managedDir, 'managed-settings.json'), ekm({ 'acme-tools': { autoUpdate: true } }))
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('acme-tools')).toBe(true)
+    json(join(w.managedDir, 'managed-settings.d', '20-x.json'), ekm({ 'acme-tools': {} }))
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('acme-tools')).toBe(false)
+  })
+
+  it("contexts: two folders that disagree can't be told, agreeing ones give their value; two accounts the same", () => {
+    const w = world()
+    known(w, { 'acme-tools': git })
+    const a = join(w.base, 'a'),
+      b = join(w.base, 'b')
+    project(a, ekm({ 'acme-tools': { autoUpdate: true } }))
+    project(b, ekm({ 'acme-tools': { autoUpdate: false } }))
+    claudeJson(w, { projects: { [a]: { hasTrustDialogAccepted: true }, [b]: { hasTrustDialogAccepted: true } } })
+    expect(judge(w, { folders: [{ folder: a }, { folder: b }] }).autoUpdates('acme-tools')).toBeNull()
+    project(b, ekm({ 'acme-tools': { autoUpdate: true } }))
+    expect(judge(w, { folders: [{ folder: a }, { folder: b }] }).autoUpdates('acme-tools')).toBe(true)
+    user(w, ekm({ 'acme-tools': { autoUpdate: true } }))
+    const acct = join(w.dataDir, 'claude-accounts', 'work')
+    json(join(acct, 'settings.json'), ekm({ 'acme-tools': { autoUpdate: false } }))
+    expect(judge(w).autoUpdates('acme-tools')).toBeNull()
+    json(join(acct, 'settings.json'), ekm({ 'acme-tools': { autoUpdate: true } }))
+    expect(judge(w).autoUpdates('acme-tools')).toBe(true)
+  })
+
+  it('undeterminable: server-managed settings cached, a managed allowlist, a seed dir, a name in no file', () => {
+    const w = world()
+    known(w, { 'claude-plugins-official': git })
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBe(true)
+    expect(judge(w).autoUpdates('nowhere-tools')).toBeNull()
+    expect(judge(w, { consoleEnv: { CLAUDE_CODE_PLUGIN_SEED_DIR: '/opt/seed' } }).autoUpdates('claude-plugins-official')).toBeNull()
+    json(join(w.managedDir, 'managed-settings.json'), { strictKnownMarketplaces: [] })
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBeNull()
+    rmSync(w.managedDir, { recursive: true })
+    json(join(w.home, '.claude', 'remote-settings.json'), {})
+    expect(judge(w).autoUpdates('claude-plugins-official')).toBeNull()
+  })
+
+  it('the plugin directory: a project-scope autoUpdate is ignored, a user-scope one applies', () => {
+    const w = world()
+    const folder = join(w.base, 'work')
+    project(folder, ekm({ 'anthropic-plugin-directory': { autoUpdate: false } }))
+    trust(w, folder)
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('anthropic-plugin-directory')).toBeNull()
+    user(w, ekm({ 'anthropic-plugin-directory': { autoUpdate: false } }))
+    expect(judge(w, { folders: [{ folder }] }).autoUpdates('anthropic-plugin-directory')).toBe(false)
+  })
+
+  it('delisted: a key flagged in flagged-plugins.json; nothing on a broken file', () => {
+    const w = world()
+    const flagged = join(w.home, '.claude', 'plugins', 'flagged-plugins.json')
+    json(flagged, { plugins: { 'alpha@acme-tools': { flaggedAt: '2026-11-01T00:00:00Z' } } })
+    expect(judge(w).delisted('alpha@acme-tools')).toBe(true)
+    expect(judge(w).delisted('beta@acme-tools')).toBe(false)
+    json(flagged, '{ nope')
+    expect(judge(w).delisted('alpha@acme-tools')).toBe(false)
+  })
+
+  it("a parent's dependencies: its manifest's, else its catalog entry's — read where known_marketplaces.json says the catalog is, a local directory included", () => {
+    const w = world()
+    const local = join(w.base, 'local-mkt')
+    json(join(local, '.claude-plugin', 'marketplace.json'), {
+      name: 'local-tools',
+      plugins: [{ name: 'alpha', source: './alpha', dependencies: ['beta', { name: 'gamma', marketplace: 'other-tools' }] }],
+    })
+    known(w, { 'local-tools': { source: { source: 'directory', path: local }, installLocation: local } })
+    const parent = join(w.base, 'cache', 'alpha')
+    json(join(parent, '.claude-plugin', 'plugin.json'), { name: 'alpha' })
+    const added = ['beta@local-tools', 'gamma@other-tools', 'gamma@local-tools']
+    const rec = { 'alpha@local-tools': { installPath: parent }, ...Object.fromEntries(added.map((k) => [k, { installPath: null }])) }
+    const j = judge(w)
+    expect(added.map((k) => j.dependencyOf(k, added, rec))).toEqual([true, true, false])
+    // the manifest's own list wins over the catalog's
+    json(join(parent, '.claude-plugin', 'plugin.json'), { name: 'alpha', dependencies: ['gamma'] })
+    const k = judge(w)
+    expect(added.map((x) => k.dependencyOf(x, added, rec))).toEqual([false, false, true])
+  })
+
+  it('now() and nowAsync() give the same judge over the same files', async () => {
+    const w = world()
+    const repo = join(w.base, 'repo')
+    gitInit(repo)
+    project(repo, ekm({ 'acme-tools': { autoUpdate: true }, 'beta-tools': { autoUpdate: false } }))
+    trust(w, repo)
+    known(w, { 'claude-plugins-official': git, 'knowledge-work-plugins': git, 'ai-synced': { source: { source: 'claudeai' } } })
+    json(join(w.home, '.claude', 'plugins', 'flagged-plugins.json'), { plugins: { 'x@acme-tools': {} } })
+    const names = ['acme-tools', 'beta-tools', 'claude-plugins-official', 'knowledge-work-plugins', 'ai-synced', 'nowhere-tools']
+    const src = claudeMarketplaceJudge(ctx(w, { folders: [{ folder: repo }, { folder: null }] }), 'linux')
+    const a = src.now(),
+      b = await src.nowAsync()
+    expect(names.map((n) => b.autoUpdates(n))).toEqual(names.map((n) => a.autoUpdates(n)))
+    expect([b.complete, b.delisted('x@acme-tools')]).toEqual([a.complete, a.delisted('x@acme-tools')])
   })
 })

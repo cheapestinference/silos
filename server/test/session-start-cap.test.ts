@@ -12,7 +12,7 @@ import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BRIEFED_ENV, BRIEFING_FRAGMENTS, briefingText } from '../src/harnesses/briefing.js'
+import { BRIEFED_ENV, BRIEFING_FRAGMENTS, briefingText, defaultBriefingDir } from '../src/harnesses/briefing.js'
 import { consoleAppend } from '../src/harnesses/claude-code/server-hooks.js'
 import { SILOS_HOOK_ENTRIES } from '../src/harnesses/claude-code/settings.js'
 
@@ -67,6 +67,8 @@ const tasks = (n: number) => ({
   })),
 })
 
+// plans: what Silos' registry on disk says of the Plans silo (none: no
+// registry folder — every silo counts as active)
 interface Run {
   skills: string[]
   roster: number
@@ -77,6 +79,7 @@ interface Run {
   source?: string
   sessionId?: string
   transcript?: string
+  plans?: 'active' | 'uninstalled'
 }
 
 async function hook(r: Run): Promise<{ ctx: string; raw: string }> {
@@ -90,6 +93,13 @@ async function hook(r: Run): Promise<{ ctx: string; raw: string }> {
   // a session with no identity reads the roster from the file, never the API
   mkdirSync(join(home, '.silos'))
   writeFileSync(join(home, '.silos', 'agents.json'), JSON.stringify(agents(r.roster, r.hostile, proj)))
+  if (r.plans) {
+    // the kernel's status the server writes; an uninstall moves silo.json aside and leaves status.json behind
+    const plans = join(home, '.silos', 'silos', 'registry', 'plans')
+    mkdirSync(plans, { recursive: true })
+    writeFileSync(join(plans, 'status.json'), JSON.stringify({ state: 'active' }))
+    if (r.plans === 'active') writeFileSync(join(plans, 'silo.json'), '{}')
+  }
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     const u = req.url ?? ''
@@ -183,7 +193,6 @@ describe('session-start hook: always under the cap', () => {
       '**Be legible.**',
       '**Tasks rule.**',
       '**Secrets go through the Vault',
-      '**Heartbeat rule.**',
     ]) {
       expect(ctx, rule).toContain(rule)
     }
@@ -329,6 +338,24 @@ describe('session-start hook: each source sends what the context does not carry 
     const { ctx } = await hook({ ...base, env: BRIEFED, source: 'resume', transcript: transcript([{ type: 'user' }]) })
     expect(ctx).not.toContain(HEAD)
     expect(ctx).toContain(FLEET)
+  })
+  // every text follows its silo: the hook reads Plans' state from Silos'
+  // registry on disk and composes what the server composes for that state
+  it("Plans active or uninstalled in the registry: the hook sends the server's bytes for that state; the slim briefing follows too", async () => {
+    const dir = defaultBriefingDir()
+    for (const plans of ['active', 'uninstalled'] as const) {
+      const on = plans === 'active'
+      // no roster, no message: the whole briefing fits, so it is compared whole
+      const { ctx } = await hook({ skills: [], roster: 0, msgs: 0, env: AGENT, plans })
+      expect(ctx, plans).toBe(briefingText([], dir, (id) => on || id !== 'plans'))
+      expect(ctx.includes('**Tasks rule.**'), plans).toBe(on)
+      expect(ctx.includes('plans/'), plans).toBe(on)
+      const slim = (await hook({ skills: [], roster: 0, msgs: 0, env: {}, plans })).ctx
+      expect(slim.startsWith(SLIM), plans).toBe(true)
+      expect(slim.includes('**Tasks rule.**'), plans).toBe(on)
+      expect(slim.includes('plans/'), plans).toBe(on)
+      expect(slim, plans).not.toContain('{{')
+    }
   })
   it('nothing to say prints nothing (no empty JSON)', async () => {
     const { raw } = await hook({ skills: [], roster: 0, msgs: 0, env: { ...BRIEFED_ENV } })

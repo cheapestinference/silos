@@ -23,6 +23,7 @@ import { PageHeader } from './PageHeader'
 import { NotificationsTab } from './NotificationsTab'
 import { ProvidersTab } from './ProvidersTab'
 import { SessionsMaintenance } from './settings/SessionsMaintenance'
+import { TrashedFiles } from './settings/TrashedFiles'
 import { EnginesTab } from './settings/Engines'
 import { MemoriesTab } from './settings/Memories'
 import { Page, QUIET_BTN, Section, SettingRow } from './settings/primitives'
@@ -560,7 +561,16 @@ export function SettingsPage() {
           {tab === 'memories' ? <MemoriesTab /> : null}
           {tab === 'skills' ? <SkillsCatalogTab /> : null}
           {tab === 'silos' ? <SilosPage /> : null}
-          {tab === 'maintenance' ? <SessionsMaintenance aside={<MutedFolders />} /> : null}
+          {tab === 'maintenance' ? (
+            <SessionsMaintenance
+              aside={
+                <>
+                  <MutedFolders />
+                  <TrashedFiles />
+                </>
+              }
+            />
+          ) : null}
           {tab === 'about' ? <AboutTab /> : null}
         </div>
       </div>

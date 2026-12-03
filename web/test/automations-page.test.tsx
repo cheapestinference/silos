@@ -469,7 +469,7 @@ describe('AutomationsPage — the responsibility beat', () => {
 // of» card it once pointed to is gone.
 describe('AutomationsPage — a heartbeat (heartbeat-*)', () => {
   const mocked = vi.mocked(api, { deep: true })
-  const beat: Automation = { ...automation, id: 'heartbeat-a1', name: 'Responsibility — Ana', prompt: 'You are in charge of: the books', origin: 'agent' }
+  const beat: Automation = { ...automation, id: 'heartbeat-a1', name: 'Responsibility — Ana', prompt: 'You are in charge of: the books', origin: 'heartbeat' }
   beforeEach(() => {
     vi.clearAllMocks()
     mocked.automations.list.mockResolvedValue([beat])

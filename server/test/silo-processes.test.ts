@@ -695,3 +695,28 @@ describe('Home stays as quiet as it was', () => {
     ])
   })
 })
+
+// t53 R8: the trash door's question — three answers with requireComplete
+describe('inside(requireComplete): the process list whole, or no answer (88)', () => {
+  const at = (cwd: string) => proc(90, 1, ['sh'], { cwd })
+  const src = (t: ProcTable | null, supported = true) =>
+    new ProcessRecords({
+      file: join(dir, 'p-req.json'),
+      sessionKeys: () => [],
+      engineCommands: () => new Set(),
+      table: { read: async () => t, supported: () => supported },
+    })
+  it('the map when the list is whole; null when the PROCESS list was capped — not when only the socket scan was', async () => {
+    const whole = table(T0, [at('/w/sub')])
+    expect(((await src(whole).inside(['/w'], { requireComplete: true })) as Map<string, { count: number }>).get('/w')!.count).toBe(1)
+    expect(await src({ ...whole, complete: false, procsComplete: false }).inside(['/w'], { requireComplete: true })).toBeNull()
+    expect(await src({ ...whole, complete: false, procsComplete: true }).inside(['/w'], { requireComplete: true })).not.toBeNull()
+    // without it: today's answers (a capped table still maps)
+    expect(await src({ ...whole, complete: false, procsComplete: false }).inside(['/w'], { fresh: true })).not.toBeNull()
+  })
+  it("null when the table can't be read; 'unsupported' only when the platform has no table (87, 94)", async () => {
+    expect(await src(null).inside(['/w'], { requireComplete: true })).toBeNull()
+    expect(await src(null, false).inside(['/w'], { requireComplete: true })).toBe('unsupported')
+    expect(linuxProcTable({ procRoot: '/nowhere' }).supported!()).toBe(true)
+  })
+})

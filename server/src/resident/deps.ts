@@ -15,6 +15,17 @@ import type { HeartbeatStore } from '../heartbeat-store.js'
 import type { HeartbeatBlocks } from '../heartbeat-prompt.js'
 import type { WakesToday } from '../own-turns.js'
 import type { TurnSlots } from '../turn-slots.js'
+import type { QuietTurns } from '../quiet-turns.js'
+import type { WorkClass } from '../limits-store.js'
+
+/** What a turn's wall cap is resolved over (limits-store.ts). */
+export interface TurnCapQuery {
+  cls: WorkClass
+  agentId: string
+  task?: string | null
+  automationId?: string | null
+  folder?: string | null
+}
 import type { RunAudit } from '../automations-types.js'
 import type { SessionOriginsStore } from '../session-origins.js'
 import type { MarginReading, OpenItem, UndoneItem } from '../proactive.js'
@@ -106,6 +117,15 @@ export interface ResidentDeps {
   // Task mode's wakes of an agent's local day that count on its own (not an
   // owner's gesture, charged) — the ceiling's and the spend cap's wake half
   wakesToday?: (agentId: string, day: string) => WakesToday
+  // the agent's day caps (limits-store.ts dayCaps) — absent: the defaults
+  dayCaps?: (agentId: string) => { ceiling: number; spendCap: number }
+  // the wall cap of ONE unattended turn, by its class and its places
+  // (limits-store.ts turnCapMs): ms, or null — no timer at all. Absent:
+  // runTimeoutMs for every turn, whatever its class
+  turnCapMs?: (q: TurnCapQuery) => number | null
+  // the turns that went quiet (quiet-turns.ts): each unattended turn
+  // registers there; the tick sweeps it. Absent: nothing is watched
+  quiet?: QuietTurns
   // The live caps on unattended turns (turn-slots.ts), shared with Task mode
   slots?: TurnSlots
   // The transcript audit of a finished unattended run (heartbeat-audit.ts):

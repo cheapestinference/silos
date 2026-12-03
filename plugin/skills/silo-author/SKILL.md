@@ -1,6 +1,6 @@
 ---
 name: silo-author
-description: Use when the owner wants something kept and shown over time as records — "keep track of our supplier contracts and tell me a month before one renews", "make a silo for…", "I want these on Home / in Needs you" — or when you write, check, submit or update a silo.json. A silo is a convention of records you write to disk plus a manifest that tells Silos how to show and act on them; the owner's approval is the only thing that turns it on.
+description: Use when the owner wants something kept and shown over time as records — "keep track of our supplier contracts and tell me a month before one renews", "make a silo for…", "I want these on Home / in Needs you" — or when you write, check, submit or update a silo.json.
 ---
 
 # Silo author — from the owner's sentence to a pending manifest

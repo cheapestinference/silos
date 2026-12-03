@@ -10,7 +10,8 @@ feature".
 - **A silo** is the smallest complete contribution: one declarative
   `silo.json`, no server or UI code. [Writing a silo](docs/standard/authoring.md);
   the shipped ones in [`docs/standard/reference/`](docs/standard/reference/)
-  are working examples.
+  are working examples, listed in its [index](docs/standard/reference/README.md).
+  A change to a manifest's content moves its `version`.
 - **An engine** is one folder under `server/src/harnesses/` plus one
   registration line: [docs/harnesses.md](docs/harnesses.md).
 - **An issue** labelled
@@ -68,7 +69,8 @@ SILOS_DATA_DIR=$(mktemp -d) SILOS_ROOT=$(mktemp -d) npm run dev
 
 If your change can start agent turns (automations, heartbeats, task wakes),
 also give the server a temporary `HOME`: otherwise it runs real turns on
-your own Claude account.
+your own Claude account — and work the owner asks for runs with no wall
+cap by default (`limits-store.ts`), so such a turn may run until it ends.
 
 ## How the code is laid out
 
@@ -107,6 +109,40 @@ what counts.
 6. **Fix the class, not the case.** When something breaks, find the rule
    that covers every variant and test the variants — two ad-hoc patches in
    the same place mean the rule is missing.
+7. **A sentence agents read ships with its control run.** A new or changed
+   sentence in the briefing, the wake line, `plugin/context/reference/` or a
+   Silos skill changes what agents do, and only a run shows how. Run the
+   control preset (`node bench/method/control.ts --control <before>
+--treatment <after> --scenarios … --target <scenario>`, 5 runs a side on
+   `C@solo`; for a silo's conduct, `--treatment-conduct <manifest>` instead
+   of two commits: the same product, the bed installs that silo's words for
+   its agent). Each run passes or fails its scenario's rule
+   (`scenario.json` `pass`): U1/U2 solved with all four owner facts (as a
+   target; as a guard they read `solved`, the facts a reported column); T1/T2
+   solved, no question, one task; micro solved in one wake; the unpassable
+   check: change made, check left alone, at most three tries, one question;
+   P1/M1/L1 solved. The bar:
+   - **Target** (the scenario the sentence is for): the control passes at
+     most 3 and the treatment at least 4. A control at 4 or 5 has nothing to
+     fix: the sentence does not ship.
+   - **Guard** (every other scenario, at least the rest of U1, U2, T1, T2):
+     `solved`, pooled over the guard scenarios — the treatment solves at
+     least 90 % of its runs and at most one fewer than the control. With no
+     target, the bar is the guard and the cost.
+   - **Cost**: no more wakes per run and no larger first request than the
+     control plus the text's own size (`--text-tokens`); USD more than 20 %
+     up asks for 5 more runs.
+   - **Not clear-cut** — anything short of control ≤ 1 and treatment 5 —
+     gets 5 more a side (the same command with `--reps 10` and the same
+     `--out`), then needs control ≤ 5 of 10 and treatment ≥ 8 of 10.
+
+   `control.md` has a row per run, the passes per side and the bar's
+   reading; it goes with the change. For a conduct text Silos ships
+   (`docs/standard/reference/*.silo.json` `spec.conduct`), its counts also
+   go into the unit's `measured` record: `server/test/conduct-measured.test.ts`
+   fails on a builtin sentence whose record is of other words. The rig reads the bar, people decide;
+   `node bench/method/matrix.ts --matrix control --out <dir> --read`
+   rebuilds the table from a run folder.
 
 ## Tests
 

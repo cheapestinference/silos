@@ -66,6 +66,10 @@ export interface Dimension {
   // a recommended silo: what the owner gives up by uninstalling it, in one
   // plain sentence — the uninstall confirmation and the first run say it
   loses?: string
+  // the silos this one cannot work without: uninstalling one of them stops
+  // this one too, and that uninstall says so (Task mode wakes agents on
+  // their TASKS — with Plans gone there is no task to wake on)
+  needs?: readonly string[]
 }
 
 // The house table. Plans, Task mode and System are the RECOMMENDED silos;
@@ -95,6 +99,7 @@ export const DIMENSIONS: readonly Dimension[] = [
     served: 'builtin',
     manifest: 'task-mode.silo.json',
     loses: 'Agents set to work on their own stop waking on their tasks — they move only when you speak to them.',
+    needs: ['plans'],
   },
   // the processes conversations left on this machine (kernel kinds
   // `process` and `worktree`) — born with its pulse OFF: Home's sentence
@@ -133,6 +138,8 @@ export interface Dimensions {
   isBuiltin(id: string): boolean
   // a recommended silo's one sentence of what uninstalling it gives up; null otherwise
   loses(id: string): string | null
+  // the recommended silos that need `id` (their `needs`): what stops with it
+  neededBy(id: string): Array<{ id: string; name: string; loses: string | null }>
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -178,6 +185,8 @@ export function dimensions(table: readonly Dimension[] = DIMENSIONS, dir: string
       const d = byId.get(id)
       return d?.served === 'builtin' ? (d.loses ?? null) : null
     },
+    neededBy: (id) =>
+      table.filter((d) => d.served === 'builtin' && (d.needs ?? []).includes(id)).map((d) => ({ id: d.id, name: d.name, loses: d.loses ?? null })),
   }
 }
 

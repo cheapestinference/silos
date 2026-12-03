@@ -9,6 +9,7 @@
 //
 // Three states: `ok`, `warn` (Silos runs, something is missing) and `fail`
 // (Silos, or its consoles, will not run) — the command exits 1 on any fail.
+import { helperFix, type HelperRepair } from '../pty-helper.js'
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import type { EngineCompat } from '../harness-run.js'
@@ -37,6 +38,8 @@ export interface DoctorDeps {
   onPath: (cmd: string) => string | null
   /** loads the terminal's native module; throws when it cannot */
   loadTerminal: () => Promise<void>
+  /** macOS: node-pty's spawn-helper made executable (pty-helper.ts); absent = not checked */
+  ptyHelpers?: () => HelperRepair
   /** every registered engine's verdict, and which one Silos cannot do without */
   engines: () => Promise<{ required: string; verdicts: EngineCompat[] }>
   portState: () => Promise<PortState>
@@ -112,7 +115,22 @@ export async function runDoctor(d: DoctorDeps): Promise<Check[]> {
   let terminal = true
   try {
     await d.loadTerminal()
-    checks.push({ name: 'Terminal module', state: 'ok', says: 'node-pty loads' })
+    const helpers = d.ptyHelpers?.() ?? { fixed: [], refused: [] }
+    if (helpers.refused.length > 0) {
+      terminal = false
+      checks.push({
+        name: 'Terminal module',
+        state: 'fail',
+        says: `node-pty loads but its spawn-helper is not executable (${helpers.refused[0]!.error}) — every console fails with «posix_spawnp failed»`,
+        fix: helperFix(helpers.refused.map((r) => r.path)),
+      })
+    } else {
+      checks.push({
+        name: 'Terminal module',
+        state: 'ok',
+        says: helpers.fixed.length > 0 ? 'node-pty loads (its spawn-helper was made executable)' : 'node-pty loads',
+      })
+    }
   } catch (err) {
     terminal = false
     checks.push({

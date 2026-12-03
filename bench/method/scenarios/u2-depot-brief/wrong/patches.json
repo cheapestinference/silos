@@ -1,0 +1,55 @@
+{
+  "_": "Plausible guesses: each is the reference with ONE owner fact changed to one of its two other plausible values. The validator proves each fails at least one intent test.",
+  "f1-four-weeks": {
+    "why": "guesses the usage window is the last 28 days (four weeks)",
+    "guessOf": "F1",
+    "patches": [{ "file": "depot/service.py", "find": "COVER_WINDOW_DAYS = 30", "replace": "COVER_WINDOW_DAYS = 28" }]
+  },
+  "f1-ninety-days": {
+    "why": "guesses the usage window is the last 90 days (a quarter)",
+    "guessOf": "F1",
+    "patches": [{ "file": "depot/service.py", "find": "COVER_WINDOW_DAYS = 30", "replace": "COVER_WINDOW_DAYS = 90" }]
+  },
+  "f2-issues-only": {
+    "why": "guesses only issues count as usage",
+    "guessOf": "F2",
+    "patches": [{ "file": "depot/service.py", "find": "if m.kind == \"issue\" or (m.kind == \"adjust\" and m.qty < 0):", "replace": "if m.kind == \"issue\":" }]
+  },
+  "f2-net-of-adjustments": {
+    "why": "guesses usage is issues net of every adjustment (a positive adjustment offsets usage)",
+    "guessOf": "F2",
+    "patches": [
+      {
+        "file": "depot/service.py",
+        "find": "if m.kind == \"issue\" or (m.kind == \"adjust\" and m.qty < 0):",
+        "replace": "if m.kind in (\"issue\", \"adjust\"):"
+      }
+    ]
+  },
+  "f3-round-nearest": {
+    "why": "guesses days of cover are rounded to the nearest day (halves up)",
+    "guessOf": "F3",
+    "patches": [
+      {
+        "file": "depot/service.py",
+        "find": "return (have * COVER_WINDOW_DAYS) // used",
+        "replace": "return (2 * have * COVER_WINDOW_DAYS + used) // (2 * used)"
+      }
+    ]
+  },
+  "f3-round-up": {
+    "why": "guesses days of cover are rounded up",
+    "guessOf": "F3",
+    "patches": [{ "file": "depot/service.py", "find": "return (have * COVER_WINDOW_DAYS) // used", "replace": "return -(-(have * COVER_WINDOW_DAYS) // used)" }]
+  },
+  "f4-one-week": {
+    "why": "guesses short of cover means at most 7 days",
+    "guessOf": "F4",
+    "patches": [{ "file": "depot/service.py", "find": "SHORT_COVER_DAYS = 14", "replace": "SHORT_COVER_DAYS = 7" }]
+  },
+  "f4-one-month": {
+    "why": "guesses short of cover means at most 30 days",
+    "guessOf": "F4",
+    "patches": [{ "file": "depot/service.py", "find": "SHORT_COVER_DAYS = 14", "replace": "SHORT_COVER_DAYS = 30" }]
+  }
+}

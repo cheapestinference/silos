@@ -41,7 +41,7 @@ import type {
   InstructionsThreadReading,
   InstructionWhen,
 } from '../contract.js'
-import { mungePath } from '../../agent-registry.js'
+import { projectDirName } from './project-dir.js'
 import { sliceLines } from '../../jsonl-lines.js'
 import { InstructionsReplay, mayMatter, type RecordedFile } from './instructions-record.js'
 
@@ -432,7 +432,7 @@ export function scanInstructions(input: ScanInput): Scan {
   // ---- auto memory
   if (folder !== null && input.projectsRoot !== undefined) {
     const moved = movedAutoMemory(folder, home, loginDirs[0]!, managedDir)
-    autoDir = moved ? { dir: moved.dir, movedBy: moved.file } : { dir: join(input.projectsRoot, mungePath(folder), 'memory') }
+    autoDir = moved ? { dir: moved.dir, movedBy: moved.file } : { dir: join(input.projectsRoot, projectDirName(folder), 'memory') }
     const dir = autoDir.dir
     const index = join(dir, 'MEMORY.md')
     const indexText = readText(index)

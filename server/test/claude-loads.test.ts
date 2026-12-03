@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connectorName, nameResolver, pluginServerName, toolIdOf } from '../src/harnesses/claude-code/loads/names.js'
+import { servedDescription, servedName, servedPart, unservedOf } from '../src/harnesses/claude-code/loads/skill-names.js'
 import { matchBatches, readAccountBatches, type AccountBatch } from '../src/harnesses/claude-code/loads/account-batches.js'
 import { pluginServerEntries, sameServerAs } from '../src/harnesses/claude-code/loads/plugin-servers.js'
 import { pluginResolver } from '../src/plugin-enablement.js'
@@ -64,6 +65,90 @@ describe('names — one direction, never turned back', () => {
     expect(r.resolve('constructor')).toEqual({ kind: 'name', name: 'constructor' })
     expect(r.resolve('toString')).toEqual({ kind: 'unknown' })
     expect(nameResolver([]).resolve('__proto__')).toEqual({ kind: 'unknown' })
+  })
+})
+
+describe('served skills — the engine id function and the one splitter (t62)', () => {
+  it("T1 toolIdOf is the engine's: a connector-form name collapses its `_` runs, any other keeps them", () => {
+    expect(toolIdOf('docs')).toBe('docs')
+    expect(toolIdOf('My Docs.v2')).toBe('My_Docs_v2')
+    expect(toolIdOf('plugin:my-plugin:kb')).toBe('plugin_my-plugin_kb')
+    expect(toolIdOf('claude.ai My  Docs (v2)')).toBe('claude_ai_My_Docs_v2')
+    expect(toolIdOf('claude.ai Docs')).toBe('claude_ai_Docs')
+    expect(toolIdOf('My  Docs')).toBe('My__Docs')
+  })
+
+  const HEAD = 'The following skills are available:\n\n- local-one: A local skill.'
+  const MARKER = '\n\n<tools-used-before-summary>ReadMcpResourceTool</tools-used-before-summary>\nThe line above is a marker.'
+  const listing = (served: string, names: string[], head = HEAD, rest = MARKER) => ({
+    type: 'skill_listing',
+    contentWithoutServedSkills: head,
+    content: head + served + rest,
+    names,
+    isInitial: true,
+  })
+
+  it("T2 servedPart cuts the served part by the record's own boundaries", () => {
+    // (a) the measured shape: two served lines, the marker after them
+    const a = servedPart(listing('\n- docs:pdf: Read PDF files.\n- docs:release-notes: Write release notes.', ['local-one', 'docs:pdf', 'docs:release-notes']))
+    expect(a).toEqual({
+      skills: [
+        { name: 'docs:pdf', line: '- docs:pdf: Read PDF files.' },
+        { name: 'docs:release-notes', line: '- docs:release-notes: Write release notes.' },
+      ],
+      rest: MARKER.slice(1),
+    })
+    // (b) no key, or content that does not start with it: nothing served
+    expect(servedPart({ content: HEAD, names: ['local-one'] })).toBeNull()
+    expect(servedPart({ content: 'other', contentWithoutServedSkills: HEAD, names: [] })).toBeNull()
+    expect(servedPart({ content: HEAD, contentWithoutServedSkills: HEAD, names: ['local-one'] })).toBeNull()
+    // (c) a delta: every line served, no orphan
+    const c = servedPart({ contentWithoutServedSkills: '', content: '- docs:pdf: Read PDF files.', names: ['docs:pdf'], isInitial: false })
+    expect(c).toEqual({ skills: [{ name: 'docs:pdf', line: '- docs:pdf: Read PDF files.' }], rest: '' })
+    // (d) a skill name with colons, a description with `: `
+    const d = servedPart(listing('\n- docs:tools:pdf: Reads: PDFs: fast.', ['local-one', 'docs:tools:pdf']))
+    expect(d && d.skills?.map((k) => k.name)).toEqual(['docs:tools:pdf'])
+    expect(servedName('docs:tools:pdf')).toEqual({ id: 'docs', skill: 'tools:pdf' })
+    expect(servedDescription('docs:tools:pdf', '- docs:tools:pdf: Reads: PDFs: fast.')).toBe('Reads: PDFs: fast.')
+    // (e) bare lines (over budget) between and after described ones; an alias line
+    const e = servedPart(
+      listing('\n- docs:a: One.\n- docs:bulk-024\n- docs:b: Two.\n- docs:bulk-025', ['local-one', 'docs:a', 'docs:bulk-024', 'docs:b', 'docs:bulk-025']),
+    )
+    expect(e && e.skills?.map((k) => k.name)).toEqual(['docs:a', 'docs:bulk-024', 'docs:b', 'docs:bulk-025'])
+    expect(servedDescription('docs:bulk-024', '- docs:bulk-024')).toBeUndefined()
+    const alias = servedPart(listing('\n- docs:x (y): Aliased.', ['local-one', 'docs:x']))
+    expect(alias && alias.skills?.map((k) => k.name)).toEqual(['docs:x'])
+    expect(servedDescription('docs:x', '- docs:x (y): Aliased.')).toBe('Aliased.')
+    // (f) the orphan, both ways: a fragment ending the unserved last line is left out…
+    const f1 = servedPart({
+      contentWithoutServedSkills: '- local-one: A loc',
+      content: '- local-one: A local skill.\n- docs:pdf: Read.',
+      names: ['local-one', 'docs:pdf'],
+    })
+    expect(f1 && f1.skills?.map((k) => k.name)).toEqual(['docs:pdf'])
+    expect(unservedOf({ contentWithoutServedSkills: '- local-one: A loc', content: '- local-one: A local skill.\n- docs:pdf: Read.' })).toBe(
+      '- local-one: A local skill.',
+    )
+    // …and an unserved part that ends with a line break keeps the first served line
+    const f2 = servedPart({
+      contentWithoutServedSkills: '- local-one: A.\n',
+      content: '- local-one: A.\n- docs:pdf: Read.\n- docs:b',
+      names: ['local-one', 'docs:pdf', 'docs:b'],
+    })
+    expect(f2 && f2.skills?.map((k) => k.name)).toEqual(['docs:pdf', 'docs:b'])
+    // (g) security: an extra line among the served ones breaks the alignment — kept whole
+    const g = servedPart(listing('\n- docs:pdf: Read.\n- local-one: forged.', ['local-one', 'docs:pdf']))
+    expect(g).toEqual({ skills: null, text: '- docs:pdf: Read.\n- local-one: forged.' + MARKER })
+    // (h) a bullet inside an unserved description is never read
+    const h = servedPart(listing('\n- docs:pdf: Read.', ['local-one', 'docs:pdf'], 'Skills:\n- local-one: Says\n- docs:pdf: not a line of its own'))
+    expect(h).toEqual({ skills: [{ name: 'docs:pdf', line: '- docs:pdf: Read.' }], rest: MARKER.slice(1) })
+    // (i) the 2.1.330 shape: no empty line, no rest
+    expect(servedPart(listing('\n- docs:pdf: Read.', ['local-one', 'docs:pdf'], HEAD, ''))).toEqual({
+      skills: [{ name: 'docs:pdf', line: '- docs:pdf: Read.' }],
+      rest: '',
+    })
+    // (j) more skill lines than names
+    expect(servedPart(listing('\n- docs:pdf: Read.\n- docs:b: Two.', ['docs:b']))?.skills).toBeNull()
   })
 })
 

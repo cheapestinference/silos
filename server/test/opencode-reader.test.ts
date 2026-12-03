@@ -40,7 +40,7 @@ const readers: OpenCodeReader[] = []
 const scratch = join(tmpdir(), 'scratch')
 
 function reader(over: Partial<ConstructorParameters<typeof OpenCodeReader>[0]> = {}): OpenCodeReader {
-  const r = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefix: ephemeralPrefix(), ...over })
+  const r = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefixes: [ephemeralPrefix()], ...over })
   readers.push(r)
   return r
 }

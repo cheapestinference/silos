@@ -18,7 +18,7 @@ import { TransitionJournal } from '../src/silos/journal.js'
 import { SiloOperatorStore } from '../src/silos/operator.js'
 import { SiloInstaller } from '../src/silos/installer.js'
 import { SiloEvents } from '../src/silos/actions.js'
-import { producerBriefFor, bindsThroughKernel } from '../src/silos/producer-brief.js'
+import { boundProducers, producerBriefFor, bindsThroughKernel } from '../src/silos/producer-brief.js'
 import { availableSilos } from '../src/silos/catalog.js'
 import { TaskModeStore } from '../src/task-mode/store.js'
 import type { SiloLocations } from '../src/silos/files-source.js'
@@ -47,7 +47,7 @@ describe('the manifest and the kernel kind task-wake', () => {
   it('check 3: over a binding kind the role is an agent role — never kernel, never any-agent, never a sync', () => {
     const a = ref()
     a.spec.producer = { role: 'kernel' }
-    expect(errorsOf(a)).toEqual([
+    expect(errorsOf(a).filter(([c]) => c === 3)).toEqual([
       [3, 'spec.producer.role', 'the kernel writes task-wake about the agents the owner binds — name the role they are bound to (not "kernel")'],
     ])
     const b = ref()
@@ -63,7 +63,7 @@ describe('the manifest and the kernel kind task-wake', () => {
     expect(errorsOf(s).map((e) => e[2])).toContain('the records of a kernel source are written by the kernel — its producer role is kernel (found "finance")')
   })
   it("the store's records read through the manifest (a queued wake, a delivered one)", () => {
-    const store = new TaskModeStore(join(base, 'data'))
+    const store = new TaskModeStore(join(base, 'data'), undefined, () => NOW)
     store.update((st) => {
       st.wakes.push({
         id: 'writer~p~t1~unblocked~1',
@@ -134,6 +134,20 @@ describe('the brief: the protocol reaches ONLY the bound agents', () => {
     expect(producerBriefFor('finance', [], silos([]))).toBeNull()
     rmSync(join(base, 'data'), { recursive: true, force: true })
     expect(producerBriefFor('finance', [], silos(null))).toBeNull()
+  })
+  // silos#t86: the stored list is frozen at approval; who is in Task mode is
+  // derived from each agent's control — the protocol follows the derived set
+  it('the protocol follows who is in Task mode now, never the stored list', () => {
+    const { registry, operator } = silos(['finance'])
+    let inTaskMode = ['writer']
+    const producersOf = boundProducers({ 'task-mode': () => inTaskMode }, (id) => operator.producersOf(id))
+    const brief = (a: string) => producerBriefFor(a, [], { registry, operator: { producersOf, audienceOff: (id) => operator.audienceOff(id) } })
+    expect(brief('finance')).toBeNull() // stored, but set back to «Only when told»
+    expect(brief('writer')).toContain('You work in TASK MODE') // newly «On its own»
+    inTaskMode = []
+    expect(brief('writer')).toBeNull()
+    // any other silo still reads the owner's stored binding
+    expect(producersOf('invoices')).toBe(operator.producersOf('invoices'))
   })
 })
 

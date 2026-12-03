@@ -1,5 +1,5 @@
 // silos/validator.ts — the validator of a silo manifest (Silo Standard v0,
-// docs/standard/conformance.md «The validator»; step 1 Task 7). The twelve
+// docs/standard/conformance.md «The validator»; step 1 Task 7). The thirteen
 // checks IN THEIR ORDER, every error in plain words with its position, plus
 // the text preview — the exact sentences Silos will say (the pulse phrase, the
 // needs-you row, the list row) composed from real records when the owner
@@ -39,6 +39,7 @@ import { KERNEL_RESERVED_IDS, type SiloRegistry } from './registry.js'
 import { identityFieldOf } from './actions.js'
 import { HOUSE_DIMENSIONS, type Dimensions } from './native.js'
 import { resolveTheme, sayRatio, themeFailures } from './theme-rule.js'
+import { CONDUCT_SLOTS, SLOT_NAMES, conductHash, conductLint, conductUnits, protocolHash, protocolText, slotSpec } from '../conduct/catalog.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -764,6 +765,16 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
         err(12, `spec.theme.${f.mode}`, `in ${f.mode}, ${f.fg} on ${f.bg} measures ${sayRatio(f.ratio)} — the rule asks at least ${f.min}:1`)
   }
 
+  // 13 — conduct (conduct/catalog.ts, the one source of the catalog): each
+  // unit fills a slot of the catalog once, at its points, under each cap;
+  // its words keep to judgment; a `measured` record is of THESE words
+  for (const c of conductIssues(m)) err(13, c.where, c.message)
+  if (res.update && installed?.manifest) {
+    const lines = conductChange(installed.manifest, m)
+    res.update.lines.push(...lines)
+    res.notes.push(...lines)
+  }
+
   // 10 — dry-run and the text preview
   if (res.errors.length === 0) res.preview = previewOf(m, kinds, ctx, now)
 
@@ -792,6 +803,109 @@ export function lookChange(prev: Json, next: Json): string | null {
   const recoloured = JSON.stringify(ra?.light) !== JSON.stringify(rb?.light) || JSON.stringify(ra?.dark) !== JSON.stringify(rb?.dark)
   if (renamed && !recoloured) return `its look ${String(a.name)} is now called ${String(b.name)}`
   return `its look ${renamed ? `${String(a.name)} becomes ${String(b.name)} and ` : `${String(b.name)} `}changes its colours — a browser using it takes the new ones`
+}
+
+// Check 13 — the conduct units of a manifest (catalogs.md «Conduct slots»).
+export function conductIssues(m: Json): Array<{ where: string; message: string }> {
+  const out: Array<{ where: string; message: string }> = []
+  const spec = isObj(m.spec) ? m.spec : {}
+  const units = Array.isArray(spec.conduct) ? spec.conduct : []
+  const seen = new Set<string>()
+  for (const [i, u] of units.entries()) {
+    if (!isObj(u)) continue
+    const at = `spec.conduct[${i}]`
+    const slot = String(u.slot)
+    const s = slotSpec(slot)
+    if (!s) {
+      out.push({ where: `${at}.slot`, message: `${slot} is not a conduct slot (${SLOT_NAMES.join(', ')})` })
+      continue
+    }
+    if (seen.has(slot)) {
+      out.push({ where: `${at}.slot`, message: `${slot} is filled twice — a unit replaces its slot whole, so a silo fills each slot once` })
+      continue
+    }
+    seen.add(slot)
+    const texts = isObj(u.texts) ? u.texts : {}
+    for (const [point, text] of Object.entries(texts)) {
+      const p = s.points[point]
+      if (!p) {
+        const also = s.protocolCap !== undefined && point === 'protocol' ? ` — ${slot}'s protocol is the silo's producer.instructions` : ''
+        out.push({ where: `${at}.texts.${point}`, message: `${slot} has no point ${point} (${Object.keys(s.points).join(', ')})${also}` })
+        continue
+      }
+      if (!isStr(text)) continue
+      if (text.length > p.cap) out.push({ where: `${at}.texts.${point}`, message: `the ${point} text is ${text.length} characters — the cap is ${p.cap}` })
+      const lint = conductLint(text)
+      if (lint) out.push({ where: `${at}.texts.${point}`, message: `the ${point} text does not keep to judgment: ${lint}` })
+    }
+    if (s.protocolCap !== undefined) {
+      const protocol = protocolText(m)
+      if (protocol.length > s.protocolCap)
+        out.push({
+          where: 'spec.producer.instructions',
+          message: `a silo filling ${slot} carries its protocol in producer.instructions: it is ${protocol.length} characters — the cap is ${s.protocolCap}`,
+        })
+    }
+    if (isObj(u.measured) && isStr(u.measured.texts)) {
+      const own = conductHash(Object.fromEntries(Object.entries(texts).filter(([, v]) => isStr(v))) as Record<string, string>)
+      if (u.measured.texts !== own)
+        out.push({
+          where: `${at}.measured.texts`,
+          message: `the measured record is of other words (${u.measured.texts.slice(0, 15)}…) — these texts hash to ${own.slice(0, 15)}…; measure these words or drop the record`,
+        })
+    }
+    // the protocol's own record (task-turn): of THIS protocol, as the brief renders it
+    const pr = isObj(u.measured) && isObj(u.measured.protocol) ? u.measured.protocol : null
+    if (pr && s.protocolCap === undefined)
+      out.push({
+        where: `${at}.measured.protocol`,
+        message: `${slot} carries no protocol — only a slot with one (${CONDUCT_SLOTS.filter((x) => x.protocolCap !== undefined)
+          .map((x) => x.slot)
+          .join(', ')}) records how it was measured`,
+      })
+    else if (pr && isStr(pr.texts) && pr.texts !== protocolHash(m))
+      out.push({
+        where: `${at}.measured.protocol.texts`,
+        message: `the protocol's record is of other words (${pr.texts.slice(0, 15)}…) — this protocol hashes to ${protocolHash(m).slice(0, 15)}…; measure it or drop the record`,
+      })
+  }
+  return out
+}
+
+// What an update changes in what agents are told, one line per slot and
+// point (the dialog lists them beside the other update lines).
+export function conductChange(prev: Json, next: Json): string[] {
+  const a = new Map(conductUnits(prev).map((u) => [u.slot, u.texts]))
+  const b = new Map(conductUnits(next).map((u) => [u.slot, u.texts]))
+  const out: string[] = []
+  for (const s of CONDUCT_SLOTS) {
+    const x = a.get(s.slot)
+    const y = b.get(s.slot)
+    if (!x && !y) continue
+    if (!x) {
+      out.push(`starts telling agents ${s.slot} (${Object.keys(y!).join(', ')})`)
+      continue
+    }
+    if (!y) {
+      out.push(`no longer tells agents ${s.slot} — the next silo in the order takes it, or nothing is said`)
+      continue
+    }
+    for (const point of Object.keys(s.points)) {
+      const p = x[point]
+      const q = y[point]
+      if (p === q) continue
+      out.push(
+        p === undefined
+          ? `${s.slot} · ${point}: new text, ${q!.length} characters`
+          : q === undefined
+            ? `${s.slot} · ${point}: text removed`
+            : `${s.slot} · ${point}: changes what agents are told (${p.length} → ${q.length} characters)`,
+      )
+    }
+  }
+  if (protocolText(prev) !== protocolText(next) && (a.has('task-turn') || b.has('task-turn')))
+    out.push(`task-turn · protocol: changes what agents are told (${protocolText(prev).length} → ${protocolText(next).length} characters)`)
+  return out
 }
 
 function kernelVerbRefusal(verb: string): string {

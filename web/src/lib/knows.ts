@@ -62,6 +62,34 @@ const SKILL_SCOPE: Record<NonNullable<SkillCatalogEntry['source']>, ScopeId> = {
   silos: 'project',
   // sent by a Claude account: every conversation on that login
   account: 'global',
+  // served by an MCP server the project's conversations reach: the folder's
+  mcp: 'project',
+}
+
+/** Whether a catalog entry counts in «N load» (spec t62 R10): a skill an
+ *  MCP server serves counts only for a conversation whose latest start
+ *  listed it — what it gets depends on the surface, the login and the
+ *  model; on a page with no conversation it is listed, never counted.
+ *  Every other entry counts when active, as before. The ONE predicate of
+ *  every «N load». */
+export function countsAsLoaded(e: Pick<SkillCatalogEntry, 'state' | 'source' | 'here'>): boolean {
+  if ((e.state ?? 'active') !== 'active') return false
+  if (e.source === 'mcp') return e.here === 'listed'
+  return true
+}
+
+/** Who serves a skill an MCP server serves, in one sentence: its server and
+ *  what carries it — or why Silos can't place it. */
+export function servedWhere(server: SkillCatalogEntry['server']): string {
+  if (!server) return 'Served by an MCP server — it goes on and off with the server, in the project’s Tools.'
+  if (server.key === null) {
+    const names = server.candidates
+    if (names.length >= 2)
+      return `Served by an MCP server Silos can’t place — ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} share the id ${server.id}.`
+    if (names.length === 1) return `Served by an MCP server Silos can’t place — ${names[0]} has the id ${server.id}, but none of its rows here takes it.`
+    return `Served by an MCP server Silos can’t place — no server here has the id ${server.id}.`
+  }
+  return `Served by ${server.label} · ${server.carrier} — it goes on and off with the server, in the project’s Tools.`
 }
 
 /** A skill's scope from its catalog source; no source (name-only) reads as the agent's own. */
@@ -82,7 +110,9 @@ export function skillWhere(s: {
   stillLoads?: SkillCatalogEntry['stillLoads']
   position?: string
   origin?: SkillCatalogEntry['origin']
+  server?: SkillCatalogEntry['server']
 }): string {
+  if (s.source === 'mcp') return servedWhere(s.server)
   if (s.source === 'account') {
     if (s.origin && !s.origin.on)
       return 'Sent by your Claude account — this project doesn’t load what the account sends; set it on or name only to add just this one.'

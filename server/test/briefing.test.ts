@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { BRIEFING_FRAGMENTS, briefingText, defaultBriefingDir } from '../src/harnesses/briefing.js'
 import { silosSkillNames } from '../src/skill-states.js'
+import { resolveSiloSpans } from '../src/briefing-fragments.js'
 
 // The convention every agent is told at SessionStart (both engines compose
 // it from plugin/context/briefing.d): where its deliverables go, so Silos
@@ -96,13 +97,13 @@ describe('briefing composition (briefing.d)', () => {
     ).not.toMatch(/skill/i)
     expect(none).toContain('# You are running inside Silos')
   })
-  it('composes base → team-plan → vault-secrets → heartbeat, one newline between, none at the end', () => {
-    const t = briefingText(['heartbeat', 'some-other-skill'])
+  it('composes base → team-plan → vault-secrets, one newline between, none at the end', () => {
+    const t = briefingText(['vault-secrets', 'some-other-skill'])
     // {{context}} in a fragment is the real path of plugin/context
     const context = realpathSync(join(dir, '..'))
+    // (every silo active: a {{silo:…}} span is its text — the Plans describe below)
     expect(t).toBe(
-      [part('base.md'), part('team-plan.without.md'), part('vault-secrets.without.md'), part('heartbeat.with.md')]
-        .join('\n')
+      resolveSiloSpans([part('base.md'), part('team-plan.without.md'), part('vault-secrets.with.md')].join('\n'), () => true)
         .split('{{context}}')
         .join(context),
     )
@@ -119,18 +120,13 @@ describe('briefing composition (briefing.d)', () => {
       for (const p of named) expect(existsSync(p), p).toBe(true)
     }
   })
-  // the heartbeat fragments replaced responsibility's —
-  // anchored «Heartbeat rule.», every call with its turn
-  it('the Heartbeat rule: both heartbeat fragments start with it and send the turn', () => {
-    for (const f of ['heartbeat.with.md', 'heartbeat.without.md']) {
-      expect(part(f).startsWith('- **Heartbeat rule.**')).toBe(true)
-      expect(part(f)).toContain('$SILOS_TURN')
-    }
-    // (the briefing trim, on purpose) without the skill the rule is one
-    // line: the heartbeat turn's own prompt carries each call
-    expect(part('heartbeat.without.md').split('\n')).toHaveLength(1)
-    expect(heartbeatPromptSource).toContain('/api/agents/$SILOS_AGENT_ID/considered')
-    expect(BRIEFING_FRAGMENTS).toEqual(['team-plan', 'vault-secrets', 'heartbeat'])
+  // no Heartbeat rule in the start briefing (silos#t86): every heartbeat
+  // prompt (the look/think one and the round) carries it itself, with the turn
+  it('the heartbeat rule rides in the heartbeat turn, never in the start briefing', () => {
+    const rule = 'You decide here; you do not work here. Work happens in a task. Every call below carries "turn": "$SILOS_TURN".'
+    expect(heartbeatPromptSource.split(rule).length - 1).toBe(2)
+    expect(BRIEFING_FRAGMENTS).toEqual(['team-plan', 'vault-secrets'])
+    expect(briefingText([...BRIEFING_FRAGMENTS])).not.toMatch(/heartbeat/i)
   })
   it('an unreadable part is left out; no fragments at all → empty', () => {
     expect(briefingText([], join(dir, 'nope'))).toBe('')
@@ -157,5 +153,60 @@ describe('briefing composition (briefing.d)', () => {
     expect(t.split('${SILOS_AGENT_ID:+-H "X-Silos-Agent: $SILOS_AGENT_ID"}').length).toBe(3)
     expect(t.split(`"session":"'"\${SILOS_SESSION_ID:-\${CLAUDE_CODE_SESSION_ID:-$SILOS_CONSOLE_KEY}}"'","turn":"'"$SILOS_TURN"'"}'`).length).toBe(3)
     expect(t).toContain('"released": false')
+  })
+})
+
+// t53 R14: the trash door's recipe carries the bearer and names its turn in
+// the body (a new check: before it, nothing checked `turn` on a recipe)
+describe('the trash door recipe', () => {
+  it('the briefing names the reference; it POSTs /api/trash with the bearer and "turn":"\'"$SILOS_TURN"\'" in its body', () => {
+    expect(briefing).toContain('/reference/trash.md')
+    const ref = readFileSync(new URL('../../plugin/context/reference/trash.md', import.meta.url), 'utf8')
+    const posts = ref.split('`').filter((c) => c.includes('-X POST') && c.includes('/api/trash'))
+    expect(posts).toHaveLength(1)
+    expect(posts[0]).toContain('-H "Authorization: Bearer $SILOS_AGENT_TOKEN"')
+    expect(posts[0]).toContain(`"turn":"'"$SILOS_TURN"'"`)
+  })
+})
+
+// Every text follows its silo (conduct-by-silos §4 task 8): the Tasks rule
+// and the task sentences of the Messages rule reach a session only while
+// the Plans silo is active; with it active the bytes are today's — the
+// parts with the {{silo:…}} markers taken out
+describe('the briefing follows the Plans silo', () => {
+  const dir = defaultBriefingDir()
+  const context = realpathSync(join(dir, '..'))
+  const raw = (f: string) => readFileSync(join(dir, f), 'utf8').replace(/\n+$/, '')
+  const unmarked = (t: string) => t.replace(/\{\{else\}\}[\s\S]*?(\{\{\/silo:[a-z0-9-]+\}\})/g, '$1').replace(/\{\{\/?silo:[a-z0-9-]+\}\}/g, '')
+  const allOn = () => true
+  const plansOff = (id: string) => id !== 'plans'
+  const sets = [[], ['team-plan'], [...BRIEFING_FRAGMENTS]]
+  it('Plans active: every composition is the parts with the markers removed, byte for byte', () => {
+    expect(raw('base.md')).toContain('{{silo:plans}}') // the span is there to drop
+    for (const has of sets) {
+      const parts = [
+        raw('base.md'),
+        raw(`team-plan.${has.includes('team-plan') ? 'with' : 'without'}.md`),
+        raw(`vault-secrets.${has.includes('vault-secrets') ? 'with' : 'without'}.md`),
+      ]
+      const today = unmarked(parts.join('\n')).split('{{context}}').join(context)
+      expect(briefingText(has, dir, allOn)).toBe(today)
+      expect(briefingText(has)).toBe(today) // no activity set: every silo on
+      expect(briefingText(has, dir, (id) => id !== 'support')).toBe(today) // another silo off changes nothing
+    }
+  })
+  it('Plans not active: no Tasks rule, no `plans/`, no task route and no task to ask on — every other rule stays', () => {
+    for (const has of sets) {
+      const t = briefingText(has, dir, plansOff)
+      expect(t).not.toContain('Tasks rule')
+      expect(t).not.toContain('plans/')
+      expect(t).not.toContain('/api/tasks')
+      expect(t).not.toContain('waitingOn')
+      expect(t).not.toContain('{{')
+      for (const rule of ['**Deliverables', '**Messages rule.**', '**Be legible.**']) expect(t).toContain(rule)
+      expect(t).toContain('ask the owner — your question tool; it lands in their Needs you.')
+      expect(t.includes('**Secrets')).toBe(briefingText(has, dir, allOn).includes('**Secrets'))
+      expect(t.length).toBeLessThan(briefingText(has, dir, allOn).length)
+    }
   })
 })

@@ -269,7 +269,12 @@ export interface ReleaseAnswer {
   kept?: string
   already?: 'released'
   wait?: Record<string, unknown>
+  noted?: true
 }
+
+// an agent's release that would leave its task `done` without evidence (409)
+export const EVIDENCE_FIRST =
+  'say what proves it first: send "evidence" with "state":"done" — what you ran and its result, the file, the record or the commit; Silos writes it as your closing note. Could not check it? Leave it in_review, with waitingOn naming who reviews'
 
 // the wait the OWNER's release to `blocked`
 // writes in the same write: on whom and what for (and the question)
@@ -1152,12 +1157,20 @@ export class SiloActions {
   // only when nothing else would hold it (blockedHolds) and no wait was
   // there — never a second brake. A release that does not leave it blocked
   // writes no wait (the answer has none).
+  //
+  // the evidence: an AGENT's release that would
+  // leave its task `done` (disposed: done) without `evidence` is refused —
+  // EVIDENCE_FIRST, nothing written; the owner is exempt, and a state kept or
+  // a mark already there is never judged. With `evidence` and the mark
+  // written, the SAME write appends the writer's note — «Done — evidence: …»
+  // when the task is left done, «Evidence: …» otherwise — and the answer says
+  // `noted: true`.
   appendRelease(
     id: string,
     key: string,
     session: string,
     released: boolean,
-    opts: { by?: string; actor?: ActionActor; state?: string | null; wait?: ReleaseWait | null } = {},
+    opts: { by?: string; actor?: ActionActor; state?: string | null; wait?: ReleaseWait | null; evidence?: string | null } = {},
   ): ActionResult<SiloRecord & ReleaseAnswer> {
     const l = this.locate(id, key)
     if ('ok' in l) return l
@@ -1188,14 +1201,20 @@ export class SiloActions {
       return { ok: true, value: { ...l.sr, written: false, state: st, ...(released ? { kept: st, already: 'released' as const } : {}) } }
     }
     const conv = this.conversationsOf(l.manifest, child.info)
+    const evidence = isStr(opts.evidence) && opts.evidence.trim() !== '' ? opts.evidence.trim() : null
+    const note = evidence !== null ? this.noteOf(l.manifest, child.info) : null
+    if (evidence !== null && !note) return fail(400, `${child.info.name} declares no notes — the evidence has nowhere to go`)
+    const noteAt = (this.o.now ?? (() => new Date()))().toISOString()
     // what the mutator decided (an object: a callback's writes are not narrowed)
-    const out: { disposed: string | null; after: string | null; reviewer: Json | null; wait: Json | null; waitBefore: unknown } = {
-      disposed: null,
-      after: null,
-      reviewer: null,
-      wait: null,
-      waitBefore: undefined,
-    }
+    const out: {
+      disposed: string | null
+      after: string | null
+      reviewer: Json | null
+      wait: Json | null
+      waitBefore: unknown
+      noted: Json | null
+      noteText: string
+    } = { disposed: null, after: null, reviewer: null, wait: null, waitBefore: undefined, noted: null, noteText: '' }
     const role = child.info.dict.task
     const REVIEWER_FIRST = 'name who reviews first: write waitingOn {owner, action, asked}'
     // the owner's release (no agent actor) is the owner's write (K4)
@@ -1213,6 +1232,7 @@ export class SiloActions {
         // thread left current once this mark is in
         if (d && target[d.field] === d.from && (!conv || this.currentIds(this.listedIn(target, conv), target[coll]).length === 0)) {
           out.disposed = asked ?? d.default
+          if (out.disposed === 'done' && opts.actor?.agentId && evidence === null) return EVIDENCE_FIRST
           // an AGENT's task left in review names
           // who reviews it (task-flow.ts reviewerNamed — the rule own() reads):
           // the agent's bearer without one is refused here, so no mark lands;
@@ -1253,6 +1273,16 @@ export class SiloActions {
           }
         }
         out.after = stateOf(target)
+        // the evidence, as the writer's note in this same write
+        if (evidence !== null && note) {
+          out.noteText = `${out.after === 'done' ? 'Done — evidence' : 'Evidence'}: ${evidence}`
+          const item = this.noteItem(note.sub, out.noteText, noteAt, who)
+          if (typeof item === 'string') return item
+          const lifted = collectionItems(note.sub.spec, note.coll, target, target)
+          if (!lifted.ok) return `${note.coll} in the file is not a list the kernel can append to`
+          target[note.coll] = [...lifted.items, item]
+          out.noted = item
+        }
         if (owned) this.ownWriteIn(id, key, target, held)
         return null
       },
@@ -1269,6 +1299,21 @@ export class SiloActions {
       by: who,
       text: released ? `released ${v} — it is history on this task` : `${v} is current again on it`,
     })
+    if (out.noted && note) {
+      const at = isStr(out.noted[note.atField ?? '']) ? (out.noted[note.atField!] as string) : null
+      const said = out.noteText.length > 120 ? `${out.noteText.slice(0, 117)}…` : out.noteText
+      this.o.events.append(
+        {
+          silo: id,
+          key,
+          verb: 'append-item',
+          by: who,
+          text: `added to ${note.coll}: ${said}`,
+          detail: { coll: note.coll, digest: childDigest(out.noted, note.fields), ...(at ? { at } : {}) },
+        },
+        at ? new Date(at) : new Date(),
+      )
+    }
     const disposed = out.disposed
     if (out.reviewer && role?.waitingOn)
       this.o.events.append({
@@ -1297,6 +1342,7 @@ export class SiloActions {
         state: st,
         ...(disposed !== null ? { disposed } : released ? { kept: st } : {}),
         ...(out.wait ? { wait: out.wait } : {}),
+        ...(out.noted ? { noted: true as const } : {}),
       },
     }
   }
@@ -1677,9 +1723,9 @@ export class SiloActions {
   }
 
   // the owner's note as a child of its sub-kind (append-item's own shape:
-  // its declared text judged by the reader's rule, `at` now, `by` owner) —
-  // or why it can't be
-  private noteItem(sub: KindInfo, text: string, now: string): Json | string {
+  // its declared text judged by the reader's rule, `at` now, `by` owner —
+  // or the writer a release names) — or why it can't be
+  private noteItem(sub: KindInfo, text: string, now: string, by = 'owner'): Json | string {
     const fields = isObj(sub.spec.fields) ? sub.spec.fields : {}
     const f = isObj(fields.text) ? fields.text : {}
     if (typeof f.max === 'number' && text.length > f.max) return `text must be 1–${f.max} characters`
@@ -1689,7 +1735,7 @@ export class SiloActions {
     const item: Json = { text }
     if (isObj(env.at) && isStr(env.at.field)) item[env.at.field] = now
     const ub = isObj(env.updatedBy) && isStr(env.updatedBy.field) ? env.updatedBy : null
-    if (ub && (!Array.isArray(ub.values) || ub.values.includes('owner'))) item[ub.field as string] = 'owner'
+    if (ub && (!Array.isArray(ub.values) || ub.values.includes(by))) item[ub.field as string] = by
     return item
   }
 

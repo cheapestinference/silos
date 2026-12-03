@@ -20,7 +20,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Agent } from '../types.js'
 import { rosterText } from './roster-text.js'
-import { BRIEFING_FRAGMENTS } from '../briefing-fragments.js'
+import { BRIEFING_FRAGMENTS, SKILL_SILOS, resolveSiloSpans, siloActivity, type SiloActivity } from '../briefing-fragments.js'
 
 /** plugin/context/briefing.d — the fragments the briefing is composed from. */
 export function defaultBriefingDir(): string {
@@ -28,7 +28,7 @@ export function defaultBriefingDir(): string {
 }
 
 // the skill-bound fragments, in composition order (briefing-fragments.ts)
-export { BRIEFING_FRAGMENTS }
+export { BRIEFING_FRAGMENTS, SKILL_SILOS }
 
 /** plugin/context/recipes — the claim/release curls, the ONE source of each:
  *  team-plan's SKILL.md, team-plan.without.md and
@@ -75,14 +75,20 @@ function contextDir(briefingDir: string): string {
 }
 
 /** The briefing for a session whose skills are `has`: base → team-plan →
- *  vault-secrets → responsibility, each `.with` when the skill
- *  is there and `.without` otherwise, joined by "\n", no final "\n". An
- *  unreadable part is left out; '' when none reads. Read now (an edited
- *  fragment reaches the next run). */
-export function briefingText(has: readonly string[], dir = defaultBriefingDir()): string {
+ *  vault-secrets, each `.with` when the skill is there and `.without`
+ *  otherwise, joined by "\n", no final "\n". Every text follows its silo
+ *  (`active`: by default the registry's answer, set at boot —
+ *  briefing-fragments.ts): a fragment whose skill belongs to a silo that is
+ *  not active is left out whole, and a `{{silo:<id>}}…{{/silo:<id>}}` span
+ *  inside a part is kept only while that silo is active — with every silo
+ *  active the bytes are the parts with the markers removed. An unreadable
+ *  part is left out; '' when none reads. Read now (an edited fragment
+ *  reaches the next run). */
+export function briefingText(has: readonly string[], dir = defaultBriefingDir(), active: SiloActivity = siloActivity()): string {
   const set = new Set(has)
-  const parts = [part(join(dir, 'base.md')), ...BRIEFING_FRAGMENTS.map((n) => part(join(dir, `${n}.${set.has(n) ? 'with' : 'without'}.md`)))]
-  const text = parts.filter((p) => p !== '').join('\n')
+  const on = BRIEFING_FRAGMENTS.filter((n) => !Object.hasOwn(SKILL_SILOS, n) || active(SKILL_SILOS[n]!.silo))
+  const parts = [part(join(dir, 'base.md')), ...on.map((n) => part(join(dir, `${n}.${set.has(n) ? 'with' : 'without'}.md`)))]
+  const text = resolveSiloSpans(parts.filter((p) => p !== '').join('\n'), active)
   return text.includes(CONTEXT_MARK) ? text.split(CONTEXT_MARK).join(contextDir(dir)) : text
 }
 

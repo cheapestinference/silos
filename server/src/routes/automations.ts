@@ -82,8 +82,11 @@ export interface AutomationCreateApi {
    *  stamped with who proposed it — never the self-creation limits */
   createStamped(
     body: unknown,
-    stamp: Pick<Automation, 'createdBy' | 'origin' | 'acceptedFrom'>,
+    stamp: Pick<Automation, 'createdBy' | 'origin' | 'acceptedFrom' | 'proposedIn'> & { paused?: true },
   ): { automation: Automation; generatedSecret?: string } | { code: number; error: string }
+  /** the owner's «Run now» (POST /api/automations/:id/run-now): the same
+   *  resident call, the same honest 409s */
+  runNow(id: string): Promise<{ ok: true } | { error: string; code: number }>
 }
 
 export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx): AutomationCreateApi {
@@ -264,6 +267,7 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
           return { code: 400, error: err instanceof Error ? err.message : String(err) }
         }
       },
+      runNow: (id) => resident.runNowManual(id),
     }
 
     // A bearer's create: ONLY from its heartbeat's
@@ -350,10 +354,12 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
       // proposal (S5-r4) — checked first (still pending, this agent's, its
       // input intact: S1-r4), resolved only once the create succeeded
       const fromProposal = (req.body as { proposal?: unknown } | null)?.proposal
+      let proposedIn: string | undefined
       if (fromProposal !== undefined) {
         if (!proposals) return reply.code(400).send({ error: 'invalid proposal id' })
         const r = proposals.reviewable(fromProposal, 'automation', String((req.body as { agentId?: unknown }).agentId))
         if (!r.ok) return reply.code(r.code).send({ error: r.error })
+        proposedIn = r.proposal.session
       }
       const prepared = prepareCreate(req.agentId, req.body)
       if ('error' in prepared) return reply.code(prepared.code).send({ error: prepared.error })
@@ -361,7 +367,9 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
         // the owner's create with a period is born with the budget its
         // period asks — one from a proposal's «Review ›»
         // keeps the default, as the accept would
-        const automation = createAutomation(fromProposal === undefined ? withPeriodBudget(prepared.input, req.body) : prepared.input)
+        const input = fromProposal === undefined ? withPeriodBudget(prepared.input, req.body) : prepared.input
+        // the conversation it was proposed in keeps it on its radius
+        const automation = createAutomation(proposedIn !== undefined ? { ...input, proposedIn } : input)
         const proposal = typeof fromProposal === 'string' ? (proposals?.resolveReviewed(fromProposal) ?? null) : null
         if (proposal) setImmediate(() => checkInbox())
         return reply.code(201).send({ automation: shownTo(req, automation), ...once(prepared.generatedSecret), ...(proposal ? { proposal } : {}) })
@@ -484,9 +492,13 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
       // deleting it — otherwise it stayed hanging in
       // /api/automations/pending forever (Approve failed with a 404).
       resident.cancelPendingApprovals(req.params.id)
-      automations.delete(req.params.id)
+      // to ~/.silos/trash/automations like an agent's withdrawal, never gone
+      // for good: «Undo» (the restore route) brings it back
+      const ledger = initiative()
+      if (ledger) ledger.trash(doomed)
+      else automations.delete(req.params.id)
       resident.reconcileFileWatchers() // the deleted automation's watcher closes
-      return { ok: true }
+      return { ok: true, ...(ledger ? { trashed: doomed.id } : {}) }
     })
 
     // Fire-and-forget, same contract as the webhook — an immediate 202,
@@ -496,6 +508,16 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
       const res = await resident.runNowManual(req.params.id)
       if ('error' in res) return reply.code(res.code).send({ error: res.error })
       return reply.code(202).send(res)
+    })
+
+    // The owner's «Stop» on its live run, whatever the lane: a command with
+    // no time limit runs until it ends — this is how it ends sooner. 409:
+    // nothing of it is running here.
+    app.post<{ Params: { id: string } }>('/api/automations/:id/stop', async (req, reply) => {
+      if (req.agentId !== undefined) return reply.code(403).send({ error: 'only the owner stops a run' })
+      if (!automations.get(req.params.id)) return reply.code(404).send({ error: 'automation not found' })
+      if (!resident.cancelLiveRun(req.params.id)) return reply.code(409).send({ error: 'no run of it is running' })
+      return reply.code(202).send({ ok: true })
     })
 
     app.post<{ Params: { id: string } }>('/api/automations/:id/pause', async (req, reply) => {

@@ -25,7 +25,7 @@
 
 import type { Harness, HarnessBootContext, HarnessRuntime, LaunchSpec } from '../contract.js'
 import { opencodeBin, opencodeInstallDirs } from './bin.js'
-import { fenceToPermission } from './fence.js'
+import { fenceToPermission, opencodeExtraDenies } from './fence.js'
 import { opencodeRefToPin } from './pin.js'
 import { PROVIDER_KEY_ENV, defaultSkillsPath, envFor, exportSnippet } from './launch.js'
 import { opencodeLoadsPersonalSkills } from './assemble.js'
@@ -82,7 +82,7 @@ function bootOpencode(ctx: HarnessBootContext): HarnessRuntime {
     registry: ctx.registry,
     globalDb: existsSync(opencodeDb) ? opencodeDb : null,
     muted: ctx.muted,
-    ephemeralPrefix: ctx.ephemeral,
+    ephemeralPrefixes: ctx.ephemeral,
     asks: ctx.asks,
   })
   // `opencode --version`, once (cached) — see tui-auth.ts.
@@ -196,6 +196,9 @@ export const opencode: Harness = {
       h = home.replace(/\/+$/, '')
     return [`${f}/opencode.json`, `${f}/opencode.jsonc`, `${f}/.opencode/**`, `${h}/.config/opencode/**`]
   },
+  // what its launch denies on top of the overlay (fence.ts): config files
+  // and dirs anywhere below or above the worktree, the global config
+  extraDenies: (folder, home) => opencodeExtraDenies(folder, home),
   // what it could load from a folder above a project: the instruction files
   // it walks up to the nearest .git, else `/` (launch.ts projectInstructions,
   // worktree.ts); its config and dir upward to the same stop are unmeasured

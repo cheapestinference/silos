@@ -9,6 +9,7 @@ import { createSiloValidate, draftPath, readDraft, validateSilo, type ValidatorC
 import { SiloRegistry } from '../src/silos/registry.js'
 import { SiloReader } from '../src/silos/reader.js'
 import { siloManifest } from './helpers/silo-manifests.js'
+import { conductHash, protocolHash } from '../src/conduct/catalog.js'
 
 const REF_DIR = join(import.meta.dirname, '..', '..', 'docs', 'standard', 'reference')
 type Json = Record<string, any>
@@ -423,5 +424,80 @@ describe('every reference manifest validates', () => {
       if (!r.ok) bad.push(`${f}: ${r.errors.map((e) => `${e.where} ${e.message}`).join('; ')}`)
     }
     expect(bad).toEqual([])
+  })
+})
+
+describe("13 — conduct (spec.conduct): method text in the catalog's slots, capped, kept to judgment", () => {
+  const reviewer = (over: Json = {}): Json => ({
+    apiVersion: 'silo-standard/v0',
+    metadata: { id: 'careful-review', version: '0.1.0', name: 'Careful review' },
+    spec: {
+      producer: { role: 'reviewer' },
+      conduct: [{ slot: 'review', texts: { 'ask-row': 'a review: read the diff first, then say what breaks' } }],
+      ...over,
+    },
+  })
+  it('a conduct-only manifest validates (a producer role and its conduct, nothing else)', () => {
+    const r = validateSilo(reviewer(), ctx())
+    expect(r.errors).toEqual([])
+    expect(r.ok).toBe(true)
+  })
+  it('conduct needs a producer role — its audience is the binding', () => {
+    const m = reviewer()
+    delete m.spec.producer
+    expect(validateSilo(m, ctx()).errors.map((e) => e.check)).toContain(1)
+  })
+  it('refused: an unknown slot, a slot filled twice, a point the slot does not have, a text over its cap (with its length)', () => {
+    const m = reviewer({
+      conduct: [
+        { slot: 'planning', texts: { wake: 'x' } },
+        { slot: 'review', texts: { 'ask-row': 'x'.repeat(201) } },
+        { slot: 'review', texts: { 'ask-row': 'y' } },
+        { slot: 'task-turn', texts: { protocol: 'z', wake: 'ok' } },
+      ],
+    })
+    const errs = errorsOf(m)
+    expect(errs.every(([c]) => c === 13)).toBe(true)
+    expect(errs.map(([, w]) => w)).toEqual(['spec.conduct[0].slot', 'spec.conduct[1].texts.ask-row', 'spec.conduct[2].slot', 'spec.conduct[3].texts.protocol'])
+    expect(errs[1]![2]).toContain('201 characters — the cap is 200')
+  })
+  it('refused in conduct: a URL, a $VARIABLE, a fenced command', () => {
+    for (const text of ['read https://example.com/rules first', 'answer to $SILOS_API', 'run ```npm test``` before', 'see www.example.com.']) {
+      const m = reviewer({ conduct: [{ slot: 'review', texts: { 'ask-row': text } }] })
+      expect(
+        errorsOf(m).map(([c, w]) => [c, w]),
+        text,
+      ).toEqual([[13, 'spec.conduct[0].texts.ask-row']])
+    }
+  })
+  it('a `measured` record of other words is refused; of these words it validates', () => {
+    const m = reviewer()
+    const texts = m.spec.conduct[0].texts
+    m.spec.conduct[0].measured = { against: 'plans@0.8.2', texts: conductHash({ 'ask-row': 'other words' }) }
+    expect(errorsOf(m).map(([c, w]) => [c, w])).toEqual([[13, 'spec.conduct[0].measured.texts']])
+    m.spec.conduct[0].measured.texts = conductHash(texts)
+    expect(errorsOf(m)).toEqual([])
+    // a protocol record: only where the slot carries one, and of THIS protocol
+    m.spec.conduct[0].measured.protocol = { texts: conductHash(texts), unmeasured: 'never run' }
+    expect(errorsOf(m).map(([c, w]) => [c, w])).toEqual([[13, 'spec.conduct[0].measured.protocol']])
+    const t = reviewer({
+      producer: { role: 'task-agent', instructions: { summary: 'Work your tasks.', protocol: ['Claim first.'] } },
+      conduct: [{ slot: 'task-turn', texts: { wake: 'Decide what is yours.' } }],
+    })
+    t.spec.conduct[0].measured = {
+      texts: conductHash(t.spec.conduct[0].texts),
+      unmeasured: 'never run',
+      protocol: { texts: protocolHash(t), unmeasured: 'never run' },
+    }
+    expect(errorsOf(t)).toEqual([])
+    t.spec.producer.instructions.protocol = ['Claim first, always.']
+    expect(errorsOf(t).map(([c, w]) => [c, w])).toEqual([[13, 'spec.conduct[0].measured.protocol.texts']])
+  })
+  it('a task-turn filler carries its protocol in producer.instructions, under its cap', () => {
+    const m = reviewer({
+      producer: { role: 'task-agent', instructions: { summary: 's'.repeat(2300) } },
+      conduct: [{ slot: 'task-turn', texts: { wake: 'Decide what is yours.' } }],
+    })
+    expect(errorsOf(m).map(([c, w]) => [c, w])).toEqual([[13, 'spec.producer.instructions']])
   })
 })

@@ -12,11 +12,12 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { textOf, toolResultsOf, isNoise, conversationalMessage, planProposalOf, planApproved, PARKING_KIND, TASK_NOTIFICATION_ID_RE } from './parser.js'
-import { SHELL_MAX_MS } from '../../work-live.js'
+import { shellAwaited } from '../../work-live.js'
 import { modelsWithoutPrice, priceUsage } from './model-prices.js'
 import { scrubReason } from '../../tool-health.js'
-import { FENCE_REFUSAL_WHOLE_RE, normalizeToolError, refusedPathOf, REFUSED_CAP } from '../../territory.js'
-import type { SessionContext, PlanTask, SubagentRef, StartNotice } from '../../types.js'
+import { isFenceRefusal, normalizeToolError, refusedPathInText, refusedPathOf, REFUSED_CAP, wrappedRefusal } from '../../territory.js'
+import type { SessionContext, PlanTask, SubagentRef, StartNotice, ServedAtStart } from '../../types.js'
+import { servedPart, servedDescription } from './loads/skill-names.js'
 
 // EPHEMERAL bookkeeping (doesn't travel in `state`, same as `pendingTools`
 // in TranscriptAccumulator): links a tool_use to its future tool_result.
@@ -226,6 +227,14 @@ export class ContextAccumulator {
   // like pendingCreates (the window is two lines of one start).
   private startDelta: StartNotice | null = null
   private entrypoint: string | null = null
+  // what the LATEST start's skill listings said MCP servers serve
+  // (SessionContext.served): reset at an initial listing only, extended by a
+  // later listing of the same start that has a served part
+  private servedObj: ServedAtStart | null = null
+  // every name ANY start listed as served (SERVED_CAP, oldest dropped) — not
+  // part of the context: the reader publishes it and saves it with the cache
+  // entry (servedEver), and the catalog never offers such a name as «seen»
+  private servedEverArr: string[] = []
 
   // Ephemeral — see comment above.
   private pendingCreates = new Map<string, PendingCreate>()
@@ -307,7 +316,14 @@ export class ContextAccumulator {
     }
   }
 
-  constructor(state?: SessionContext) {
+  // `sessionId`: the conversation this accumulates — the proof of life of a
+  // background command it awaits (work-live.ts shellAwaited). Absent: the bound alone.
+  constructor(
+    state?: SessionContext,
+    private readonly sessionId?: string,
+    servedEver?: readonly string[],
+  ) {
+    if (servedEver) this.servedEverArr = servedEver.filter((n) => typeof n === 'string').slice(-SERVED_CAP)
     if (!state) return
     if (state.plan) {
       for (const t of state.plan.tasks) {
@@ -370,6 +386,19 @@ export class ContextAccumulator {
         needsAuth: [...state.start.needsAuth],
         ...(state.start.needsAuthIds ? { needsAuthIds: [...state.start.needsAuthIds] } : {}),
       }
+    // caches < v53 carry no served
+    if (state.served) this.servedObj = copyServed(state.served)
+  }
+
+  /** The latest start's served skills (a copy) — the reader publishes it
+   *  for its cheap accessor (servedOf), never through `state`. */
+  get served(): ServedAtStart | null {
+    return this.servedObj ? copyServed(this.servedObj) : null
+  }
+
+  /** Every name any start listed as served (a copy, oldest first). */
+  get servedEver(): string[] {
+    return [...this.servedEverArr]
   }
 
   // cheap accessor for the overview/session meta (metaOf): whether an
@@ -403,10 +432,11 @@ export class ContextAccumulator {
       waiting: this.waitingObj,
       ...((): Partial<Pick<SessionContext, 'background'>> => {
         // an entry whose notification never came (the engine died) leaves
-        // the serving after SHELL_MAX_MS — and the next flush drops it
+        // the serving after SHELL_MAX_MS once no process of the conversation
+        // runs (proof of life, work-live.ts) — and the next flush drops it
         const fresh = this.backgroundArr.filter((b) => {
           const t = Date.parse(b.since)
-          return !Number.isFinite(t) || Date.now() - t < SHELL_MAX_MS
+          return !Number.isFinite(t) || shellAwaited(t, this.sessionId, Date.now())
         })
         return fresh.length > 0 ? { background: fresh.map((b) => ({ ...b })) } : {}
       })(),
@@ -435,6 +465,7 @@ export class ContextAccumulator {
             },
           }
         : {}),
+      ...(this.servedObj ? { served: copyServed(this.servedObj) } : {}),
     }
   }
 
@@ -455,6 +486,39 @@ export class ContextAccumulator {
   // the same record to TranscriptAccumulator.feedRecord too).
   feedRecord(e: Record<string, unknown>): void {
     this.ingest(e)
+  }
+
+  // One skill listing record: its served part (skill-names.ts servedPart).
+  // An initial listing starts a new start's list (empty when it serves
+  // none); a later one of the same start extends it only when it has a
+  // served part. Every served name joins servedEver.
+  private noteServed(a: Record<string, unknown>, ts: string | null, entrypoint: string | null): void {
+    const initial = a.isInitial !== false
+    const part = servedPart(a)
+    if (initial) {
+      const mode = entrypoint === 'cli' ? 'console' : entrypoint?.startsWith('sdk') ? 'chat' : null
+      this.servedObj = { at: ts, mode, skills: [] }
+    }
+    if (part === null) return
+    if (this.servedObj === null) {
+      const mode = entrypoint === 'cli' ? 'console' : entrypoint?.startsWith('sdk') ? 'chat' : null
+      this.servedObj = { at: ts, mode, skills: [] }
+    }
+    if (part.skills === null) {
+      this.servedObj.whole = true
+      return
+    }
+    for (const { name, line } of part.skills) {
+      const description = servedDescription(name, line)
+      const skill = { name, ...(description !== undefined ? { description: description.slice(0, SERVED_DESCRIPTION_MAX) } : {}) }
+      const at = this.servedObj.skills.findIndex((x) => x.name === name)
+      if (at >= 0) this.servedObj.skills[at] = skill
+      else if (this.servedObj.skills.length < SERVED_CAP) this.servedObj.skills.push(skill)
+      const ever = this.servedEverArr.indexOf(name)
+      if (ever >= 0) this.servedEverArr.splice(ever, 1)
+      this.servedEverArr.push(name)
+      if (this.servedEverArr.length > SERVED_CAP) this.servedEverArr.splice(0, this.servedEverArr.length - SERVED_CAP)
+    }
   }
 
   private toolKey(server: string | null, name: string): string {
@@ -513,6 +577,8 @@ export class ContextAccumulator {
         // start's — its own delta, or, with none, a clean one: a start that
         // wrote no failure record has none (the old failure does not carry
         // over)
+        if (a?.type === 'skill_listing')
+          this.noteServed(e.attachment as Record<string, unknown>, ts, typeof e.entrypoint === 'string' ? e.entrypoint : this.entrypoint)
         if (a?.type === 'skill_listing' && (a as { isInitial?: unknown }).isInitial !== false) {
           if (this.startObj !== null) {
             const mode = this.startObj.mode
@@ -572,8 +638,21 @@ export class ContextAccumulator {
     }
   }
 
+  private pushRefused(ts: string | null, path: string | null): void {
+    this.refusedArr.push({ at: ts ?? '', path })
+    if (this.refusedArr.length > REFUSED_CAP) this.refusedArr.splice(0, this.refusedArr.length - REFUSED_CAP)
+  }
+
   private ingestSystem(e: Record<string, unknown>, ts: string | null): void {
     const content = typeof e.content === 'string' ? e.content : ''
+    if (e.subtype === 'local_command') {
+      // a typed /skill whose shell injection a deny rule refused: the
+      // engine's wrapped refusal is this record's whole stderr. Counted,
+      // never an event; no other local_command record is read.
+      const inner = wrappedRefusal(normalizeToolError(content))
+      if (inner !== null) this.pushRefused(ts, refusedPathInText(inner))
+      return
+    }
     let kind: SessionContext['events'][number]['kind']
     let text = content
     switch (e.subtype) {
@@ -959,12 +1038,14 @@ export class ContextAccumulator {
 
     for (const r of toolResultsOf(content)) {
       // a refused call: only an is_error result whose WHOLE text is a pinned
-      // refusal shape — a Read of a file quoting the phrase is not one
-      const path = this.pendingPaths.get(r.toolUseId)
+      // refusal shape — a Read of a file quoting the phrase is not one. A
+      // Skill/Agent call whose skill's injection was refused names no path
+      // in its input: the path is the one the engine's refusal names.
+      const path = this.pendingPaths.get(r.toolUseId) ?? null
       this.pendingPaths.delete(r.toolUseId)
-      if (r.isError && FENCE_REFUSAL_WHOLE_RE.test(normalizeToolError(r.text))) {
-        this.refusedArr.push({ at: ts ?? '', path: path ?? null })
-        if (this.refusedArr.length > REFUSED_CAP) this.refusedArr.splice(0, this.refusedArr.length - REFUSED_CAP)
+      if (r.isError && isFenceRefusal(r.text)) {
+        const inner = path === null ? wrappedRefusal(normalizeToolError(r.text)) : null
+        this.pushRefused(ts, path ?? (inner === null ? null : refusedPathInText(inner)))
       }
       this.resolveTaskCreate(r.toolUseId, r.text)
       this.resolveArtifact(r.toolUseId, r.text, e.toolUseResult as { url?: unknown; path?: unknown; title?: unknown } | undefined, ts)
@@ -1103,6 +1184,16 @@ export class ContextAccumulator {
       if (task) task.agents.push(agentId)
     }
   }
+}
+
+// A conversation keeps at most this many served skills per start, and of
+// names ever served (the engine lists at most 100 per server); a served
+// description is cut at SERVED_DESCRIPTION_MAX characters.
+export const SERVED_CAP = 400
+export const SERVED_DESCRIPTION_MAX = 240
+
+function copyServed(s: ServedAtStart): ServedAtStart {
+  return { at: s.at, mode: s.mode, skills: s.skills.map((k) => ({ ...k })), ...(s.whole ? { whole: true as const } : {}) }
 }
 
 // The start notice of a conversation: its newest start's deferred-tools

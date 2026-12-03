@@ -205,6 +205,17 @@ export class Resident {
           console.warn('resident: task mode failed —', err instanceof Error ? err.message : err)
         }
       }
+      // the unattended turns that went quiet give their slot back (quiet-turns.ts)
+      if (this.deps.quiet) {
+        try {
+          this.deps.quiet.sweep(now.getTime(), (key) => {
+            const slash = key.indexOf('/')
+            return slash > 0 ? this.deps.index.getMeta(key.slice(0, slash), key.slice(slash + 1)) : null
+          })
+        } catch (err) {
+          console.warn('resident: the quiet-turn sweep failed —', err instanceof Error ? err.message : err)
+        }
+      }
       if (this.deps.escalation) {
         try {
           this.deps.escalation.tick(now.getTime())

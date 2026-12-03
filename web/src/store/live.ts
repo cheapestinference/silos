@@ -230,7 +230,16 @@ export const createLiveSlice =
             // a run that ended may have entered (or healed) the inbox — a
             // failure, a retry on hold — so Home re-fetches the board now
             const ended = ev.run.status !== 'running' && ev.run.status !== 'queued'
-            return { automationsPending, automationRuns, ...(ended ? { inboxTick: s.inboxTick + 1 } : {}) }
+            // the run in flight per automation: in while it runs, out when
+            // THAT run ends (an older run's end never clears a newer one)
+            const id = ev.run.automationId
+            let automationsLive = s.automationsLive
+            if (!ended && automationsLive[id] !== ev.run.id) automationsLive = { ...automationsLive, [id]: ev.run.id }
+            else if (ended && automationsLive[id] === ev.run.id) {
+              automationsLive = { ...automationsLive }
+              delete automationsLive[id]
+            }
+            return { automationsPending, automationRuns, automationsLive, ...(ended ? { inboxTick: s.inboxTick + 1 } : {}) }
           })
           return
         }

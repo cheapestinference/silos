@@ -88,6 +88,8 @@ import { ExecutionRow } from './TaskExecutions'
 import { useExecutions } from '../../hooks/useExecutions'
 import { executionsOfTask } from '../../lib/executions'
 import type { AgentView, InboxRow, SiloRecordDetail, SiloJournalLine, TaskFeedCard } from '../../lib/types'
+import type { LimitsPlace } from '../../lib/limits'
+import { TurnLimitLine, useLimits } from '../limits/Limits'
 
 // what a task's page reads of the list it was opened from
 const ONLY_TASKS = { inScope: (k: string): boolean => k.includes('/tasks/') }
@@ -537,6 +539,10 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   }
   const deliverables = useDeliverables(convs, t?.file ?? null, server.refs)
   const mode = useTaskMode(key)
+  // the task's own time limit (Limits.tsx): read while an agent owns it
+  const limitAgent = t && agents.some((a) => a.id === t.owner) ? t.owner : null
+  const limitPlace = useMemo<LimitsPlace | null>(() => (limitAgent ? { kind: 'task', task: key } : null), [limitAgent, key])
+  const limits = useLimits(limitPlace, { task: key, agent: limitAgent })
   // opened on «Give to…» (the Untouched row of a task whose owner works in
   // another project): the form, once its choices are read — nothing picked
   const canHand = mode.view?.handTo !== undefined
@@ -1410,11 +1416,24 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   )
   // the owner's agent's control — the same as on its page:
   // «On its own» · «Only when told», said where the task is
+  // and, beside it, the time limit of this task's turns: which cap they run
+  // under (what you asked for, or its own initiative), where it comes from
+  const taskLimit =
+    ownerAgent && !finished ? (
+      <TurnLimitLine
+        handle={limits}
+        testId="task-limit"
+        stack
+        at={{ kind: 'task', agent: { id: ownerAgent.id, name: ownerAgent.name }, folder: t.folder }}
+        lead={(cls) => (cls === 'asked' ? 'This task — you asked for it' : 'This task — its own initiative')}
+      />
+    ) : null
   const moves =
-    ownerAgent && mode.view?.wakes && !finished ? (
+    ownerAgent && !finished && (mode.view?.wakes || limits.read) ? (
       <div className="mt-4 border-t border-line/60 pt-3" data-testid="task-moves">
         <p className="mb-1.5 text-[12px] text-ink-3">Without you</p>
-        <ControlSwitch agent={ownerAgent} compact testId="task-moves-control" onChanged={() => mode.reload()} />
+        {mode.view?.wakes ? <ControlSwitch agent={ownerAgent} compact testId="task-moves-control" onChanged={() => mode.reload()} /> : null}
+        {taskLimit ? <div className={mode.view?.wakes ? 'mt-2.5' : ''}>{taskLimit}</div> : null}
       </div>
     ) : null
 

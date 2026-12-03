@@ -24,12 +24,33 @@
 export const TOOL_MAX_MS = 30 * 60_000
 // A background command the conversation launched and awaits (the engine
 // re-opens it when the command ends) is work with the turn CLOSED.
-// Its end is a notification that may never come — the engine died,
-// a server left running on purpose — so it is bounded too, wider: a suite
-// or a build runs for minutes, rarely hours.
+// Its end is a notification that may never come — the engine died — so
+// without proof of life it is bounded: SHELL_MAX_MS. Proof of life lifts
+// the bound: while a process of the conversation still runs (the System
+// silo's process records, attributed by the session id every child
+// inherits — silos/processes.ts) the command is work however long it
+// takes. The bound applies only once that process is gone and no
+// notification came.
 export const SHELL_MAX_MS = 2 * 3600_000
 
+// session id → a process of that conversation runs now (state `running`:
+// alive AND its conversation runs — a dead engine sends no notification).
+// Wired once at boot (index.ts); absent (tests, no /proc): the bound alone.
+let shellProof: ((sessionId: string) => boolean) | null = null
+export function setShellProof(fn: ((sessionId: string) => boolean) | null): void {
+  shellProof = fn
+}
+
+/** A command started at `since` is still awaited work: within the bound,
+ *  or past it while a process of the conversation `id` runs. */
+export function shellAwaited(since: number, id: string | undefined, now: number): boolean {
+  if (!(since > 0)) return false
+  if (now - since < SHELL_MAX_MS) return true
+  return id !== undefined && shellProof !== null && shellProof(id)
+}
+
 export interface WorkSignals {
+  id?: string // the conversation's session id: the proof of life of a command it awaits
   mtime: number
   turnOpen?: boolean
   lastRole?: 'user' | 'assistant'
@@ -61,9 +82,17 @@ export function mainTurnAtWork(s: WorkSignals, now: number, liveMs: number): boo
   return now - s.mtime < liveMs || toolOpen(s.toolSince, now)
 }
 
-/** A background command it launched is still awaited, within the bound. */
-export function shellAtWork(s: Pick<WorkSignals, 'shellSince'>, now: number): boolean {
-  return s.shellSince !== undefined && s.shellSince > 0 && now - s.shellSince < SHELL_MAX_MS
+/** A background command it launched is still awaited: within the bound, or alive past it. */
+export function shellAtWork(s: Pick<WorkSignals, 'shellSince' | 'id'>, now: number): boolean {
+  return s.shellSince !== undefined && shellAwaited(s.shellSince, s.id, now)
+}
+
+/** Proof of life of the command it awaits, as the session view carries it
+ *  (`shellAlive`): it awaits one AND a process of the conversation runs now.
+ *  The web's twin (lib/live.ts shellRunning) has no process table — this
+ *  flag lifts its SHELL_MAX_MS bound by the same rule as shellAwaited. */
+export function shellAlive(s: Pick<WorkSignals, 'shellSince' | 'id'>): boolean {
+  return s.shellSince !== undefined && s.shellSince > 0 && s.id !== undefined && shellProof !== null && shellProof(s.id)
 }
 
 /** Working: its main turn, its background work or a command it awaits is live. */

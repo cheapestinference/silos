@@ -33,6 +33,7 @@ import { KnowsLibrary } from './knows/KnowsLibrary'
 import { folderSubject, useKnowsSources, type FolderSubject } from './knows/KnowsAnatomy'
 import type { ProjectTab } from '../store'
 import type { AgentView, SessionView } from '../lib/types'
+import { ProjectLimits } from './limits/ProjectLimits'
 
 // master's sessions whose cwd falls inside this folder — the project has
 // its own agents, but these sessions didn't classify into any of them
@@ -475,6 +476,8 @@ export function ProjectPage() {
           after={
             <>
               <OrphansBlock folder={folder} projectAgents={projectAgents} orphans={orphans} />
+              {/* what may happen here without you: its own line, a sheet away (Limits) */}
+              <ProjectLimits folder={folder} />
               <ProjectActions folder={folder} />
             </>
           }

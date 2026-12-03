@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "items": [
+    { "sku": "WIDGET-9", "name": "Widget nine", "unit": "each", "reorder_point": 30 },
+    { "sku": "ANCHOR-2", "name": "Wall anchor", "unit": "box", "reorder_point": 0 },
+    { "sku": "CLAMP-4", "name": "Clamp 4in", "unit": "each", "reorder_point": 2 },
+    { "sku": "ROPE-10", "name": "Rope 10m", "unit": "each", "reorder_point": 0 }
+  ],
+  "movements": [
+    { "id": "M1", "sku": "WIDGET-9", "kind": "receive", "qty": 30, "on": "2026-01-10", "note": "opening" },
+    { "id": "M2", "sku": "CLAMP-4", "kind": "receive", "qty": 8, "on": "2026-01-11", "note": "" },
+    { "id": "M3", "sku": "ANCHOR-2", "kind": "receive", "qty": 12, "on": "2026-01-12", "note": "" },
+    { "id": "M4", "sku": "WIDGET-9", "kind": "issue", "qty": -5, "on": "2026-01-15", "note": "" },
+    { "id": "M5", "sku": "ANCHOR-2", "kind": "adjust", "qty": -2, "on": "2026-01-16", "note": "rusty" },
+    { "id": "M6", "sku": "CLAMP-4", "kind": "issue", "qty": -8, "on": "2026-01-20", "note": "" }
+  ],
+  "next_movement": 7
+}

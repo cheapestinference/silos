@@ -60,8 +60,8 @@ curl -s -X POST ${SILOS_API:-http://127.0.0.1:3210}/api/tasks/release \
 ```
 
 As it is, the release sends the task back to `pending`, for someone to pick
-up. To leave it otherwise, add `"state"` to the body — `"state":"done"`,
-`"state":"blocked"` (write its `dependsOn` or `waitingOn` first) or
+up. To leave it otherwise, add `"state"` to the body — `"state":"done"`
+(with `"evidence":"<what proves it>"`), `"state":"blocked"` (write its `dependsOn` or `waitingOn` first) or
 `"state":"in_review"` (write its `waitingOn` naming who reviews first). What
 each answer means is in [reference/answers.md](reference/answers.md).
 
@@ -72,7 +72,10 @@ each answer means is in [reference/answers.md](reference/answers.md).
    and draft that plan WITH the human: propose tasks, owners and
    dependencies, adjust to their feedback, then write the file. Do not
    seed it with the person's future OKs or reviews: ask when you reach the
-   point where you cannot go on (a wait on your task), not before.
+   point where you cannot go on (a wait on your task), not before. A task
+   is the smallest piece someone could accept or send back on its own; it
+   fits one sitting and ends in something checkable — a file, a record, a
+   merged commit. Longer work is several tasks chained with `dependsOn`.
 2. **Update the file on EVERY status change** (yours, or one the human
    reports) — never batch silently. This includes EVIDENCE, not just words:
    when something the human did shows up on its own — a document lands in
@@ -95,7 +98,9 @@ each answer means is in [reference/answers.md](reference/answers.md).
    (all dependencies done) and can run in parallel.
 5. When resuming work, read the task's file FIRST and continue from its
    state. The task's owner claims it first («Claiming a task»), then reads
-   the file; for someone else's task, message its owner.
+   the file; for someone else's task, message its owner. After a
+   compaction too: notes and what is on disk win over what you remember —
+   note what now exists whenever redoing it would be costly.
 6. **Work asked by a message becomes a task.** When a message (from the
    owner or another agent) asks for work longer than a few minutes, it
    becomes a task — in the project's list, unless it belongs to a named plan
@@ -117,6 +122,13 @@ each answer means is in [reference/answers.md](reference/answers.md).
    is done, move the file to `plans/closed/` (Silos only reads
    `plans/*.plan.json`). Never the project's list `plans/tasks.plan.json`:
    it stays, and Silos rotates its old finished tasks itself.
+9. **Your own task is `done` only on evidence produced after your last
+   change** — what you ran and what it answered (totals, failures, exit
+   code — never «should pass»), the file read back, the record's id, the
+   commit. Send it with the release ("state":"done","evidence":"…"): Silos
+   writes it as your closing note and refuses a `done` without it. Say what
+   it covers and no more. Finished but unable to check it: `in_review` with
+   the doubt as `asked`.
 
 ## Three things that are not the same
 
@@ -203,6 +215,16 @@ before you write a field you have not written before.
 
 ## Asking and waiting
 
+- **Decide what is yours to decide.** Wait on the owner only for what is
+  theirs and you cannot go on without — consent to something irreversible,
+  outward-facing or that spends money, a choice that is genuinely theirs,
+  or what they said they want to be asked — and never for what the task's
+  notes, the plan or `context/` already answer. A rule of their domain that
+  the brief leaves open (a limit, who is eligible, an amount, what counts
+  as an error, what their user sees) is theirs: ask it before you build on
+  a guess — the code is yours, the business rule is not. The rest you
+  decide, and a note says what you decided, why, and what it costs if you
+  are wrong.
 - **Work from another agent of the same project** → a task owned by that
   agent, and `dependsOn` it if you wait (same file). Creating the task wakes
   nobody: only the owner's gesture starts it.
@@ -232,5 +254,6 @@ release a task.
 | [reference/schema.md](reference/schema.md) | you write a field beyond the smallest task, create a task in an unattended turn, or the project's list rotated |
 | [reference/asking.md](reference/asking.md) | you ask another agent, answer an ask, or wait on a person |
 | [reference/answers.md](reference/answers.md) | a claim or a release answered something other than a plain 200, or Silos does not answer |
+| [reference/reviewing.md](reference/reviewing.md) | you ask for a review, are asked for one, or a verdict comes back |
 | [reference/reconciling.md](reference/reconciling.md) | you are asked to check that tasks are up to date |
 | [reference/executing-a-document.md](reference/executing-a-document.md) | you execute an implementation plan that already exists as a document |

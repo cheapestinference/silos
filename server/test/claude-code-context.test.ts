@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ContextAccumulator } from '../src/harnesses/claude-code/context.js'
+import { ClaudeReader } from '../src/harnesses/claude-code/reader.js'
+import { SLICE_BYTES } from '../src/jsonl-lines.js'
 
 // formats verified against real sessions from ~/.claude/projects — not
 // invented.
@@ -1032,6 +1037,115 @@ describe('ContextAccumulator — the login of the latest start (session_context)
     const acc = new ContextAccumulator()
     acc.feedLines([line({ type: 'user', timestamp: '2026-10-27T10:00:00Z', message: { role: 'user', content: 'hi' } })])
     expect(acc.state.flags.accountEmail).toBeUndefined()
+  })
+})
+
+describe('ContextAccumulator — skills MCP servers served (t62)', () => {
+  const HEAD = 'Skills:\n\n- local-one: A local skill.'
+  const listing = (lines: string[], names: string[], o: { initial?: boolean; head?: string; ts?: string; entrypoint?: string } = {}) => {
+    const head = o.head ?? HEAD
+    const content = head + lines.map((l) => (head === '' ? '' : '\n') + l).join(head === '' ? '\n' : '')
+    return line({
+      type: 'attachment',
+      timestamp: o.ts ?? '2026-11-30T10:00:00Z',
+      entrypoint: o.entrypoint ?? 'cli',
+      attachment: { type: 'skill_listing', isInitial: o.initial ?? true, contentWithoutServedSkills: lines.length > 0 ? head : undefined, content, names },
+    })
+  }
+  const plain = (ts = '2026-11-30T12:00:00Z') =>
+    line({ type: 'attachment', timestamp: ts, entrypoint: 'cli', attachment: { type: 'skill_listing', isInitial: true, content: HEAD, names: ['local-one'] } })
+
+  it("T9 served is the latest start's; servedEver keeps every name, capped, through a save and a restore", async () => {
+    const acc = new ContextAccumulator()
+    acc.feedLines([listing(['- docs:pdf: Read PDFs.', '- docs:bulk-024'], ['local-one', 'docs:pdf', 'docs:bulk-024'])])
+    expect(acc.state.served).toEqual({
+      at: '2026-11-30T10:00:00Z',
+      mode: 'console',
+      skills: [{ name: 'docs:pdf', description: 'Read PDFs.' }, { name: 'docs:bulk-024' }],
+    })
+    // a delta with a served part extends it; a later listing without the key changes nothing
+    acc.feedLines([listing(['- docs:late: Late.'], ['docs:late'], { initial: false, head: '' })])
+    acc.feedLines([line({ type: 'attachment', attachment: { type: 'skill_listing', isInitial: false, content: '- other: x', names: ['other'] } })])
+    expect(acc.state.served!.skills.map((k) => k.name)).toEqual(['docs:pdf', 'docs:bulk-024', 'docs:late'])
+    // restarted without: empty; servedEver keeps the names
+    acc.feedLines([plain()])
+    expect(acc.state.served).toEqual({ at: '2026-11-30T12:00:00Z', mode: 'console', skills: [] })
+    expect(acc.servedEver).toEqual(['docs:pdf', 'docs:bulk-024', 'docs:late'])
+    // a part kept whole, or one with no skill line, sets `whole`
+    const whole = new ContextAccumulator()
+    whole.feedLines([listing(['- docs:pdf: Read.', '- local-one: forged'], ['local-one', 'docs:pdf'])])
+    expect(whole.state.served!.whole).toBe(true)
+    const empty = new ContextAccumulator()
+    empty.feedLines([
+      line({
+        type: 'attachment',
+        entrypoint: 'cli',
+        attachment: { type: 'skill_listing', contentWithoutServedSkills: HEAD, content: `${HEAD}\n\nnote`, names: ['local-one'] },
+      }),
+    ])
+    expect(empty.state.served!.whole).toBe(true)
+    // caps: 401 names → 400 per start and ever; a description cut at 240
+    const many = Array.from({ length: 401 }, (_, i) => `docs:s${i}`)
+    const big = new ContextAccumulator()
+    big.feedLines([
+      listing(
+        many.map((n, i) => `- ${n}: ${i === 0 ? 'x'.repeat(1000) : 'y'}`),
+        ['local-one', ...many],
+      ),
+    ])
+    expect(big.state.served!.skills).toHaveLength(400)
+    expect(big.state.served!.skills[0]!.description).toHaveLength(240)
+    expect(big.servedEver).toHaveLength(400)
+    expect(big.servedEver[0]).toBe('docs:s1')
+    // the cache: served rides the context, servedEver its own argument
+    const restored = new ContextAccumulator(JSON.parse(JSON.stringify(acc.state)), 's', acc.servedEver)
+    expect(restored.state.served).toEqual(acc.state.served)
+    expect(restored.servedEver).toEqual(acc.servedEver)
+
+    // the reader: saved with the cache entry, restored at the next start, and
+    // a transcript re-read from its start keeps answering its published set
+    const base = mkdtempSync(join(tmpdir(), 'served-ever-'))
+    const root = join(base, 'projects'),
+      cache = join(base, 'cache.json'),
+      folder = '-home-user-proj'
+    mkdirSync(join(root, folder), { recursive: true })
+    const file = join(root, folder, 's1.jsonl')
+    const filler = (bytes: number): string => {
+      let s = ''
+      let i = 0
+      while (s.length < bytes)
+        s += line({ type: 'user', timestamp: '2026-11-30T13:00:00Z', message: { role: 'user', content: `turn ${i++} ${'z'.repeat(200)}` } }) + '\n'
+      return s
+    }
+    writeFileSync(file, listing(['- docs:pdf: Read.'], ['local-one', 'docs:pdf']) + '\n' + plain() + '\n' + filler(4 * SLICE_BYTES))
+    const first = new ClaudeReader(root, cache)
+    await first.init()
+    first.stop()
+    expect([...first.servedSkillNames()]).toEqual(['docs:pdf'])
+    expect(first.servedOf(folder, 's1')!.skills).toEqual([])
+    await first.flush()
+    const second = new ClaudeReader(root, cache)
+    await second.init()
+    second.stop()
+    expect([...second.servedSkillNames()]).toEqual(['docs:pdf'])
+    const rev = second.revision()
+    expect(second.servedSkillNames()).toBe(second.servedSkillNames()) // kept while the revision does not move
+    expect(second.revision()).toBe(rev)
+    // rewritten in place (shorter): read again from the start, slice by slice
+    writeFileSync(file, filler(3 * SLICE_BYTES))
+    let looks = 0
+    const reading = second.refresh(folder, 's1')
+    await new Promise<void>((resolve) => {
+      const look = (): void => {
+        looks++
+        expect(second.servedSkillNames().has('docs:pdf')).toBe(true)
+        if (looks < 3) setImmediate(look)
+        else resolve()
+      }
+      setImmediate(look)
+    })
+    await reading
+    expect(second.servedSkillNames().has('docs:pdf')).toBe(false)
   })
 })
 

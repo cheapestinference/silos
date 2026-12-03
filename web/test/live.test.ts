@@ -134,6 +134,9 @@ describe('sessionSignal', () => {
     const quiet = { mtime: NOW - 3 * 3600_000, turnOpen: false, lastRole: 'assistant' as const }
     expect(sessionSignal({ ...quiet, shellSince: NOW - 10 * 60_000 }, NOW, false)).toBe('working')
     expect(sessionSignal({ ...quiet, shellSince: NOW - SHELL_MAX_MS - 1 }, NOW, false)).not.toBe('working')
+    // past the bound, the server's proof of life (a process of it still runs) keeps it working
+    expect(sessionSignal({ ...quiet, shellSince: NOW - SHELL_MAX_MS - 1, shellAlive: true }, NOW, false)).toBe('working')
+    expect(sessionSignal({ ...quiet, shellAlive: true }, NOW, false)).not.toBe('working')
   })
   it('a CLOSED turn blinks while a background agent is silent 5 min INSIDE a tool (subToolSince), not past the bound', () => {
     const quiet = { mtime: NOW - 20 * 60_000, lastRole: 'assistant' as const, unread: true, turnOpen: false, subMtime: NOW - 5 * 60_000 }

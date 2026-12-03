@@ -214,7 +214,13 @@ export function stripAgentContextForTitle(text: string): string {
   return out
 }
 
-// Rescuing mid-turn interjections: the Claude Agent SDK's harness persists
+// Rescuing mid-turn interjections — THE OLDER SHAPE. No transcript on record
+// holds it any more (t61 counted 0 such blocks in 3189 files back to Claude
+// Code 2.1.214): every engine since saves an absorbed message as a
+// `queued_command` attachment, read by queuedCommandOf below. Kept because it
+// costs nothing and an older transcript may still carry it.
+//
+// The shape it served: the Claude Agent SDK's harness persisted
 // messages the owner types WHILE a turn is still running wrapped INSIDE
 // the tool_result block of the tool that was running at that moment —
 // never as a normal 'user' entry. Without this rescue, those messages
@@ -340,6 +346,51 @@ export function interSessionOf(content: unknown, origin?: unknown, entry?: { isM
   const body = (close === -1 ? rest : rest.slice(0, close)).trim()
   if (body === '') return null
   return { from, text: body }
+}
+
+// A MESSAGE ABSORBED MID-TURN (t61). Since at least Claude Code 2.1.214 a
+// message that reaches a running turn — what the owner types into a busy
+// console, what Silos' chat steers (input-channel.ts), a peer's message — is
+// saved as an `attachment` row of type `queued_command`, never as a `user`
+// record and never inside a tool_result (interjectionsOf above serves the
+// older shape and matches nothing in today's transcripts). Whose voice it is
+// decides everything: a relayed note must never be read into the owner's
+// bubble.
+//
+// The owner's — all of: commandMode 'prompt'; neither the attachment nor the
+// row is isMeta (a message marked isSynthetic is saved isMeta); not a
+// subagent's own row (isSidechain); not carried over a compaction; and
+// either origin.kind 'human' (a console stamps every typed line) or — with
+// no origin at all — an SDK row (entrypoint sdk-*) the engine itself calls
+// local (rowSource absent or 'local'): in SDK mode the engine also queues
+// prompt rows of its own with no origin (rowSource 'recorded', 'harness').
+// Another session's: origin.kind 'peer' → the third voice, as a peer user
+// record. Everything else — every other origin kind, known or not, a console
+// row with no origin, another commandMode — is nobody's on screen.
+// humanTurn / hostsOwnTurn are not read: the one real unstamped row has
+// neither.
+export type QueuedCommand = { kind: 'owner'; text: string } | { kind: 'peer'; text: string; from: string }
+
+export function queuedCommandOf(e: Record<string, unknown>): QueuedCommand | null {
+  const a = e.attachment as Record<string, unknown> | undefined
+  if (!a || typeof a !== 'object' || a.type !== 'queued_command') return null
+  const origin = a.origin && typeof a.origin === 'object' ? (a.origin as { kind?: unknown }) : null
+  const isMeta = a.isMeta === true || e.isMeta === true
+  if (origin?.kind === 'peer') {
+    const inter = interSessionOf(a.prompt, origin, { isMeta })
+    return inter ? { kind: 'peer', text: inter.text.slice(0, 8000), from: inter.from } : null
+  }
+  if (a.commandMode !== 'prompt' || isMeta || e.isSidechain === true || a.carriedByCompaction === true) return null
+  const owners =
+    origin?.kind === 'human' ||
+    ((a.origin === undefined || a.origin === null) &&
+      typeof e.entrypoint === 'string' &&
+      e.entrypoint.startsWith('sdk-') &&
+      (a.rowSource === undefined || a.rowSource === 'local'))
+  if (!owners) return null
+  const text = textOf(a.prompt).trim()
+  if (isNoise(text)) return null
+  return { kind: 'owner', text: text.slice(0, 8000) }
 }
 
 export function isNoise(text: string): boolean {
@@ -674,6 +725,23 @@ export class TranscriptAccumulator {
         this.queueArr.shift()
       } else if (operation === 'popAll') {
         this.queueArr = []
+      }
+      return
+    }
+    // A message absorbed mid-turn — how every engine since 2.1.214 saves it
+    // (see queuedCommandOf). Before the conversational gate: the row has no
+    // `message`.
+    if (e.type === 'attachment') {
+      const q = queuedCommandOf(e)
+      const ts = typeof e.timestamp === 'string' ? e.timestamp : null
+      if (q?.kind === 'owner') {
+        out.push({ index: this.turnCount++, role: 'user', text: q.text, tools: [], ts, interjection: true })
+        // the owner talking into the running turn: never the title, but
+        // the last conversational role, and the turn is open
+        this.lastRole = 'user'
+        this.turnOpen = true
+      } else if (q?.kind === 'peer') {
+        out.push({ index: this.turnCount++, role: 'user', text: q.text, tools: [], ts, interSession: { from: q.from } })
       }
       return
     }

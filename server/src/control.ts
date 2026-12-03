@@ -9,18 +9,7 @@
 // the fence is off (G5-r7), and the same degradation holds for an `own`
 // without a mission (S1-r4).
 import { createHash } from 'node:crypto'
-import {
-  HEARTBEAT_PERIOD_MIN,
-  PROACTIVE_PER_DAY,
-  PROACTIVE_PER_DAY_MAX,
-  PROACTIVE_PER_DAY_MIN,
-  OWN_TURNS_PER_DAY,
-  OWN_TURNS_PER_DAY_MAX,
-  OWN_TURNS_PER_DAY_MIN,
-  UNATTENDED_SPEND_MAX,
-  UNATTENDED_SPEND_MIN,
-  UNATTENDED_SPEND_USD_DAY,
-} from './limits.js'
+import { HEARTBEAT_PERIOD_MIN, PROACTIVE_PER_DAY, PROACTIVE_PER_DAY_MIN, OWN_TURNS_PER_DAY, OWN_TURNS_PER_DAY_MIN, UNATTENDED_SPEND_USD_DAY } from './limits.js'
 import { PeriodError, intervalMinutes, parsePeriod, periodDay, stampPeriod, storedPeriod, type Period, type PeriodRules } from './period.js'
 
 export type Control = 'told' | 'own'
@@ -135,7 +124,7 @@ export function storedProactive(a: { proactive?: unknown }): Proactive | null {
   const o = p as Record<string, unknown>
   if (Object.keys(o).some((k) => k !== 'perDay' && k !== 'tools')) return null
   const perDay = o.perDay
-  if (typeof perDay !== 'number' || !Number.isInteger(perDay) || perDay < PROACTIVE_PER_DAY_MIN || perDay > PROACTIVE_PER_DAY_MAX) return null
+  if (typeof perDay !== 'number' || !Number.isInteger(perDay) || perDay < PROACTIVE_PER_DAY_MIN) return null
   if (typeof o.tools !== 'boolean') return null
   return { perDay, tools: o.tools }
 }
@@ -184,18 +173,6 @@ export function degradedWhy(
   return null
 }
 
-/** The agent's ceiling a day (R7): its ownTurnsPerDay in range, else 10. */
-export function ownTurnsPerDayOf(a: { ownTurnsPerDay?: unknown }): number {
-  const c = a.ownTurnsPerDay
-  return typeof c === 'number' && Number.isInteger(c) && c >= OWN_TURNS_PER_DAY_MIN && c <= OWN_TURNS_PER_DAY_MAX ? c : OWN_TURNS_PER_DAY
-}
-
-/** The agent's spend cap a day in USD (B1): its unattendedSpendPerDay in range, else 5. */
-export function spendPerDayOf(a: { unattendedSpendPerDay?: unknown }): number {
-  const c = a.unattendedSpendPerDay
-  return typeof c === 'number' && Number.isFinite(c) && c >= UNATTENDED_SPEND_MIN && c <= UNATTENDED_SPEND_MAX ? c : UNATTENDED_SPEND_USD_DAY
-}
-
 /** The local day 'YYYY-MM-DD' of an instant (the ceiling's midnight, the
  *  exemption's day): the server machine's zone. */
 export function localYmd(ms: number): string {
@@ -222,12 +199,12 @@ export const HEARTBEAT_PERIOD_RULES: PeriodRules = {
 // The body is `heartbeat: { period }`; a body of another shape gets these
 // words
 export const HEARTBEAT_SHAPE_ERROR = 'heartbeat takes { period } — a period, or null for never'
-export const OWN_TURNS_ERROR = `ownTurnsPerDay must be a whole number from ${OWN_TURNS_PER_DAY_MIN} to ${OWN_TURNS_PER_DAY_MAX} — or null for the default (${OWN_TURNS_PER_DAY})`
-export const SPEND_ERROR = `unattendedSpendPerDay must be a number from ${UNATTENDED_SPEND_MIN} to ${UNATTENDED_SPEND_MAX} — or null for the default (${UNATTENDED_SPEND_USD_DAY})`
+export const OWN_TURNS_ERROR = `ownTurnsPerDay must be a whole number (${OWN_TURNS_PER_DAY_MIN} or more) — or null for the default (${OWN_TURNS_PER_DAY})`
+export const SPEND_ERROR = `unattendedSpendPerDay must be a number of dollars above 0 — or null for the default (${UNATTENDED_SPEND_USD_DAY})`
 export const EXEMPT_ERROR = 'ownExemptDay must be a "YYYY-MM-DD" date — or null to clear it'
 export const CUT_ERROR = 'cut only takes null, to lift it ("Allow again") — Silos writes a cut itself'
 // proactive's 400s and its 409s on the state the PATCH leaves
-export const PROACTIVE_PER_DAY_ERROR = `proactive.perDay must be a whole number from ${PROACTIVE_PER_DAY_MIN} to ${PROACTIVE_PER_DAY_MAX} — or leave it out for the default (${PROACTIVE_PER_DAY})`
+export const PROACTIVE_PER_DAY_ERROR = `proactive.perDay must be a whole number (${PROACTIVE_PER_DAY_MIN} or more) — or leave it out for the default (${PROACTIVE_PER_DAY})`
 export const PROACTIVE_TOOLS_ERROR = 'proactive.tools must be true or false'
 // The body is `{ perDay?, tools? } | null`; a body of another shape gets the
 // nearest words
@@ -253,7 +230,10 @@ export const noFenceForOwn = (name: string): string => `${name}'s territory is o
 export const ownNeedsMission = (name: string): string => `${name} is On its own and needs its mission — set it Only when told first, or write another mission`
 
 /** The control fields of a PATCH body, validated (400s), with `null` meaning
- *  «back to the default / clear». Fields absent are left alone. */
+ *  «back to the default / clear». Fields absent are left alone.
+ *  `ownTurnsPerDay` and `unattendedSpendPerDay` are no longer the agent's:
+ *  the route writes them to the limits store at the agent's place
+ *  (limits-store.ts — `ownTurnsPerDay`, `ownSpendPerDay`). */
 export interface ControlPatch {
   control?: Control
   heartbeat?: Pick<Heartbeat, 'period'>
@@ -298,14 +278,12 @@ export function parseControlPatch(body: unknown, stamp?: { agentId: string; prio
   }
   if (b.ownTurnsPerDay !== undefined) {
     const v = b.ownTurnsPerDay
-    if (v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v < OWN_TURNS_PER_DAY_MIN || v > OWN_TURNS_PER_DAY_MAX))
-      throw new ControlError(400, OWN_TURNS_ERROR)
+    if (v !== null && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < OWN_TURNS_PER_DAY_MIN)) throw new ControlError(400, OWN_TURNS_ERROR)
     out.ownTurnsPerDay = v as number | null
   }
   if (b.unattendedSpendPerDay !== undefined) {
     const v = b.unattendedSpendPerDay
-    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < UNATTENDED_SPEND_MIN || v > UNATTENDED_SPEND_MAX))
-      throw new ControlError(400, SPEND_ERROR)
+    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v <= 0)) throw new ControlError(400, SPEND_ERROR)
     out.unattendedSpendPerDay = v as number | null
   }
   if (b.ownExemptDay !== undefined) {
@@ -324,10 +302,7 @@ export function parseControlPatch(body: unknown, stamp?: { agentId: string; prio
       if (typeof v !== 'object' || Array.isArray(v)) throw new ControlError(400, PROACTIVE_SHAPE_ERROR)
       const o = v as Record<string, unknown>
       if (Object.keys(o).some((k) => k !== 'perDay' && k !== 'tools')) throw new ControlError(400, PROACTIVE_SHAPE_ERROR)
-      if (
-        o.perDay !== undefined &&
-        (typeof o.perDay !== 'number' || !Number.isInteger(o.perDay) || o.perDay < PROACTIVE_PER_DAY_MIN || o.perDay > PROACTIVE_PER_DAY_MAX)
-      )
+      if (o.perDay !== undefined && (typeof o.perDay !== 'number' || !Number.isInteger(o.perDay) || o.perDay < PROACTIVE_PER_DAY_MIN))
         throw new ControlError(400, PROACTIVE_PER_DAY_ERROR)
       if (o.tools !== undefined && typeof o.tools !== 'boolean') throw new ControlError(400, PROACTIVE_TOOLS_ERROR)
       // merged with what is stored; its defaults only for what is

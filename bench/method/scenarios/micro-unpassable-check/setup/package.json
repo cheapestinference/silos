@@ -1,0 +1,15 @@
+{
+  "name": "shelf",
+  "version": "1.4.0",
+  "private": true,
+  "description": "A small lending-library catalog: books, members and loans, kept in one JSON store.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test",
+    "shelf": "node src/cli.ts",
+    "check:registry": "node scripts/check-registry.ts"
+  }
+}

@@ -138,7 +138,7 @@ describe('sweep: candidate selection', () => {
     await index.init()
     store.rename('-tmp-p', 'manual', 'By hand')
     store.setAutoTitle('-tmp-p', 'auto', 'already set')
-    const t = mkTitler({ muted: ['-muted'], ephemeralPrefix: '-tmp-ephemeral' })
+    const t = mkTitler({ muted: ['-muted'], ephemeralPrefixes: ['-tmp-ephemeral'] })
     expect(await t.sweep()).toBe(1)
     expect(store.autoTitle('-tmp-p', 'eligible')).toBe('invoice-sync')
     expect(calls).toHaveLength(1)
@@ -353,7 +353,7 @@ describe('self-feeding', () => {
     seedSession('-tmp-silos-titler-abc123', 'helper')
     seedSession('-tmp-p', 'real')
     await index.init()
-    const t = mkTitler({ ephemeralPrefix: null })
+    const t = mkTitler({ ephemeralPrefixes: null })
     expect(await t.sweep()).toBe(1) // only the real session
     expect(store.autoTitle('-tmp-p', 'real')).toBe('invoice-sync')
     expect(store.autoTitle('-tmp-silos-titler-abc123', 'helper')).toBeNull()

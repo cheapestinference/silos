@@ -130,7 +130,7 @@ export interface TitlerDeps {
   // sessions (SessionIndex.shouldSkip), but no path in THIS module should
   // be able to title one even if the index changed.
   muted?: readonly string[]
-  ephemeralPrefix?: string | null
+  ephemeralPrefixes?: readonly string[] | null
   // Whether Silos gave birth to the session (an automation run or a
   // message conversation — session-origins.ts). The daily cap is spent on
   // the owner's own conversations first; these come after them in each
@@ -152,7 +152,7 @@ export class Titler {
   private stateFile: string
   private now: () => Date
   private muted: Set<string>
-  private ephemeralPrefix: string | null
+  private ephemeralPrefixes: readonly string[] | null
   private liveMs: number
   private batchMax: number
   private dailyCap: number
@@ -161,7 +161,7 @@ export class Titler {
     this.stateFile = join(deps.dataDir, 'titler.json')
     this.now = deps.now ?? (() => new Date())
     this.muted = new Set(deps.muted ?? [])
-    this.ephemeralPrefix = deps.ephemeralPrefix ?? null
+    this.ephemeralPrefixes = deps.ephemeralPrefixes ?? null
     this.liveMs = deps.liveMs ?? DEFAULT_LIVE_MS
     this.batchMax = deps.batchMax ?? DEFAULT_BATCH_MAX
     this.dailyCap = deps.dailyCap ?? DEFAULT_DAILY_CAP
@@ -214,7 +214,7 @@ export class Titler {
         // titling the helper creates another helper → a self-feeding loop.
         if (m.folder.includes(TITLER_TMP_PREFIX)) return false
         if (this.muted.has(m.folder)) return false
-        if (this.ephemeralPrefix !== null && isEphemeralFolder(m.folder, this.ephemeralPrefix)) return false
+        if (this.ephemeralPrefixes !== null && isEphemeralFolder(m.folder, this.ephemeralPrefixes)) return false
         return true
       })
       // the owner's conversations first, then what Silos opened (runs,

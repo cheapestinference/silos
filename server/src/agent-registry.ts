@@ -6,19 +6,7 @@ import { fallbackHarness } from './harnesses/registry.js'
 import { stripTrailingSlash as strip, territoriesOf } from './territory.js'
 import { OUTPUT_STYLE_ID_RE } from './cockpit.js'
 import { normalizeStoredMission, parseMission, sameMission, type Mission } from './mission.js'
-import {
-  defaultHeartbeat,
-  exemptToday,
-  heartbeatOf,
-  localYmd,
-  ownTurnsPerDayOf,
-  spendPerDayOf,
-  storedProactive,
-  type Control,
-  type Cut,
-  type Heartbeat,
-  type Proactive,
-} from './control.js'
+import { defaultHeartbeat, exemptToday, heartbeatOf, localYmd, storedProactive, type Control, type Cut, type Heartbeat, type Proactive } from './control.js'
 import { endPass } from './pass.js'
 import { ControlError } from './control.js'
 import {
@@ -42,8 +30,23 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/
 const defaultFramework = (): HarnessId => fallbackHarness().id
 const DEFAULT_PROVIDER = 'default'
 
+// Silos' folder key for a path: the name the fallback engine gives the
+// folder's store on disk (Harness.folderKeys) — the key every session's
+// SessionMeta.folder carries, whatever engine ran it. Every comparison of a
+// session's folder against an agent's goes through these two, never a
+// hand-rolled replace: the engine's name truncates long paths and munges
+// every non-alphanumeric character.
+const plainKey = (p: string): string => p.replace(/[^A-Za-z0-9]/g, '-')
 export function mungePath(p: string): string {
-  return p.replace(/[/.]/g, '-')
+  return fallbackHarness().folderKeys?.key(p) ?? plainKey(p)
+}
+
+/** Is `key` the folder key of `folder` itself or of a path under it? */
+export function folderKeyWithin(key: string, folder: string): boolean {
+  const keys = fallbackHarness().folderKeys
+  if (keys) return keys.within(key, folder)
+  const own = plainKey(folder)
+  return key === own || key.startsWith(`${own}-`)
 }
 
 // Cross-session link: HONEST resolver from a message's sender in another
@@ -132,21 +135,17 @@ function revalidateControl(a: Agent, now: number): boolean {
     delete a.ownExemptDay
     changed = true
   }
-  if (a.ownTurnsPerDay !== undefined && ownTurnsPerDayOf(a) !== a.ownTurnsPerDay) {
-    console.warn(`agents.json: ${a.id}'s ownTurnsPerDay (${String(a.ownTurnsPerDay)}) is out of range — back to the default`)
-    delete a.ownTurnsPerDay
-    changed = true
-  }
   // a proactive Silos does not recognise is no proactive:
   // dropped on the safe side — a hand edit never starts rounds
+  // trust is `true` or absent — anything else written by hand is no trust
+  if (a.trustProposals !== undefined && a.trustProposals !== true) {
+    console.warn(`agents.json: ${a.id}'s trustProposals is not one Silos reads — dropped`)
+    delete a.trustProposals
+    changed = true
+  }
   if (a.proactive !== undefined && storedProactive(a) === null) {
     console.warn(`agents.json: ${a.id}'s proactive is not one Silos reads — dropped`)
     delete a.proactive
-    changed = true
-  }
-  if (a.unattendedSpendPerDay !== undefined && spendPerDayOf(a) !== a.unattendedSpendPerDay) {
-    console.warn(`agents.json: ${a.id}'s unattendedSpendPerDay (${String(a.unattendedSpendPerDay)}) is out of range — back to the default`)
-    delete a.unattendedSpendPerDay
     changed = true
   }
   return changed
@@ -385,14 +384,13 @@ export class AgentRegistry {
   // null knob/exemption/cut means «back to the default / clear».
   update(
     id: string,
-    patch: Partial<Omit<Agent, 'id' | 'mission' | 'heartbeat' | 'ownTurnsPerDay' | 'unattendedSpendPerDay' | 'ownExemptDay' | 'cut' | 'proactive'>> & {
+    patch: Partial<Omit<Agent, 'id' | 'mission' | 'heartbeat' | 'ownExemptDay' | 'cut' | 'proactive' | 'trustProposals'>> & {
       mission?: unknown
       heartbeat?: Partial<Heartbeat>
-      ownTurnsPerDay?: number | null
-      unattendedSpendPerDay?: number | null
       ownExemptDay?: string | null
       cut?: Cut | null
       proactive?: Proactive | null
+      trustProposals?: boolean
     },
   ): Agent {
     const a = this.get(id)
@@ -406,6 +404,7 @@ export class AgentRegistry {
       throw new Error('archived must be a boolean')
     }
     validateOptionalFields(patch)
+    if (patch.trustProposals !== undefined && typeof patch.trustProposals !== 'boolean') throw new Error('trustProposals must be true or false')
     const mission: Mission | null | undefined = patch.mission === undefined ? undefined : parseMission(patch.mission)
     // Validated against the EFFECTIVE folder: a folder change can collide
     // with an existing extra territory just as a folders change can.
@@ -424,19 +423,20 @@ export class AgentRegistry {
         folders = claimed.slice(1)
       }
     }
-    const { mission: _mission, heartbeat: hbPatch, ownTurnsPerDay, unattendedSpendPerDay, ownExemptDay, cut, proactive, ...rest } = patch
+    const { mission: _mission, heartbeat: hbPatch, ownExemptDay, cut, proactive, trustProposals, ...rest } = patch
     Object.assign(a, rest, { id: a.id, ...(id === MASTER_ID ? { folder: null } : folder !== undefined ? { folder } : {}) })
     if (hbPatch !== undefined) a.heartbeat = heartbeatOf({ id: a.id, heartbeat: { ...heartbeatOf(a), ...hbPatch } })
-    const knob = <K extends 'ownTurnsPerDay' | 'unattendedSpendPerDay' | 'ownExemptDay' | 'cut' | 'proactive'>(k: K, v: Agent[K] | null | undefined): void => {
+    const knob = <K extends 'ownExemptDay' | 'cut' | 'proactive'>(k: K, v: Agent[K] | null | undefined): void => {
       if (v === undefined) return
       if (v === null) delete a[k]
       else a[k] = v
     }
-    knob('ownTurnsPerDay', ownTurnsPerDay)
-    knob('unattendedSpendPerDay', unattendedSpendPerDay)
     knob('ownExemptDay', ownExemptDay)
     knob('cut', cut)
     knob('proactive', proactive)
+    // the owner's trust: stored only as `true`, off = absent
+    if (trustProposals === true) a.trustProposals = true
+    else if (trustProposals === false) delete a.trustProposals
     // «Only when told» CLEARS proactive, in the same
     // write, whoever writes it: it never comes back without the owner
     // choosing it again

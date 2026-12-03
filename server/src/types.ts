@@ -49,7 +49,7 @@ export interface TranscriptTurn {
   thinking?: string // concatenated thinking blocks, capped at 4000
   toolUses?: ToolUseDetail[] // present only if the turn has tools
   outputTokens?: number // message.usage.output_tokens from the assistant entry, if present
-  interjection?: boolean // rescued from inside a tool_result (see harnesses/claude-code/parser.ts interjectionsOf) — a message sent while a turn was in progress
+  interjection?: boolean // the owner's message sent while a turn was in progress — read from the engine's queued_command record (harnesses/claude-code/parser.ts queuedCommandOf) or, in older transcripts, rescued from inside a tool_result (interjectionsOf)
   compact?: boolean // marker turn for a compaction (entry isCompactSummary:true), text is always ''
   // Harness warning — an assistant entry with message.model="<synthetic>"
   // (rate limits, API errors, "Prompt is too long"…). The UI paints it as a
@@ -190,11 +190,8 @@ export interface Agent {
   // When it thinks (with `own`): rhythm week|day|never, the weekly
   // think's day, the hour (staggered minute by default), and its sleep.
   heartbeat?: Heartbeat
-  // The owner's two knobs (R7, B1): the ceiling of turns on its own a day
-  // (absent = OWN_TURNS_PER_DAY) and its unattended spend a day in USD
-  // (absent = UNATTENDED_SPEND_USD_DAY); null on the PATCH = the default.
-  ownTurnsPerDay?: number
-  unattendedSpendPerDay?: number
+  // (the owner's two knobs — its starts and its spend on its own a day —
+  // live in the limits store at the agent's place: limits-store.ts)
   // «Let it continue today»: lifts TODAY's ceiling and spend cap
   ownExemptDay?: string
   // the capability of creating work of its own, cut by Silos; the
@@ -204,6 +201,11 @@ export interface Agent {
   // written only by the owner (PATCH, never a bearer); `control: 'told'`
   // clears it. Every reader asks proactiveOf() (control.ts).
   proactive?: Proactive
+  // «Apply its proposals without asking me» — the owner's trust in this
+  // agent (routes/proposals.ts): what it proposes is accepted at once,
+  // through the owner's own accept path, decidedBy 'trust'. Written only by
+  // the owner (PATCH, never a bearer); absent = off, the default everywhere.
+  trustProposals?: true
   // installed from a role pack (role-pack.ts): which one, at which version —
   // template ≠ instance, the pack never travels back with this agent's state
   pack?: { id: string; packVersion: string }
@@ -359,17 +361,36 @@ export interface SessionContext {
   // secret's reach. The 'commands' sibling (programs launched) was removed:
   // the matrix maps visibility, not activity.
   envRefs?: { name: string; count: number }[]
-  // tool calls a permission rule refused (territory.ts FENCE_REFUSAL_WHOLE_RE
-  // on an is_error result; OpenCode's pinned deny shape): when, and the path
-  // the call's own input named (refusedPathOf — null when none). Never the
-  // refusal text, the command or any output. The newest REFUSED_CAP; absent
-  // when none. Settings › Territory counts them per agent and project.
+  // tool calls a permission rule refused (territory.ts isFenceRefusal on an
+  // is_error result, a typed /skill's local_command refusal; OpenCode's
+  // pinned deny shape): when, and the path the call's own input named
+  // (refusedPathOf), or, for a refused skill injection, the one the engine's
+  // refusal names (refusedPathInText) — null when none. Never the refusal
+  // text, the command, the pattern or any output. The newest REFUSED_CAP;
+  // absent when none. Settings › Territory counts them per agent and project.
   refused?: { at: string; path: string | null }[]
   // its start notice: what the engine told the model about its servers at
   // the conversation's start (start-health.ts). A PART of their health —
   // it names some failures and the sign-ins, never the whole status.
   // Absent on engines that record none, and before the first start.
   start?: StartNotice
+  // the skills MCP servers served at its LATEST start, as the engine's
+  // listing told the model (one record decides; a name alone never does).
+  // Present from the first start an engine records on; `skills` empty when
+  // that start listed none. `whole`: a served part of that start could not
+  // be read line by line — its skills are not a full list. Absent on
+  // engines that serve none.
+  served?: ServedAtStart
+}
+
+/** What a conversation's latest start listed as served by MCP servers
+ *  (SessionContext.served). Names are the engine's `<id>:<skill>`. */
+export interface ServedAtStart {
+  /** the start's time (ISO), or null */
+  at: string | null
+  mode: 'console' | 'chat' | null
+  skills: { name: string; description?: string }[]
+  whole?: true
 }
 
 // A conversation's start notice (SessionContext.start). Names are the

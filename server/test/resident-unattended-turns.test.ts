@@ -4,7 +4,10 @@
 //     «success» result) never started
 //   - a task wake's new conversation is born with origin `task`
 //   - a refused engine is no failed run per automation: the beat waits and runs once
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+//   - (spec B.3 piece 8) a turn's wall cap by its class and its places; a
+//     quiet turn gives its slot back, never cancelled; a fire over a live
+//     run leaves a `skipped` row, once per live run
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +24,9 @@ import { NO_OUTPUT } from '../src/resident/constants.js'
 import { AgentStateStore } from '../src/agent-state.js'
 import { SessionOriginsStore } from '../src/session-origins.js'
 import type { QueryArgs, SdkMessage, SdkQueryHandle } from '../src/harnesses/claude-code/sdk-types.js'
+import { LimitsStore } from '../src/limits-store.js'
+import { QuietTurns } from '../src/quiet-turns.js'
+import { TurnSlots } from '../src/turn-slots.js'
 
 const REFUSED = 'Claude Code 2.0.1 is older than Silos needs (2.1.300) — update it: claude update'
 
@@ -33,6 +39,18 @@ let scripts: SdkMessage[][]
 // what the compat gate says at send time, and what the up-front reading says
 let gateSays: string | null
 let peekSays: string | null
+// a turn that works and then waits here (its result only once let go)
+let hang: { p: Promise<void>; go: () => void } | null
+let hangs: Array<() => void> = []
+const hold = (): void => {
+  let go!: () => void
+  const p = new Promise<void>((r) => {
+    go = r
+  })
+  hang = { p, go }
+  hangs.push(go)
+}
+let interrupts: number
 
 const worked = (sid: string): SdkMessage[] => [
   { type: 'system', subtype: 'init', session_id: sid },
@@ -54,11 +72,16 @@ function fakeQuery(): (args: QueryArgs) => SdkQueryHandle {
     calls.push(args)
     const sid = typeof args.options.resume === 'string' ? args.options.resume : `sess-${calls.length}`
     const script = scripts.shift() ?? worked(sid)
+    const waiting = hang
     return {
       async *[Symbol.asyncIterator]() {
-        for (const m of script) yield m
+        for (const m of script) {
+          if (m.type === 'result' && waiting) await waiting.p
+          yield m
+        }
       },
       async interrupt() {
+        interrupts++
         return undefined
       },
     }
@@ -66,7 +89,7 @@ function fakeQuery(): (args: QueryArgs) => SdkQueryHandle {
 }
 
 let residents: Resident[] = []
-function mkResident(o: { up?: boolean } = {}): Resident {
+function mkResident(o: { up?: boolean; over?: Partial<ConstructorParameters<typeof Resident>[0]> } = {}): Resident {
   const r = new Resident({
     store,
     registry,
@@ -83,6 +106,7 @@ function mkResident(o: { up?: boolean } = {}): Resident {
     claudeSessionsDir: join(base, 'no-claude-sessions'),
     tickIntervalMs: 999_999_999,
     ...(o.up !== false ? { engineRefusal: () => peekSays } : {}),
+    ...o.over,
   })
   residents.push(r)
   return r
@@ -110,12 +134,17 @@ beforeEach(() => {
   scripts = []
   gateSays = null
   peekSays = null
+  hang = null
+  hangs = []
+  interrupts = 0
   clock = new Date(2026, 10, 2, 12, 0, 0)
   chat = new ChatService({ registry, native, queryFn: fakeQuery(), dataDir, compatGate: async () => gateSays })
   residents = []
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
+  for (const go of hangs) go()
   for (const r of residents) {
     r.stop()
     await r.drain()
@@ -202,5 +231,119 @@ describe('a refused engine is no failed run per automation: the beat waits and r
     store.create({ ...cron('c1'), run: { kind: 'command', argv: ['true'] } } as Automation)
     const r = mkResident()
     expect(await r.runNowManual('c1')).toEqual({ ok: true })
+  })
+})
+
+describe("a turn's wall cap is its class's and its places': no cap resolved, no timer", () => {
+  const TASK = 'folder:/home/user/books/launch/tasks/t1'
+  const brief = (cls: 'asked' | 'own', task = TASK) => ({
+    agentId: 'finance',
+    text: 'brief',
+    resume: null,
+    onSession: () => {},
+    origin: { task, ref: 'launch#t1' },
+    turn: { class: 'wake' as const, taskKey: task },
+    workClass: cls,
+    folder: '/home/user/books',
+  })
+  const capped = (limits: LimitsStore) => ({
+    turnCapMs: (q: { cls: 'asked' | 'own'; agentId: string; task?: string | null; folder?: string | null }) =>
+      limits.turnCapMs(q.cls, { task: q.task ?? null, agent: q.agentId, folder: q.folder ?? null }),
+  })
+
+  it('asked: no timer — hours go by and it ends on its own; a cap set on the task cuts it; own keeps its 30 minutes', async () => {
+    const limits = new LimitsStore(dataDir)
+    const r = mkResident({ over: capped(limits) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    hold()
+    const asked = r.openTaskTurn(brief('asked'))
+    let settled = false
+    void asked.done.then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(5 * 3600_000)
+    expect(settled).toBe(false)
+    expect(interrupts).toBe(0)
+    hang!.go()
+    hang = null
+    expect(await asked.done).toMatchObject({ started: true })
+    expect(await asked.done).not.toHaveProperty('error')
+    // the owner caps THIS task: its turn is cut at the minutes set there
+    limits.set({ kind: 'task', task: TASK }, { turnMinutes: 5 })
+    hold()
+    const cut = r.openTaskTurn(brief('asked'))
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1)
+    expect(await cut.done).toMatchObject({ error: 'timeout' })
+    // own initiative: 30 minutes by default
+    hold()
+    const own = r.openTaskTurn(brief('own', 'folder:/home/user/books/launch/tasks/t2'))
+    let ownSettled = false
+    void own.done.then(() => {
+      ownSettled = true
+    })
+    await vi.advanceTimersByTimeAsync(29 * 60_000)
+    expect(ownSettled).toBe(false)
+    await vi.advanceTimersByTimeAsync(60_000 + 1)
+    expect(await own.done).toMatchObject({ error: 'timeout' })
+  })
+
+  it('a quiet turn gives its slot back and goes on: never cancelled, it ends on its own', async () => {
+    const quiet = new QuietTurns({ liveMs: 120_000 })
+    const slots = new TurnSlots({ agentMax: 1, globalMax: 9, now: () => clock.getTime() })
+    const r = mkResident({ over: { quiet, slots, turnCapMs: () => null } })
+    const slot = slots.tryAcquire({ id: `wake:finance|${TASK}`, agentId: 'finance', gesture: false, at: clock.getTime() })
+    if (!slot.ok) throw new Error('no slot')
+    hold()
+    let known!: () => void
+    const session = new Promise<void>((res) => {
+      known = res
+    })
+    const turn = r.openTaskTurn({ ...brief('asked'), onSession: () => known(), what: 'Close the month', slot })
+    await session
+    const t0 = clock.getTime()
+    const idle = { mtime: t0, turnOpen: true }
+    quiet.sweep(t0 + 3 * 60_000, () => idle) // nothing written for 3 minutes, no tool
+    quiet.sweep(t0 + 13 * 60_000, () => idle) // …and 10 more
+    expect(quiet.quiet()).toMatchObject([{ turnId: turn.turnId, agentId: 'finance', what: 'Close the month', kind: 'task', ref: TASK }])
+    expect(slots.tryAcquire({ id: 'run:other', agentId: 'finance', gesture: false, at: t0 }).ok).toBe(true)
+    expect(interrupts).toBe(0)
+    hang!.go()
+    hang = null
+    expect(await turn.done).toMatchObject({ started: true })
+    expect(quiet.quiet()).toEqual([])
+  })
+})
+
+describe('a fire over a live run is said: one `skipped` row per live run, never a silent no-op', () => {
+  it('the first fire while it runs records «still running since HH:MM»; a later one during the same run adds nothing', async () => {
+    store.create({
+      id: 'w1',
+      name: 'w1',
+      agentId: 'finance',
+      prompt: 'do it',
+      trigger: { kind: 'cron', expr: '0 * * * *' },
+      thread: { mode: 'new' },
+      approval: false,
+      keepAlive: false,
+      paused: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      nextRunAt: new Date(clock.getTime() - 60_000).toISOString(),
+    } as Automation)
+    const r = mkResident()
+    hold()
+    await r.tick(clock)
+    await new Promise((res) => setTimeout(res, 0))
+    expect(store.listRuns('w1').map((x) => x.status)).toEqual(['running'])
+    expect(await r.executeRun(store.get('w1')!)).toBe(true)
+    expect(store.listRuns('w1').map((x) => [x.status, x.reason])).toEqual([
+      ['skipped', 'still running since 12:00'],
+      ['running', undefined],
+    ])
+    expect(await r.executeRun(store.get('w1')!)).toBe(true)
+    expect(store.listRuns('w1')).toHaveLength(2)
+    hang!.go()
+    hang = null
+    await r.drain()
+    expect(store.listRuns('w1').map((x) => x.status)).toEqual(['skipped', 'ok'])
   })
 })

@@ -129,8 +129,11 @@ import type {
   BulkPreview,
   BulkSkill,
   OnlyAgentPlan,
+  TrashWords,
+  TrashedFile,
 } from './types'
 import { descriptorOf } from './harnesses'
+import { limitsQuery, type LimitKey, type LimitValue, type LimitsChain, type LimitsPlace, type LimitsRead } from './limits'
 
 const TOKEN_KEY = 'silos-token'
 
@@ -416,10 +419,11 @@ export const api = {
   // `conversation` (a session id): each skill also carries that ONE
   // conversation's line (its column's Knows › Skills); 404: no conversation
   // of this agent's project the server knows
-  async skillsCatalog(agentId: string, conversation?: string): Promise<SkillCatalogEntry[]> {
-    const { skills } = await req<{ skills: SkillCatalogEntry[] }>(
-      `/api/agents/${agentId}/skills-catalog${conversation ? `?conversation=${encodeURIComponent(conversation)}` : ''}`,
-    )
+  // `{ served: false }`: without the skills MCP servers serve (Settings ›
+  // Skills reads where skills sit on disk)
+  async skillsCatalog(agentId: string, conversation?: string, opts: { served?: boolean } = {}): Promise<SkillCatalogEntry[]> {
+    const q = [...(conversation ? [`conversation=${encodeURIComponent(conversation)}`] : []), ...(opts.served === false ? ['served=0'] : [])]
+    const { skills } = await req<{ skills: SkillCatalogEntry[] }>(`/api/agents/${agentId}/skills-catalog${q.length > 0 ? `?${q.join('&')}` : ''}`)
     return skills
   },
   // Silos' plugin skills — the inventory (Settings › Skills)
@@ -863,7 +867,10 @@ export const api = {
     },
     // the owner's own switches on an installed silo (operator.json): which
     // slots are off, which needs-you entries do not route
-    operator(id: string, patch: { slotsOff?: string[]; audienceOff?: number[]; producers?: string[] }): Promise<unknown> {
+    operator(
+      id: string,
+      patch: { slotsOff?: string[]; audienceOff?: number[]; producers?: string[]; conductFirst?: string; conductOff?: string[] },
+    ): Promise<unknown> {
       return req<unknown>(`/api/silos/${encodeURIComponent(id)}/operator`, { method: 'PATCH', body: JSON.stringify(patch) })
     },
     // an edge-only silo's relation: the edges the owner drew, and
@@ -1024,7 +1031,10 @@ export const api = {
       const qs = producers ? `?producers=${producers.map(encodeURIComponent).join(',')}` : ''
       return req<SiloConsequences>(`/api/silos/submissions/${encodeURIComponent(id)}/consequences${qs}`)
     },
-    approve(id: string, body: { producers: string[]; automation: boolean; slotsOff?: string[] }): Promise<{ kind: string; silo: SiloDescriptor | null }> {
+    approve(
+      id: string,
+      body: { producers: string[]; automation: boolean; slotsOff?: string[]; conduct?: Record<string, 'use' | 'keep'> },
+    ): Promise<{ kind: string; silo: SiloDescriptor | null }> {
       return req<{ kind: string; silo: SiloDescriptor | null }>(`/api/silos/submissions/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -1473,7 +1483,10 @@ export const api = {
     // `proactive: null` turns the proactive mode off
     async update(
       id: string,
-      patch: Partial<Omit<AgentView, 'mission' | 'heartbeat' | 'ownTurnsPerDay' | 'unattendedSpendPerDay' | 'ownExemptDay' | 'cut' | 'proactive'>> & {
+      patch: Partial<
+        Omit<AgentView, 'mission' | 'heartbeat' | 'ownTurnsPerDay' | 'unattendedSpendPerDay' | 'ownExemptDay' | 'cut' | 'proactive' | 'trustProposals'>
+      > & {
+        trustProposals?: boolean
         mission?: MissionInput | null
         heartbeat?: Partial<HeartbeatSetting>
         ownTurnsPerDay?: number | null
@@ -1600,6 +1613,20 @@ export const api = {
     async refused(): Promise<FenceRefusedAgent[]> {
       const { agents } = await req<{ agents: FenceRefusedAgent[] }>('/api/territory/refused')
       return agents
+    },
+  },
+  // how much an agent may do without you, by place (GET/PATCH /api/limits):
+  // every read says each value, where it comes from, and what clearing the
+  // place returns to (`wider`)
+  limits: {
+    get(chain: LimitsChain): Promise<LimitsRead> {
+      return req<LimitsRead>(`/api/limits${limitsQuery(chain)}`)
+    },
+    set(place: LimitsPlace, set: Partial<Record<LimitKey, LimitValue | null>>, chain: LimitsChain = {}): Promise<Omit<LimitsRead, 'class'>> {
+      return req<Omit<LimitsRead, 'class'>>(`/api/limits${limitsQuery({ agent: chain.agent, folder: chain.folder })}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ place, set }),
+      })
     },
   },
   // the install's settings: the unattended provider —
@@ -1862,6 +1889,10 @@ export const api = {
     runNow(id: string): Promise<{ ok: true }> {
       return req<{ ok: true }>(`/api/automations/${id}/run-now`, { method: 'POST' })
     },
+    // the owner's Stop on its live run (a command with no time limit ends here)
+    stop(id: string): Promise<{ ok: true }> {
+      return req<{ ok: true }>(`/api/automations/${id}/stop`, { method: 'POST' })
+    },
     async pause(id: string): Promise<Automation> {
       const { automation } = await req<{ automation: Automation }>(`/api/automations/${id}/pause`, { method: 'POST' })
       return automation
@@ -1900,7 +1931,8 @@ export const api = {
   // what the agents propose (server routes/proposals.ts): the owner reads
   // them whole, accepts (an automation or a skill —
   // `inputHash`: the one the sheet painted), or dismisses with a reason the
-  // agent hears; a mission and a command are reviewed in their editor
+  // agent hears; a mission and a crossing are reviewed in their editor, a
+  // command accepted only with the hash of the card that painted it
   proposals: {
     async list(): Promise<ProposalView[]> {
       const { proposals } = await req<{ proposals: ProposalView[] }>('/api/proposals')
@@ -1911,11 +1943,19 @@ export const api = {
       const { proposals } = await req<{ proposals: ProposalView[] }>(`/api/proposals?conversation=${encodeURIComponent(sessionId)}`)
       return proposals
     },
-    async accept(id: string, inputHash?: string): Promise<{ automation?: Automation; skill?: string }> {
-      return req<{ automation?: Automation; skill?: string }>(`/api/proposals/${encodeURIComponent(id)}/accept`, {
-        method: 'POST',
-        body: JSON.stringify(inputHash ? { inputHash } : {}),
-      })
+    // `run`: «Approve and run» — created, then the owner's «Run now»;
+    // `oncePassed`: a once whose moment had passed, said; `run.error`: why
+    // the run could not start (it is accepted either way)
+    // `c`: a trash request — the path its row showed (the accept refuses without it)
+    async accept(
+      id: string,
+      inputHash?: string,
+      opts: { run?: boolean; c?: string } = {},
+    ): Promise<{ automation?: Automation; skill?: string; oncePassed?: string; run?: { started: boolean; error?: string } }> {
+      return req<{ automation?: Automation; skill?: string; oncePassed?: string; run?: { started: boolean; error?: string } }>(
+        `/api/proposals/${encodeURIComponent(id)}/accept`,
+        { method: 'POST', body: JSON.stringify({ ...(inputHash ? { inputHash } : {}), ...(opts.run ? { run: true } : {}), ...(opts.c ? { c: opts.c } : {}) }) },
+      )
     },
     async dismiss(id: string, reason?: string): Promise<void> {
       await req(`/api/proposals/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) })
@@ -1923,6 +1963,22 @@ export const api = {
     // `diff`: a change to a project's skill — the file against the project's copy
     file(id: string, path: string): Promise<{ text: string | null; diff?: ProposalDiffLine[] }> {
       return req<{ text: string | null; diff?: ProposalDiffLine[] }>(`/api/proposals/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`)
+    },
+  },
+  // the trash door (server routes/trash.ts): the owner's sheet of a request
+  // (resolves what is at the path, measures it), the list of what the door
+  // moved and its Restore
+  trashDoor: {
+    async resolve(id: string): Promise<TrashWords> {
+      const { trash } = await req<{ trash: TrashWords }>(`/api/trash/requests/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: '{}' })
+      return trash
+    },
+    async files(): Promise<TrashedFile[]> {
+      const { files } = await req<{ files: TrashedFile[] }>('/api/trash/files')
+      return files
+    },
+    async restore(id: string): Promise<void> {
+      await req(`/api/trash/files/${encodeURIComponent(id)}/restore`, { method: 'POST', body: '{}' })
     },
   },
   // what agents create on their own (server routes/initiative.ts): the

@@ -168,8 +168,27 @@ export function rowWords(r: LoadsRow, all: FolderLoads): string {
   }
   if (r.decidedBy?.file === 'managed settings') return 'always on — your organization’s managed settings'
   if (r.kind === 'plugin') return [r.carries ? carriesWords(r.carries) : '', r.detail ?? ''].filter(Boolean).join(' · ') || 'a plugin'
-  if (r.kind === 'connector') return 'a connector of your Claude account'
-  return r.detail ? `${r.detail}` : r.origin.carrier
+  const serves = servesWords(r)
+  if (r.kind === 'connector') return `a connector of your Claude account${serves ? ` · ${serves}` : ''}`
+  return `${r.detail ? `${r.detail}` : r.origin.carrier}${serves ? ` · ${serves}` : ''}`
+}
+
+/** «serves 3 skills» — a server's or connector's count of what a start
+ *  listed as served by it, while it loads here; '' otherwise (spec t62 §7:
+ *  a count and a door, never the list). */
+export function servesWords(r: LoadsRow): string {
+  if (!r.served || r.served.skills.length === 0 || r.state !== 'active' || r.replacedBy) return ''
+  return `serves ${plural(r.served.skills.length, 'skill')}`
+}
+
+/** The opened row's sentence about its served skills: how many and how they
+ *  were read, or — off here — what it listed when it last loaded. null:
+ *  none listed. */
+export function servedReadWords(r: LoadsRow, now: number = Date.now()): string | null {
+  if (!r.served || r.served.skills.length === 0) return null
+  const n = plural(r.served.skills.length, 'skill')
+  if (r.state !== 'active' || r.replacedBy) return `listed ${n} when it last loaded`
+  return `Serves ${n} — as ${r.served.read.mode === 'chat' ? 'a chat' : 'a console'} listed them, ${relTime(r.served.read.at, now)}`
 }
 
 // ---- health (the turns' status readings, tool-health.ts on the server)

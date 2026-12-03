@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { TaskModeStore } from '../src/task-mode/store.js'
 import { TaskModeEngine, localDay, type TaskModeDeps, type TaskTurnEnd } from '../src/task-mode/engine.js'
 import type { SiloReading } from '../src/silos/reader.js'
+import { taskWorkClass } from '../src/initiative.js'
+import type { Origin } from '../src/plans-origins.js'
+import type { Creation } from '../src/creations.js'
 
 const T0 = Date.parse('2026-11-09T09:00:00Z')
 const MIN = 60_000
@@ -398,5 +401,87 @@ describe('every hold carries its class beside its words; the ceiling count reads
       for (const x of s.wakes) x.held = 'started 3 times without you today — it waits for tomorrow'
     })
     expect(w.engine.today('writer').heldByCeiling).toBe(0)
+  })
+})
+
+// (spec A.2, B.3 piece 8) what the owner asked for runs without the agent's
+// day caps: a wake carries its task's class from where it is enqueued, and
+// the ceiling, the spend and the charge read the class — never the gesture
+describe("asked or own: a wake's class decides the day's caps, not its gesture", () => {
+  const origins: Record<string, Origin> = {
+    [KEY('a')]: { by: 'owner', how: 'owner', at: '2026-11-08T09:00:00Z' },
+    [KEY('a1')]: { by: 'writer', how: 'creation', at: '2026-11-08T10:00:00Z', creation: { agent: 'writer', id: 'c1' } },
+    [KEY('a2')]: { by: 'writer', how: 'creation', at: '2026-11-08T11:00:00Z', creation: { agent: 'writer', id: 'c2' } },
+    [KEY('h')]: { by: 'writer', how: 'creation', at: '2026-11-08T10:00:00Z', creation: { agent: 'writer', id: 'c3' } },
+    [KEY('h1')]: { by: 'writer', how: 'creation', at: '2026-11-08T10:00:00Z', creation: { agent: 'writer', id: 'c4' } },
+    [KEY('k')]: { by: 'writer', how: 'creation', at: '2026-11-08T10:00:00Z', creation: { agent: 'writer', id: 'c5' } },
+    [KEY('p')]: {
+      by: 'writer',
+      how: 'creation',
+      at: '2026-11-08T10:00:00Z',
+      creation: { agent: 'writer', id: 'c6' },
+      provisional: { candidates: [], since: '2026-11-08T10:00:00Z' },
+    },
+    [KEY('g')]: { by: 'owner', how: 'give', at: '2026-11-08T10:00:00Z' },
+    [KEY('b')]: { by: 'unknown', how: 'baseline', at: '2026-11-08T10:00:00Z' },
+  }
+  const creation = (id: string, ref: string, signal: string, over: Partial<Creation> = {}): Creation => ({
+    id,
+    kind: 'task',
+    ref,
+    title: ref,
+    createdAt: '2026-11-08T10:00:00Z',
+    by: 'writer',
+    signal,
+    ...over,
+  })
+  const creations: Record<string, Creation> = {
+    [KEY('a1')]: creation('c1', KEY('a1'), `task:${KEY('a')}`),
+    [KEY('a2')]: creation('c2', KEY('a2'), `task:${KEY('a1')}`),
+    [KEY('h')]: creation('c3', KEY('h'), 'message:m1'),
+    [KEY('h1')]: creation('c4', KEY('h1'), `task:${KEY('h')}`),
+    [KEY('k')]: creation('c5', KEY('k'), 'row:r1', { keptAt: '2026-11-08T12:00:00Z' }),
+    [KEY('p')]: creation('c6', KEY('p'), `task:${KEY('a')}`),
+  }
+  const reads = { origin: (k: string) => origins[k] ?? null, creation: (_a: string, k: string) => creations[k] ?? null }
+
+  it("the class of a task: the owner's, Give and a kept one are asked; a task created with signal task:<key> inherits it, at every level; heartbeat-born, unknown, provisional or baseline are own", () => {
+    expect(taskWorkClass(KEY('a'), reads)).toBe('asked')
+    expect(taskWorkClass(KEY('a1'), reads)).toBe('asked')
+    expect(taskWorkClass(KEY('a2'), reads)).toBe('asked')
+    expect(taskWorkClass(KEY('g'), reads)).toBe('asked')
+    expect(taskWorkClass(KEY('k'), reads)).toBe('asked')
+    expect(taskWorkClass(KEY('h'), reads)).toBe('own')
+    expect(taskWorkClass(KEY('h1'), reads)).toBe('own')
+    expect(taskWorkClass(KEY('p'), reads)).toBe('own')
+    expect(taskWorkClass(KEY('b'), reads)).toBe('own')
+    expect(taskWorkClass(KEY('nobody'), reads)).toBe('own')
+  })
+
+  // two bound tasks unblocked at once: an inferred `unblocked` wake each, no gesture
+  function unblockBoth(w: ReturnType<typeof world>, asked: string, own: string): void {
+    w.set([t('b0', { owner: 'sam' }), t(asked, { dependsOn: ['b0'], state: 'blocked' }), t(own, { dependsOn: ['b0'], state: 'blocked' })])
+    w.engine.look(T0)
+    w.set([t('b0', { owner: 'sam', state: 'done' }), t(asked, { dependsOn: ['b0'], state: 'blocked' }), t(own, { dependsOn: ['b0'], state: 'blocked' })])
+    w.at(T0 + MIN)
+    w.engine.look(T0 + MIN)
+  }
+
+  it('a wake without a gesture of an owner-asked task is neither held nor counted; one of a heartbeat-born task is', () => {
+    const w = world({ ceiling: 0, extra: { classOf: (k) => taskWorkClass(k, reads) } })
+    unblockBoth(w, 'a2', 'h1')
+    const byTask = (id: string) => w.store.wakes().find((x) => x.task === KEY(id))!
+    expect(byTask('a2')).toMatchObject({ reason: 'unblocked', class: 'asked', state: 'delivered' })
+    expect(byTask('a2').gesture).toBeUndefined()
+    expect(byTask('h1')).toMatchObject({ reason: 'unblocked', class: 'own', state: 'queued', holdClass: 'ceiling' })
+    w.sent[0]!.onStarted!()
+    expect(w.store.usedToday('writer', localDay(T0 + MIN))).toBe(0)
+    expect(w.engine.wakesToday('writer', localDay(T0 + MIN)).charged).toBe(0)
+    // the same own wake with room in the day: delivered and charged
+    const room = world({ ceiling: 10, extra: { classOf: (k) => taskWorkClass(k, reads) } })
+    unblockBoth(room, 'a2', 'h1')
+    for (const s of room.sent) s.onStarted!()
+    expect(room.store.usedToday('writer', localDay(T0 + MIN))).toBe(1)
+    expect(room.engine.wakesToday('writer', localDay(T0 + MIN)).charged).toBe(1)
   })
 })

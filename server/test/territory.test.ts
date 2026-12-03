@@ -2,7 +2,22 @@ import { describe, it, expect, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FENCE_REFUSAL_RE, SILOS_CHECKOUT, appliedPrivatePaths, fenceFor, fenceScope, makeTerritory, territoriesOf } from '../src/territory.js'
+import {
+  FENCE_REFUSAL_RE,
+  KEYCHAIN_DENIED,
+  SILOS_CHECKOUT,
+  TMUX_DENIED,
+  appliedPrivatePaths,
+  compileRule,
+  fenceFor,
+  fenceRules,
+  fenceScope,
+  makeTerritory,
+  ruleHits,
+  territoriesOf,
+} from '../src/territory.js'
+import { Judge } from '../src/trash-door.js'
+import '../src/harnesses/index.js'
 import { claudeCode } from '../src/harnesses/claude-code/index.js'
 import { opencode } from '../src/harnesses/opencode/index.js'
 import type { Agent } from '../src/types.js'
@@ -599,9 +614,29 @@ describe('fenceFor — what an engine loads', () => {
       expect(denied(tool, '/home/u/.silos/proposals.json')).toBe(true)
     }
   })
-  it('no process environment is readable — the pid level and the per-thread one (M3)', () => {
-    for (const p of ['/proc/123/environ', '/proc/self/environ', '/proc/123/task/124/environ', '/proc/self/task/9/environ']) expect(denied('Read', p)).toBe(true)
+  it('no process environment or command line is readable — the pid level and the per-thread one (M3)', () => {
+    for (const f of ['environ', 'cmdline']) {
+      for (const p of [`/proc/123/${f}`, `/proc/self/${f}`, `/proc/123/task/124/${f}`, `/proc/self/task/9/${f}`])
+        expect([p, denied('Read', p)]).toEqual([p, true])
+    }
     expect(denied('Read', '/proc/123/status')).toBe(false) // only the environment, not /proc
+  })
+  // Claude Code's sandbox makes one bwrap mount per path a Read deny rule
+  // matches on disk, walked from the rule's literal directory (the text
+  // before its first glob character): a rule rooted in /proc grew with
+  // every pid and thread of the machine, past bwrap's argument limit, and a
+  // fenced agent's sandboxed Bash could not start. Per-process rules name
+  // no directory to walk — whatever the territory switch says.
+  it('no rule is rooted in /proc: a sandbox has no per-process tree to expand', () => {
+    const literalDir = (glob: string): string => {
+      const lit = glob.split(/[*?[\]]/)[0]!
+      return lit.endsWith('/') ? lit.slice(0, -1) : lit.slice(0, lit.lastIndexOf('/'))
+    }
+    for (const on of [true, false]) {
+      const rules = fenceFor({ ...base, agent: builder, agentStateDir: stateDir, on })!.permissions.deny
+      const rooted = rules.filter((r) => /^(Read|Edit)\(\/\//.test(r) && /^\/proc(\/|$)/.test(literalDir(r.slice(r.indexOf('(') + 2, -1))))
+      expect([on, rooted]).toEqual([on, []])
+    }
   })
   it('the widened private defaults hold, each path and what sits under it — the FILE ~/.npmrc included', () => {
     const f = fenceFor({ ...base, privatePaths: [...DEFAULT_PRIVATE], agent: builder, agentStateDir: stateDir })!.permissions.deny
@@ -685,8 +720,9 @@ describe('fenceFor — what an engine loads', () => {
     // only each new agent's state dir and shared notes add rules — no conduct rule per agent
     expect(a.filter((r) => !d.includes(r)).every((r) => /\/(agent-state|agents|home\/u\/ci\/context)\/a\d+\/\*\*\)$/.test(r))).toBe(true)
   })
-  it("declared residue: the only command rules are the tmux server's — an interpreter is not covered", () => {
-    expect(d.filter((r) => !r.startsWith('Read(') && !r.startsWith('Edit('))).toEqual(['Bash(tmux)', 'Bash(tmux *)'])
+  it("declared residue: the only command rules are the tmux server's and the Keychain readers' — an interpreter is not covered", () => {
+    expect(d.filter((r) => !r.startsWith('Read(') && !r.startsWith('Edit('))).toEqual([...TMUX_DENIED, ...KEYCHAIN_DENIED])
+    expect(FENCE_REFUSAL_RE.test('Permission to use Bash with command security find-generic-password -s x -w has been denied.')).toBe(true)
     expect(FENCE_REFUSAL_RE.test('Permission to use Bash with command tmux -V has been denied.')).toBe(true)
   })
   it('a private FILE is denied too, not only what sits under it', () => {
@@ -873,7 +909,9 @@ describe('the other-projects group and the credentials — R5', () => {
     expect(covered(d, 'Read', `${H}/.claude/projects/-home-user-acme-x/s.jsonl`)).toBe(false)
   })
 
-  it('territory off keeps exactly the two always-on groups; on adds the rest', () => {
+  // changed on purpose by t53 R1: the trash, its manifest and the requests
+  // file (TRASH_DENIED) joined the always-on group
+  it('territory off keeps exactly the two always-on groups (the trash among them); on adds the rest', () => {
     const offF = fence(builder, { on: false })
     const onF = fence(builder)
     const off = offF.permissions.deny
@@ -881,9 +919,16 @@ describe('the other-projects group and the credentials — R5', () => {
     const credential = (r: string): boolean =>
       /^(Read|Edit)\(\/\/home\/user\/\.silos\/(token|sessions\.json|live-turns\.json|vault\.json|providers\.json|silos-id\.json|server\.env|(console-env|seals|held|push)\/\*\*|agents\/\*\/token)\)$/.test(
         r,
-      ) || /^Read\(\/\/proc\/(\*|\*\*)\/(environ|cmdline)\)$/.test(r)
-    expect(off.filter((r) => !projectRules.has(r) && !credential(r))).toEqual([])
+      ) || /^Read\(\/\/proc\*\/(\*|\*\*)\/(environ|cmdline)\)$/.test(r)
+    const trash = (r: string): boolean =>
+      /^(Read|Edit)\(\/\/home\/user\/\.silos\/(trash|trash\/\*\*|trash-files\.json|trash-files\.json\.\*|trash-requests\.json|trash-requests\.json\.\*)\)$/.test(
+        r,
+      )
+    expect(off.filter((r) => !projectRules.has(r) && !credential(r) && !trash(r))).toEqual([])
     expect(off.filter(credential)).toHaveLength(2 * 12 + 4)
+    expect(off.filter(trash)).toHaveLength(2 * 6)
+    // the same with it on (cases 42, 73, 80)
+    expect(onF.permissions.deny.filter(trash)).toHaveLength(2 * 6)
     expect(onF.permissions.deny.length).toBeGreaterThan(off.length)
     for (const r of off) expect(onF.permissions.deny).toContain(r)
   })
@@ -1069,5 +1114,182 @@ describe("case twins of the agent's own territory — the engine matches without
     const f = fenceFor({ agents: [me], privatePaths: ['/home/u/SILOS'], home, dataDir, agent: me, agentStateDir: '' })!
     expect(f.permissions.deny.some((r) => r.includes('/home/u/SILOS'))).toBe(false)
     expect((f.skipped ?? []).some((s) => s.path === '/home/u/SILOS' && /letter case/.test(s.reason))).toBe(true)
+  })
+})
+
+// ---- t53: the trash door reads the fence (trash-door.ts Judge over makeTerritory().doorView)
+describe('the trash door reads the fence — one rule (t53 R2, R3, R4)', () => {
+  const U = '/home/user'
+  const ag = (id: string, folder: string | null, o: Partial<Agent> = {}): Agent =>
+    ({ id, name: id[0]!.toUpperCase() + id.slice(1), folder, skills: [], emoji: '', role: '', ...o }) as Agent
+  const team = [
+    ag('builder', `${U}/app`),
+    ag('finance', `${U}/app`),
+    ag('other', `${U}/other`),
+    ag('silos', `${U}/silos`),
+    ag('master', null),
+    ag('loose', null),
+    ag('old', `${U}/old`, { archived: true }),
+  ]
+  const adapter = (agents: Agent[], on = true) =>
+    makeTerritory({
+      registry: { get: (x) => agents.find((a) => a.id === x) ?? null, list: () => agents },
+      agentState: { pathFor: (x) => `${U}/.silos/agent-state/${x}` },
+      store: { privatePaths: () => ['~/.ssh', '~/.aws'], isEnabled: () => on },
+      home: U,
+      dataDir: `${U}/.silos`,
+    })
+  const judgeOf = (id: string, o: { on?: boolean; desk?: boolean; agents?: Agent[]; checkout?: string; worktreesOf?: (f: string) => string[] } = {}): Judge => {
+    const view = adapter(o.agents ?? team, o.on ?? true).doorView!(id)!
+    return new Judge(o.worktreesOf ? { ...view, worktreesOf: o.worktreesOf } : view, o.checkout ?? `${U}/silos`, o.desk ?? false)
+  }
+  const verdictOf = (j: Judge, p: string): string => {
+    const v = j.final(p)
+    return v.v === 'never' ? `never:${v.cls}` : v.v === 'ask' ? `ask:${v.why}` : 'own'
+  }
+
+  it('the verdict table, one row per class of R3', () => {
+    const b = judgeOf('builder')
+    const rows: [string, string][] = [
+      [`${U}/app/old-report.md`, 'own'], // 1
+      [`${U}/app/build`, 'own'], // 2
+      [`${U}/app`, 'never:holds'], // 3
+      [U, 'never:holds'],
+      ['/home', 'never:outside'], // 4
+      [`${U}/.claude-mem`, 'ask:outside'], // 5
+      [`${U}/other/file`, 'ask:projects'], // 6
+      [`${U}/other`, 'never:holds'], // 7
+      [`${U}/app/.claude/settings.local.json`, 'never:conduct'],
+      [`${U}/app/.claude`, 'never:conduct'],
+      [`${U}/app/.mcp.json`, 'never:conduct'], // 8
+      [`${U}/app/.claude/skills/x`, 'never:conduct'], // 9
+      [`${U}/app/context/finance/notes.md`, 'ask:notes'], // 10
+      [`${U}/app/context`, 'ask:notes'], // 11 (anything below)
+      [`${U}/.silos/token`, 'never:silos'],
+      [`${U}/.silos/agents.json`, 'never:silos'],
+      [`${U}/.silos/trash/x`, 'never:silos'],
+      [`${U}/.silos/agent-state/builder/status.json`, 'never:silos'],
+      [`${U}/.silos/logs`, 'never:silos'],
+      [`${U}/.silos/seals`, 'never:silos'], // 12
+      [`${U}/.claude/projects/-home-user-app/s.jsonl`, 'never:store'], // 13 (its own transcript)
+      [`${U}/.claude/settings.json`, 'never:engine'],
+      [`${U}/.claude.json`, 'never:engine'],
+      [`${U}/.claude`, 'never:holds'], // 14
+      [`${U}/.ssh/id_ed25519`, 'ask:private'],
+      [`${U}/.ssh`, 'ask:private'], // 15
+      [`${U}/CLAUDE.md`, 'never:above'], // 16
+      [`${U}/app/.git`, 'never:git'],
+      [`${U}/app/.git/index`, 'never:git'], // 17
+      [`${U}/App/x`, 'ask:outside'], // 22
+      ['/tmp/x', 'never:outside'], // 30
+      [`${U}/silos/server/src/index.ts`, 'never:checkout'], // 31
+      [`${U}/.local/share/opencode/storage`, 'never:store'], // 63
+      [`${U}/app/pkg/opencode.json`, 'never:conduct'], // 64
+      [`${U}/app/pkg`, 'own'], // 64b: a directory is not searched for ** matches
+      [`${U}/app/CLAUDE.md`, 'own'],
+      [`${U}/app/.claude/commands/x.md`, 'own'], // 72
+      [`${U}/app/a*b[c]`, 'own'], // 53: judged as a literal
+    ]
+    for (const [p, want] of rows) expect(verdictOf(b, p), p).toBe(want)
+    // 32, 113: the checkout's own agent
+    expect(verdictOf(judgeOf('silos'), `${U}/silos/server/src/index.ts`)).toBe('own')
+    expect(verdictOf(judgeOf('silos'), `${U}/silos/docs/old.md`)).toBe('own')
+    // 62: an ancestor of the checkout
+    expect(verdictOf(judgeOf('builder', { checkout: `${U}/code/silos` }), `${U}/code`)).toBe('never:holds')
+  })
+
+  it('verdicts are the same with the switch off (41); nothing is own for master or a folderless agent (40, 40b, 40c)', () => {
+    for (const p of [`${U}/app/x`, `${U}/.silos/trash/x`, `${U}/other/f`, `${U}/.ssh/k`])
+      expect(verdictOf(judgeOf('builder', { on: false }), p)).toBe(verdictOf(judgeOf('builder'), p))
+    for (const id of ['master', 'loose']) {
+      const j = judgeOf(id)
+      expect(verdictOf(j, `${U}/app/x`)).toBe('ask:projects')
+      expect(verdictOf(j, `${U}/.claude-mem`)).toBe('ask:outside')
+      expect(verdictOf(j, `${U}/.ssh/old_key`)).toBe('ask:private')
+      for (const p of [
+        `${U}/app`,
+        `${U}/other`,
+        `${U}/app/.claude/settings.json`,
+        `${U}/.silos/token`,
+        `${U}/.claude/projects/-home-user-app/s.jsonl`,
+        `${U}/CLAUDE.md`,
+        `${U}/app/.git`,
+        `${U}/silos/server/src/index.ts`,
+      ])
+        expect(verdictOf(j, p), p).toMatch(/^never:/)
+    }
+  })
+
+  it('both spellings of path and place: a home reached through a link (59)', () => {
+    const real = (p: string): string => (p === U || p.startsWith(`${U}/`) ? `/data/user${p.slice(U.length)}` : p)
+    const j = new Judge({ ...adapter(team).doorView!('builder')!, canonical: real }, `${U}/silos`, false)
+    expect(verdictOf(j, '/data/user/app/x')).toBe('own')
+    expect(verdictOf(j, '/data/user/app/.claude/settings.json')).toBe('never:conduct')
+    expect(verdictOf(j, '/data/user/other/f')).toBe('ask:projects')
+  })
+
+  it('projects from the registry where fenceFor writes no rule: a glob name, a case twin, a must-reach holder (58)', () => {
+    const agents = [ag('builder', `${U}/app`), ag('web', `${U}/we[b]`), ag('twin', `${U}/App`), ag('holder', `${U}/code`)]
+    const j = judgeOf('builder', { agents, checkout: `${U}/code/silos` })
+    expect(verdictOf(j, `${U}/we[b]/x`)).toBe('ask:projects')
+    expect(verdictOf(j, `${U}/App/x`)).toBe('ask:projects')
+    expect(verdictOf(j, `${U}/code/notes.md`)).toBe('ask:projects')
+    // the asker's own path beside a case twin of another project is own, never blind
+    expect(verdictOf(j, `${U}/app/x`)).toBe('own')
+    expect(j.closedAt(`${U}/app`)).toBeNull()
+    expect(j.closedAt(`${U}/App`)).toEqual({ blind: true })
+  })
+
+  it("R4: a prefix is closed only by the at-or-below conditions; / and /home are on the way (70, 112); h spares the checkout's agent (113)", () => {
+    const b = judgeOf('builder')
+    for (const x of ['/', '/home', U, `${U}/app`]) expect(b.closedAt(x), x).toBeNull()
+    expect(b.closedAt(`${U}/other`)).toEqual({ blind: true })
+    expect(b.closedAt(`${U}/.ssh`)).toEqual({ blind: true })
+    expect(b.closedAt('/tmp')).toMatchObject({ never: { cls: 'outside' } })
+    expect(b.closedAt(`${U}/.silos`)).toMatchObject({ never: { cls: 'silos' } })
+    // a checkout no agent works in closes by h; one that is a project closes as that project (and its path's string answers h: 31)
+    expect(judgeOf('builder', { checkout: `${U}/code/silos` }).closedAt(`${U}/code/silos/x`)).toMatchObject({ never: { cls: 'checkout' } })
+    expect(b.closedAt(`${U}/silos`)).toEqual({ blind: true })
+    expect(judgeOf('silos').closedAt(`${U}/silos/docs`)).toBeNull()
+    // the desk in a chat or console turn: nothing is closed
+    expect(judgeOf('master', { desk: true }).closedAt(`${U}/.ssh`)).toBeNull()
+    // a string-only never still answers inside a closed prefix (82)
+    expect(verdictOf(b, `${U}/other/.git/config`)).toBe('never:git')
+  })
+
+  it("the door's rules come from the adapter: a worktree a launch would close is closed for the door", () => {
+    const j = judgeOf('builder', { worktreesOf: (f) => (f === `${U}/other` ? [`${U}/other-wt`] : []) })
+    expect(verdictOf(j, `${U}/other-wt/src/a.ts`)).toBe('ask:projects')
+    expect(j.closedAt(`${U}/other-wt`)).toEqual({ blind: true })
+  })
+
+  it('a mid-** pattern hits a file asked by name and not its directory (64, 64b); «below» is by component', () => {
+    const r = compileRule({ rule: `Edit(/${U}/app/**/opencode.json)`, cls: 'conduct' })!
+    expect(ruleHits(r, `${U}/app/pkg/opencode.json`)).toBe(true)
+    expect(ruleHits(r, `${U}/app/pkg`)).toBe(false)
+    const s = compileRule({ rule: `Read(/${U}/app/secret.txt)`, cls: 'private' })!
+    expect(ruleHits(s, `${U}/app`)).toBe(true)
+    expect(ruleHits(s, `${U}/app2`)).toBe(false)
+  })
+
+  it('every rule fenceRules emits carries a class (a new rule without one fails)', () => {
+    for (const agent of team) {
+      const o = fenceRules({
+        agent,
+        agents: team,
+        privatePaths: ['~/.ssh'],
+        home: U,
+        dataDir: `${U}/.silos`,
+        agentStateDir: `${U}/.silos/agent-state/${agent.id}`,
+        loadedFromAbove: (d) => [`${d}/CLAUDE.md`],
+      })
+      const tagged = new Set(o.classes.map((c) => c.rule))
+      for (const r of o.permissions.deny) expect(tagged.has(r), r).toBe(true)
+      for (const c of o.classes) expect(c.cls).toMatch(/^(projects|above|credentials|silos|engine|agents|conduct|notes|private|shell)$/)
+    }
+    // and fenceFor never hands the classes to an engine
+    expect(Object.keys(fenceFor({ agent: team[0]!, agents: team, privatePaths: [], home: U, dataDir: `${U}/.silos`, agentStateDir: '' })!)).not.toContain(
+      'classes',
+    )
   })
 })

@@ -10,6 +10,7 @@ import { useStore } from '../../store'
 import { topLevel } from '../../lib/loads-view'
 import type { FolderInstructionPlaces, FolderLoads, SkillCatalogEntry } from '../../lib/types'
 import { personalLineOf, usePersonal } from './PersonalSwitch'
+import { countsAsLoaded } from '../../lib/knows'
 
 export interface HereCounts {
   load: number
@@ -48,7 +49,7 @@ export function skillsHere(skills: readonly SkillCatalogEntry[], thread: string 
     if (seen.has(k)) continue
     seen.add(k)
     const line = s.at?.find((l) => l.place === 'conversation' && (!thread || l.conversation === thread))
-    if (line ? line.result !== 'off' : (s.state ?? 'active') === 'active') out.load++
+    if (line ? line.result !== 'off' : countsAsLoaded(s)) out.load++
     if (line?.entry === 'off') out.off++
     else if (line?.entry === 'name-only') out.nameOnly++
     else if (line?.entry === 'on') out.onOnly++

@@ -68,6 +68,15 @@ describe('silos doctor', () => {
     expect(fails[0]!.says).not.toContain('stack')
   })
 
+  it('a spawn-helper Silos could not make executable fails the terminal check with the chmod that fixes it', async () => {
+    const checks = await runDoctor(
+      deps({ ptyHelpers: () => ({ fixed: [], refused: [{ path: '/opt/lib/node-pty/prebuilds/darwin-arm64/spawn-helper', error: 'EPERM' }] }) }),
+    )
+    const t = checks.find((c) => c.name === 'Terminal module')!
+    expect(t.state).toBe('fail')
+    expect(t.fix).toBe("chmod +x '/opt/lib/node-pty/prebuilds/darwin-arm64/spawn-helper'")
+  })
+
   it('the engine Silos cannot do without fails when missing or old; any other is optional', () => {
     expect(engineCheck(verdict({ state: 'missing', installed: null, update: 'install it' }), true)).toMatchObject({ state: 'fail', fix: 'install it' })
     expect(engineCheck(verdict({ state: 'missing', installed: null }), false)).toBeNull()

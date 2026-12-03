@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PlanUsageService, parseUsage, USAGE_URL } from '../src/harnesses/claude-code/plan-usage.js'
+import { PlanUsageService, keychainService, parseUsage, USAGE_URL } from '../src/harnesses/claude-code/plan-usage.js'
 
 const LIMITS = {
   five_hour: { utilization: 2, resets_at: '2026-10-30T18:50:00.36+00:00' },
@@ -109,6 +109,71 @@ describe('PlanUsageService', () => {
   it('not logged in: says so, no call', async () => {
     expect(await svc().get('default')).toMatchObject({ ok: false, reason: 'not-logged-in' })
     expect(calls).toEqual([])
+  })
+
+  // macOS: Claude Code keeps the login in the Keychain, not in a file
+  describe('a login in the macOS Keychain', () => {
+    let asked: string[]
+    const item = (expiresAt: number): string => JSON.stringify({ claudeAiOauth: { accessToken: 'tok-kc', refreshToken: 'r', expiresAt } })
+    const mac = (secret: string | null, ofDir: (id: string) => string | null = (id) => (id === 'default' ? dir : null)): PlanUsageService =>
+      new PlanUsageService({
+        configDirOf: ofDir,
+        fetch: fakeFetch,
+        now: () => now,
+        platform: 'darwin',
+        keychain: async (svcName) => {
+          asked.push(svcName)
+          return secret
+        },
+      })
+    beforeEach(() => {
+      asked = []
+    })
+
+    it("the machine's own account reads its Keychain item and calls with that token", async () => {
+      expect(await mac(item(now + 3600_000)).get('default')).toMatchObject({ ok: true })
+      expect(asked).toEqual(['Claude Code-credentials'])
+      expect(calls).toEqual([{ url: USAGE_URL, auth: 'Bearer tok-kc' }])
+    })
+
+    it('an account of its own dir reads the item named by its dir', async () => {
+      await mac(item(now + 3600_000), (id) => (id === 'account:work' ? dir : null)).get('account:work')
+      expect(asked).toEqual([keychainService(dir, false)])
+      expect(asked[0]).toMatch(/^Claude Code-credentials-[0-9a-f]{8}$/)
+    })
+
+    it('a file, when there is one, wins over the Keychain', async () => {
+      creds(now + 3600_000)
+      await mac(item(now + 3600_000)).get('default')
+      expect(asked).toEqual([])
+      expect(calls[0]?.auth).toBe('Bearer tok-1')
+    })
+
+    it('no Keychain item is "unavailable", never "not logged in", and no call', async () => {
+      expect(await mac(null).get('default')).toMatchObject({ ok: false, reason: 'unavailable' })
+      expect(calls).toEqual([])
+    })
+
+    it('an expired Keychain token is never used', async () => {
+      expect(await mac(item(now - 1)).get('default')).toMatchObject({ ok: false, reason: 'token-expired' })
+      expect(calls).toEqual([])
+    })
+  })
+
+  it('off macOS, no file is "not logged in" and the Keychain is never asked', async () => {
+    const asked: string[] = []
+    const s = new PlanUsageService({
+      configDirOf: () => dir,
+      fetch: fakeFetch,
+      now: () => now,
+      platform: 'linux',
+      keychain: async (n) => {
+        asked.push(n)
+        return null
+      },
+    })
+    expect(await s.get('default')).toMatchObject({ ok: false, reason: 'not-logged-in' })
+    expect(asked).toEqual([])
   })
 
   it('an expired token is never used (nor refreshed): last good reading turns stale', async () => {

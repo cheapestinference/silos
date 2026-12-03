@@ -45,7 +45,16 @@
 dir=$(dirname "$0")
 CAP=9500
 
-if ! command -v python3 >/dev/null 2>&1; then
+# python3 that really runs. On macOS without the Command Line Tools,
+# /usr/bin/python3 is a stub that opens an install dialog instead of
+# running anything — every session would raise it: treat it as absent.
+has_python3() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 0
+  [ "$(command -v python3)" = /usr/bin/python3 ] || return 0
+  xcode-select -p >/dev/null 2>&1
+}
+if ! has_python3; then
   echo "silos session-start: python3 is not installed — no Silos briefing, roster, inbox or birth marker for this session (it starts without them)" >&2
   exit 0
 fi
@@ -211,7 +220,7 @@ for t in rows if isinstance(rows, list) else []:
       p=$(printf '%s' "$plan" | sed 's/[\\&|]/\\&/g')
       t=$(printf '%s' "$task" | sed 's/[\\&|]/\\&/g')
       filled=$(printf '%s\n' "$recipe" | sed -e "s|<slug>|$p|g" -e "s|<id>|$t|g") || continue
-      line="This console was working on «$title» ($ref). Continue it — or, if you are switching to something else, release it (it goes back to pending; add \"state\" to say done/blocked/in_review — in_review only with waitingOn naming who reviews it):
+      line="This console was working on «$title» ($ref). Continue it — or, if you are switching to something else, release it (it goes back to pending; add \"state\" to say done (with \"evidence\"), blocked or in_review — in_review only with waitingOn naming who reviews it):
 \`\`\`
 $filled
 \`\`\`"
@@ -231,7 +240,13 @@ fi
 # The briefing within what the rest leaves of the cap, then the rest; the
 # SessionStart JSON, encoded once. If python3 is unavailable (slim server
 # images have none), emit NOTHING rather than malformed JSON.
+# Every text follows its silo: which silos are active is read from Silos'
+# own registry on disk, beside the agents.json the roster reads
+# (~/.silos/silos/registry/<id>/: silo.json present and status.json state
+# "active" — the kernel's status the server writes), so a session is told
+# of tasks only while the Plans silo is on (compose.py --registry; no
+# registry folder: every silo, as before).
 slim=""
 [ -z "$SILOS_AGENT_TOKEN" ] && slim=1
-printf '%s' "$dyn" | python3 "$dir/compose.py" --hook ${static:+--static} ${slim:+--slim} --has "$has" --cap "$CAP" 2>/dev/null || true
+printf '%s' "$dyn" | python3 "$dir/compose.py" --hook ${static:+--static} ${slim:+--slim} --has "$has" --registry "$HOME/.silos/silos/registry" --cap "$CAP" 2>/dev/null || true
 exit 0

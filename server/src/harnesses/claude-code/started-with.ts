@@ -24,6 +24,7 @@
 import { ASK_DECISIONS_NOTE } from '../../chat-service.js'
 import { RUN_OUTCOME_INSTRUCTION } from '../../run-outcome.js'
 import { nameResolver, pluginServerName, toolIdOf } from './loads/names.js'
+import { servedName, servedPart, servedRowOf, unservedOf } from './loads/skill-names.js'
 import { InstructionsReplay } from './instructions-record.js'
 import type {
   LoadsRow,
@@ -376,6 +377,12 @@ interface Gathered {
   mcpInstructions: [string, string][]
   /** the exact server names the records list (instructions, failed, pending) */
   listedNames: string[]
+  /** the skill lines MCP servers served (skill-names.ts servedPart), by name */
+  served: Map<string, string>
+  /** served parts that could not be read line by line, kept whole */
+  servedWhole: string[]
+  /** what follows the served lines (the engine's note), the latest */
+  servedRest: string
 }
 
 interface Draft extends Omit<StartedWithPart, 'tokens'> {
@@ -510,6 +517,8 @@ function draftsOf(g: Gathered, ctx: StartedWithContext, prefix: string): Draft[]
     add(key, { owner, kind: 'skills', label, ...(!known ? { stale: true as const } : {}) }, cpLen(ln) + 1, ln)
   }
 
+  servedDrafts(g, ctx, add)
+
   const BUILT = { owner: 'engine' as const, kind: 'agents', label: 'Subagent listing · built-in' }
   const PLUG = { owner: 'you' as const, kind: 'agents', label: 'Subagent listing · plugins' }
   for (const l of g.agentListings) {
@@ -625,7 +634,74 @@ function draftsOf(g: Gathered, ctx: StartedWithContext, prefix: string): Draft[]
     }
     add('first', { owner: 'conversation', kind: 'first', label: 'First message' }, cpLen(text), text)
   }
+  // the silo behind each Silos part (and a first message that is a Silos
+  // briefing): the silos whose marks — a producer brief's heading, a
+  // conduct unit's words — the part's text holds
+  if (ctx.silos && ctx.silos.length > 0) {
+    for (const d of drafts) {
+      if (d.owner !== 'silos' && d.kind !== 'first') continue
+      const by = ctx.silos.filter((x) => x.marks.some((m) => m !== '' && d.text.includes(m)))
+      if (by.length > 0) d.silos = by.map(({ id, name }) => ({ id, name }))
+    }
+  }
   return drafts
+}
+
+/** The served lines of a listing as parts (spec t62 R9): one part per row
+ *  that takes a server's skills, placed by R3 — the id over the exact
+ *  non-plugin names of the served rows and the agent's own names (never the
+ *  names the transcript lists), then exactly one row for the transcript's
+ *  login; else one part per id, yours, labelled by the id. A part kept
+ *  whole is one part; what follows the served lines is the engine's note
+ *  when it says so, else text Silos cannot attribute. */
+function servedDrafts(
+  g: Gathered,
+  ctx: StartedWithContext,
+  add: (key: string, base: Omit<Draft, 'chars' | 'text' | 'ref'>, chars: number, text: string) => void,
+): void {
+  if (g.served.size === 0 && g.servedWhole.length === 0 && g.servedRest === '') return
+  const rows = ctx.servedLoads ?? []
+  const own = (ctx.loaded?.mcp ?? []).filter((m) => m.source === 'agent' && m.from).map((m) => pluginServerName(m.from!, m.name))
+  const names = nameResolver([...rows.filter((r) => r.exact && r.kind !== 'plugin').map((r) => r.name), ...own])
+  let login: string | null = null
+  for (const c of g.contexts) {
+    const m = EMAIL.exec(pyDumps(c ?? {}))
+    if (m) login = m[0].replace(/\.+$/, '')
+  }
+  for (const [name, line] of g.served) {
+    const cut = servedName(name)
+    const id = cut?.id ?? name
+    const row = cut ? servedRowOf(rows, names.resolve(cut.id), login) : null
+    if (row) {
+      const parent = row.parent ? rows.find((r) => r.key === row.parent) : undefined
+      add(
+        `skills-mcp-${id}`,
+        {
+          owner: ownerOfRow(row),
+          kind: 'skills',
+          label: `Skill listing · ${row.label} ${row.kind === 'connector' ? 'connector' : 'server'}`,
+          item: row.key,
+          ...(parent ? { group: parent.label } : {}),
+        },
+        cpLen(line) + 1,
+        line,
+      )
+    } else {
+      add(`skills-mcp-${id}`, { owner: 'you', kind: 'skills', label: `Skill listing · ${id} — a server Silos can't place` }, cpLen(line) + 1, line)
+    }
+  }
+  for (const text of g.servedWhole) add('skills-served', { owner: 'you', kind: 'skills', label: 'Skill listing · served by MCP servers' }, cpLen(text), text)
+  if (g.servedRest !== '') {
+    const engine = g.servedRest.replace(/^\n+/, '').startsWith('<tools-used-before-summary>')
+    add(
+      'skills-served-rest',
+      engine
+        ? { owner: 'engine', kind: 'skills', label: "Skill listing · the engine's note after served skills" }
+        : { owner: 'you', kind: 'skills', label: 'Skill listing · text after served skills' },
+      cpLen(g.servedRest),
+      g.servedRest,
+    )
+  }
 }
 
 /** The exact total split by size: each OWNER gets round(total × its chars /
@@ -691,7 +767,32 @@ const emptyGathered = (): Gathered => ({
   first: null,
   mcpInstructions: [],
   listedNames: [],
+  served: new Map(),
+  servedWhole: [],
+  servedRest: '',
 })
+
+/** One skill listing record into `g`: the lines it lists unserved (read by
+ *  today's rules), its served part apart (spec t62 R1, R2). */
+function gatherListing(g: Pick<Gathered, 'skillLines' | 'skillNames' | 'served' | 'servedWhole' | 'servedRest'>, a: Rec): void {
+  const part = servedPart(a)
+  if (part === null) {
+    g.skillLines.push(...str(a.content).split('\n'))
+    g.skillNames.push(...strs(a.names))
+    return
+  }
+  const unserved = unservedOf(a)
+  if (unserved !== '') g.skillLines.push(...unserved.split('\n'))
+  if (part.skills === null) {
+    g.skillNames.push(...strs(a.names))
+    g.servedWhole.push(part.text)
+    return
+  }
+  const servedNames = new Set(part.skills.map((k) => k.name))
+  g.skillNames.push(...strs(a.names).filter((n) => !servedNames.has(n)))
+  for (const k of part.skills) g.served.set(k.name, k.line)
+  g.servedRest = part.rest
+}
 
 interface HeadState {
   g: Gathered
@@ -719,6 +820,8 @@ const cloneHead = (h: HeadState): HeadState => ({
     stubs: [...h.g.stubs],
     mcpInstructions: [...h.g.mcpInstructions],
     listedNames: [...h.g.listedNames],
+    served: new Map(h.g.served),
+    servedWhole: [...h.g.servedWhole],
   },
   instr: h.instr.clone(),
   lastReal: h.lastReal,
@@ -764,6 +867,8 @@ export class TranscriptStartedWith implements StartedWithFeed {
   /** server instructions in force (replayed: a later block replaces, a removal drops) */
   private instructions = new Map<string, string>()
   private nowListed = new Set<string>()
+  /** the served part of the latest start's listings (a delta extends it) */
+  private nowServed: Pick<Gathered, 'served' | 'servedWhole' | 'servedRest'> = { served: new Map(), servedWhole: [], servedRest: '' }
   private lastContext: unknown
   private hasContext = false
   private batch = { hooks: [] as Rec[], stubs: [] as string[] }
@@ -828,8 +933,7 @@ export class TranscriptStartedWith implements StartedWithFeed {
         h.instr.attachment(a, typeof r.timestamp === 'string' ? r.timestamp : null)
         break
       case 'skill_listing':
-        start.skillLines.push(...str(a.content).split('\n'))
-        start.skillNames.push(...strs(a.names))
+        gatherListing(start, a)
         break
       case 'agent_listing_delta':
         start.agentListings.push({
@@ -891,9 +995,16 @@ export class TranscriptStartedWith implements StartedWithFeed {
         this.nowInstr.attachment(a, at)
         break
       case 'skill_listing': {
-        if (a.isInitial !== false) this.skills.clear()
-        const names = strs(a.names).sort((x, y) => y.length - x.length)
-        for (const ln of str(a.content).split('\n')) {
+        if (a.isInitial !== false) {
+          this.skills.clear()
+          this.nowServed = { served: new Map(), servedWhole: [], servedRest: '' }
+        }
+        // the served part apart (a delta's too): lines 413-441 never see it
+        const g = { skillLines: [] as string[], skillNames: [] as string[], ...this.nowServed }
+        gatherListing(g, a)
+        this.nowServed = { served: g.served, servedWhole: g.servedWhole, servedRest: g.servedRest }
+        const names = g.skillNames.sort((x, y) => y.length - x.length)
+        for (const ln of g.skillLines) {
           const m = /^- ([^:]+):/.exec(ln)
           if (m) this.skills.set(names.find((n) => ln.startsWith(`- ${n}:`)) ?? m[1]!.trim(), ln)
         }
@@ -984,6 +1095,9 @@ export class TranscriptStartedWith implements StartedWithFeed {
     }
     now.mcpInstructions = [...this.instructions]
     now.listedNames = [...this.nowListed]
+    now.served = new Map(this.nowServed.served)
+    now.servedWhole = [...this.nowServed.servedWhole]
+    now.servedRest = this.nowServed.servedRest
 
     const total = startRec !== null ? usageOf(startRec) : null
     const startAt = startRec !== null && typeof startRec.timestamp === 'string' ? startRec.timestamp : null

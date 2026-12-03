@@ -91,7 +91,11 @@ def ask_row(a):
     asked = a.get("asked")
     what = asked if isinstance(asked, str) and clean(asked) != "" else a.get("action", "")
     mark = outside_mark("asked", a.get("readOutside"))
-    return f"- ask:{key} — {who} waits on you for {ref}: «{clip(what, TEXT_MAX)}»{mark}"
+    # a review ask: the server sends the words the reviewer reads with it
+    # (the `review` conduct unit in force); the row prints what it gets
+    r = a.get("review")
+    review = f" — {clean(r)}" if isinstance(r, str) and clean(r) != "" else ""
+    return f"- ask:{key} — {who} waits on you for {ref}: «{clip(what, TEXT_MAX)}»{review}{mark}"
 
 
 def render_asks(asks):

@@ -678,6 +678,155 @@ describe('TranscriptAccumulator — mid-turn interjections', () => {
   })
 })
 
+// t61 — a message absorbed mid-turn is saved as an `attachment` row of type
+// `queued_command` (every engine since 2.1.214). Shapes copied from measured
+// rows, generic text. Only the owner's own message becomes an interjection;
+// a relayed or engine-made row is never read into the owner's bubble.
+describe('TranscriptAccumulator — queued_command rows (messages absorbed mid-turn)', () => {
+  const TS = '2026-12-01T09:23:57.115Z'
+  const row = (attachment: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      type: 'attachment',
+      entrypoint: 'sdk-ts',
+      isSidechain: false,
+      timestamp: TS,
+      uuid: 'u-1',
+      sessionId: 's-1',
+      attachment: { type: 'queued_command', prompt: 'also cover the empty case', source_uuid: 'q-1', commandMode: 'prompt', ...attachment },
+      ...extra,
+    })
+  const turnsOf = (...lines: string[]) => new TranscriptAccumulator().feedLines(lines)
+  const owners = (line: string) => {
+    const acc = new TranscriptAccumulator()
+    const turns = acc.feedLines([line])
+    expect(turns).toEqual([{ index: 0, role: 'user', text: 'also cover the empty case', tools: [], ts: TS, interjection: true }])
+    expect(acc.lastRole).toBe('user')
+    expect(acc.turnOpen).toBe(true)
+  }
+
+  it("an SDK row with no origin, local (Silos' own steer) → the owner's interjection, with or without hostsOwnTurn", () => {
+    owners(row({ rowSource: 'local', hostsOwnTurn: true }))
+    owners(row({ rowSource: 'local' }))
+    owners(row({})) // an engine older than rowSource
+  })
+
+  it("a console row stamped human → the owner's interjection", () => {
+    owners(row({ origin: { kind: 'human' }, humanTurn: true }, { entrypoint: 'cli' }))
+    owners(row({ origin: { kind: 'human' } }))
+  })
+
+  it('a console row with no origin → no turn', () => {
+    expect(turnsOf(row({}, { entrypoint: 'cli' }))).toEqual([])
+    expect(turnsOf(row({ rowSource: 'local' }, { entrypoint: 'cli' }))).toEqual([])
+  })
+
+  it('an SDK row with no origin the engine did not call local (recorded, harness) → no turn', () => {
+    expect(turnsOf(row({ rowSource: 'recorded' }))).toEqual([])
+    expect(turnsOf(row({ rowSource: 'harness' }))).toEqual([])
+  })
+
+  it.each(['channel', 'coordinator', 'observer', 'observer-activity', 'auto-continuation', 'unclassified', 'task-notification', 'not-a-kind-yet'])(
+    'origin kind %s → no turn, on an SDK row and on a console row',
+    (kind) => {
+      expect(turnsOf(row({ origin: { kind } }))).toEqual([])
+      expect(turnsOf(row({ origin: { kind } }, { entrypoint: 'cli' }))).toEqual([])
+    },
+  )
+
+  it("a marked message (isMeta: the isSynthetic mark) is never the owner's, even stamped human", () => {
+    expect(turnsOf(row({ isMeta: true, origin: { kind: 'unclassified' } }))).toEqual([])
+    expect(turnsOf(row({ isMeta: true, origin: { kind: 'human' } }))).toEqual([])
+    expect(turnsOf(row({ isMeta: true }))).toEqual([])
+    expect(turnsOf(row({ origin: { kind: 'human' } }, { isMeta: true }))).toEqual([]) // the row's own isMeta
+  })
+
+  it("a subagent's own rows, a compaction carry-over and another commandMode → no owner turn", () => {
+    expect(turnsOf(row({ origin: { kind: 'human' } }, { isSidechain: true }))).toEqual([])
+    expect(turnsOf(row({ rowSource: 'local' }, { isSidechain: true }))).toEqual([])
+    expect(turnsOf(row({ origin: { kind: 'human' }, carriedByCompaction: true }))).toEqual([])
+    expect(
+      turnsOf(
+        row(
+          { commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: '<task-notification>x</task-notification>' },
+          { isSidechain: true },
+        ),
+      ),
+    ).toEqual([])
+    expect(turnsOf(row({ commandMode: undefined, isMeta: true, origin: { kind: 'coordinator' } }, { isSidechain: true }))).toEqual([])
+    expect(turnsOf(row({ commandMode: 'bash', origin: { kind: 'human' } }))).toEqual([])
+  })
+
+  it("a peer's message → the third voice, never an interjection (main transcript and sidechain)", () => {
+    const peer = {
+      isMeta: true,
+      origin: { kind: 'peer', name: 'finance', from: 'uds:/tmp/x.sock', body: 'the invoice is filed' },
+      prompt: 'Another Claude session sent a message: …',
+    }
+    for (const extra of [{}, { isSidechain: true }]) {
+      expect(turnsOf(row(peer, extra))).toEqual([
+        { index: 0, role: 'user', text: 'the invoice is filed', tools: [], ts: TS, interSession: { from: 'finance' } },
+      ])
+    }
+  })
+
+  it('the prompt as text blocks, trimmed; noise skipped', () => {
+    expect(
+      turnsOf(
+        row({
+          rowSource: 'local',
+          prompt: [
+            { type: 'text', text: '  first line ' },
+            { type: 'image', source: {} },
+            { type: 'text', text: 'second ' },
+          ],
+        }),
+      )[0]?.text,
+    ).toBe('first line \nsecond')
+    expect(turnsOf(row({ origin: { kind: 'human' }, prompt: '<pasted>…</pasted> look' }))).toEqual([])
+  })
+
+  it("the measured sequence (enqueue, attachment, remove): one interjection, queue empty, title the first message's", () => {
+    const acc = new TranscriptAccumulator()
+    const turns = acc.feedLines([
+      JSON.stringify({
+        type: 'user',
+        entrypoint: 'sdk-ts',
+        promptSource: 'sdk',
+        message: { role: 'user', content: 'write the report' },
+        timestamp: '2026-12-01T09:23:55.000Z',
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu_1', name: 'Bash', input: { command: 'ls' } }] },
+        timestamp: '2026-12-01T09:23:56.000Z',
+      }),
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: 'also cover the empty case', timestamp: '2026-12-01T09:23:56.500Z' }),
+      JSON.stringify({
+        type: 'user',
+        entrypoint: 'sdk-ts',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'a.txt' }] },
+        timestamp: '2026-12-01T09:23:57.000Z',
+      }),
+      row({ rowSource: 'local', hostsOwnTurn: true }),
+      JSON.stringify({ type: 'queue-operation', operation: 'remove', content: 'also cover the empty case', timestamp: TS }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] },
+        timestamp: '2026-12-01T09:23:58.000Z',
+      }),
+    ])
+    expect(turns.map((t) => [t.role, t.text, t.interjection === true])).toEqual([
+      ['user', 'write the report', false],
+      ['assistant', '', false],
+      ['user', 'also cover the empty case', true],
+      ['assistant', 'done', false],
+    ])
+    expect(acc.queue).toEqual([])
+    expect(acc.state.title).toBe('write the report')
+    expect(acc.turnOpen).toBe(false)
+  })
+})
+
 // a real inventory from the corpus: system/turn_duration (CLI receipts) and
 // assistant entries with message.model="<synthetic>" (harness notices: rate
 // limits, API errors...).

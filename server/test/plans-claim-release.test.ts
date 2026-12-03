@@ -170,7 +170,7 @@ describe('loosening — `by` compared on every verb (the class rule)', () => {
   })
 })
 
-describe('updateBuiltin applies plans 0.8.2 over an installed 0.5.0', () => {
+describe('updateBuiltin applies plans 0.8.4 over an installed 0.5.0', () => {
   it('outcome «updated», said with what it loosens', () => {
     const dataDir = join(base, 'data')
     const root = join(dataDir, 'silos')
@@ -212,9 +212,9 @@ describe('updateBuiltin applies plans 0.8.2 over an installed 0.5.0', () => {
     const { installer, registry } = setup()
     const [o] = installer.installBuiltins()
     expect(o).toMatchObject({ id: 'plans', outcome: 'updated' })
-    expect(o!.says).toContain('Silos updated Plans 0.5.0 → 0.8.2')
+    expect(o!.says).toContain('Silos updated Plans 0.5.0 → 0.8.4')
     expect(o!.says).toContain('a new action: claim on plan/task (by owner, task-owner)')
-    expect(registry.get('plans')!.status.manifest.version).toBe('0.8.2')
+    expect(registry.get('plans')!.status.manifest.version).toBe('0.8.4')
   })
 })
 

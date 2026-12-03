@@ -11,7 +11,7 @@ import { TaskModeEngine } from '../src/task-mode/engine.js'
 import { TaskModeStore } from '../src/task-mode/store.js'
 import { askedWords, evaluateEscalation, hopTargets, OWNER, type Case, type ChainView, type Subject } from '../src/escalation/evaluate.js'
 import { EscalationEngine, creatorOf, type RoutedRow } from '../src/escalation/engine.js'
-import { EscalationStore } from '../src/escalation/store.js'
+import { EscalationStore, validWindowHours } from '../src/escalation/store.js'
 import { chainUp } from '../src/silos/relations.js'
 import type { SiloReading } from '../src/silos/reader.js'
 
@@ -542,6 +542,9 @@ describe('EscalationEngine', () => {
     expect(s.windowHours()).toBe(24)
     s.setWindowHours(6)
     expect(new EscalationStore(dir).windowMs()).toBe(6 * H)
+    // a default, never a ceiling: any wait from an hour up
+    expect(validWindowHours(24 * 60)).toBe(24 * 60)
+    expect(validWindowHours(0.5)).toBeNull()
     mkdirSync(join(dir, 'escalation'), { recursive: true })
     writeFileSync(join(dir, 'escalation', 'state.json'), '{ broken')
     expect(new EscalationStore(dir).windowHours()).toBe(24)

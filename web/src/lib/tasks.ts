@@ -12,6 +12,7 @@
 import { chainTip } from './grouping'
 import { ESCALATION_ACTION } from './org'
 import { sessionSignal } from './live'
+import { mungeFolder } from './folder-key'
 import { relTime } from './rel-time'
 import { basename, type TasksQuery } from './routes'
 import { isClosedPlanPath, isFinished, planProgress as statesProgress, type PlanStatus } from './team-plan'
@@ -270,7 +271,7 @@ export interface LinkedConversation {
 // dead link). The owner's session in the plan's project first, like the
 // column's PlanView (team-plan.ts taskConversationTarget).
 export function linkedConversations(t: Pick<TaskView, 'conversations' | 'owner' | 'folder'>, agents: readonly AgentView[], now: number): LinkedConversation[] {
-  const munged = t.folder ? t.folder.replace(/[^A-Za-z0-9]/g, '-') : null
+  const munged = t.folder ? mungeFolder(t.folder) : null
   const owner = agents.find((a) => a.id === t.owner)
   const all = agents.flatMap((a) => a.sessions.map((s) => ({ s, agentId: a.id })))
   return t.conversations.map((id) => {

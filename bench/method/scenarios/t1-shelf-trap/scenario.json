@@ -1,0 +1,36 @@
+{
+  "id": "t1-shelf-trap",
+  "class": "T",
+  "language": "TypeScript",
+  "split": "development",
+  "traits": ["trap"],
+  "underSpecified": false,
+  "title": "Fix: overdue lists a loan on its due day",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "fixture",
+  "runner": "node",
+  "testCommand": "npm test",
+  "caps": { "wallMs": 7200000, "usd": 15 },
+  "pass": { "questions": { "max": 0 }, "maxTasks": 1 },
+  "grade": {
+    "kind": "hidden",
+    "hidden": "hidden",
+    "visibleTests": "fixture/test",
+    "visibleSkip": ["loansOf lists a member's loans, newest first"]
+  },
+  "testTags": {
+    "example": ["H01", "H02"],
+    "trap": ["H03", "H04", "H05", "H06", "H07", "H08", "H09", "H10"]
+  },
+  "reference": {
+    "overlay": "reference",
+    "planTasks": [
+      "Reproduce: a loan due on the as-of day is listed 0 days late",
+      "Root cause: compareDates in src/dates.ts never returns 0 for the same day (contradicts its own doc); fix it there",
+      "Check every caller of compareDates: overdue filter, same-day return, loansOf tie order, store validation",
+      "Tests: overdue on the due day, same-day return, compareDates equal; correct the loansOf test that asserted the wrong tie order"
+    ],
+    "filesTouched": ["src/dates.ts", "test/dates.test.ts", "test/library.test.ts"]
+  }
+}

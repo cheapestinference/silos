@@ -40,6 +40,9 @@ import { claudeLoadsSkills, claudeSkillPlaces, claudeSkillSwitch, claudeSkillSwi
 import { TranscriptStartedWith } from './started-with.js'
 import { listClaudeOutputStyles } from './output-styles.js'
 import { CLAUDE_ENGINE_HOSTS } from './network.js'
+import { projectDirName, projectDirWithin } from './project-dir.js'
+import { pluginRootAliasesOf } from './accounts.js'
+import { claudeMarketplaceJudge, MARKETPLACE_GATE_ENV } from './marketplace-autoupdate.js'
 
 // A LIVE view of ChatDeps, never a copy: each field is read at the
 // moment the turn uses it, exactly as `this.deps.x` was before the move
@@ -83,6 +86,9 @@ function liveView(deps: Readonly<ChatDeps>): ClaudeHeadlessDeps {
     get dataDir() {
       return live().dataDir
     },
+    get shellMinutes() {
+      return live().shellMinutes
+    },
     agentStateEnv: (agentId) => agentStateEnv(live(), agentId),
     processEnv: (agent, cwd, key, turn) =>
       agentProcessEnv({ vault: live().vault, agentState: { envFor: (id) => agentStateEnv(live(), id) }, silosApi: live().silosApi }, agent, cwd, key, turn),
@@ -111,11 +117,19 @@ export const claudeCode: Harness = {
   label: 'Claude Code',
   // owns every id no other harness claims; an agent with no framework runs here
   fallback: true,
+  // Claude Code's store names are Silos' folder keys (project-dir.ts)
+  folderKeys: { key: projectDirName, within: projectDirWithin },
   fencePermission: (fence) => claudeFencePermission(fence),
   // the project MCP servers every conversation of the folder starts
   // (S2); the home layer (~/.claude/{skills,commands,…}) is
   // fenced per config dir in territory.ts CLAUDE_CONFIG_DENIED, accounts included
   configFiles: (folder) => [`${folder.replace(/\/+$/, '')}/.mcp.json`],
+  // an extra account's plugins/ links to ~/.claude/plugins: a plugin
+  // installed under it is recorded through that spelling (seals.ts R1)
+  pluginRootAliases: (dataDir) => pluginRootAliasesOf(dataDir),
+  // whether its marketplace pass moves a plugin by itself (seals.ts R8)
+  marketplaceJudge: (ctx) => claudeMarketplaceJudge(ctx),
+  marketplaceGateEnv: MARKETPLACE_GATE_ENV,
   // what it could load from a folder above a project (instructions.ts walks
   // the instruction files and rules up to the first folder below `/`,
   // measured on 2.1.331); settings, skills, commands, agents and .mcp.json

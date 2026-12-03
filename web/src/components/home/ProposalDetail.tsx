@@ -7,17 +7,20 @@
 // reviewed, not only the SKILL.md. A change to a skill the project has:
 // the same list, each file marked against the project's copy, a changed one
 // opening as its diff. A mission: the change is drawn in
-// the mission editor its «Review ›» opens; here, the new text.
+// the mission editor its «Review ›» opens; here, the new text. A request to
+// move something to the trash: the path as asked and, once the owner opened
+// its sheet («Read it all» — the server resolves it then, never before), what
+// is really there and its size.
 import { useState, type ReactNode } from 'react'
 import { api } from '../../lib/api'
-import type { ProposalDiffLine, ProposalView } from '../../lib/types'
+import type { ProposalDiffLine, ProposalView, TrashWords } from '../../lib/types'
 
 const size = (n: number): string => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({ label, children, narrow = false }: { label: string; children: ReactNode; narrow?: boolean }) {
   return (
-    <div className="flex gap-3 text-[12.5px] leading-snug">
-      <dt className="w-[7.5rem] shrink-0 text-ink-3">{label}</dt>
+    <div className={`flex text-[12.5px] leading-snug ${narrow ? 'gap-2' : 'gap-3'}`}>
+      <dt className={`${narrow ? 'w-[4.75rem]' : 'w-[7.5rem]'} shrink-0 text-ink-3`}>{label}</dt>
       <dd className="min-w-0 text-ink">{children}</dd>
     </div>
   )
@@ -31,40 +34,89 @@ export function ProposalDetail({ view, flush = false }: { view: ProposalView; fl
       className={flush ? 'mt-1.5 border-t border-line/70 pt-1.5' : 'mb-2 ml-9 max-w-[62ch] rounded-lg border border-line/70 bg-panel/50 px-3.5 py-2.5'}
       data-testid={`proposal-detail-${view.id}`}
     >
-      {view.automation ? <AutomationDetail view={view} /> : view.skill ? <SkillDetail view={view} /> : view.mission ? <MissionDetail view={view} /> : null}
+      {view.kind === 'trash' ? (
+        <TrashDetail view={view} narrow={flush} />
+      ) : view.automation ? (
+        <AutomationDetail view={view} narrow={flush} />
+      ) : view.skill ? (
+        <SkillDetail view={view} />
+      ) : view.mission ? (
+        <MissionDetail view={view} />
+      ) : null}
     </div>
   )
 }
 
-function AutomationDetail({ view }: { view: ProposalView }) {
+function AutomationDetail({ view, narrow }: { view: ProposalView; narrow: boolean }) {
   const a = view.automation!
+  const c = view.words.command
+  const F = ({ label, children }: { label: string; children: ReactNode }) => (
+    <Fact label={label} narrow={narrow}>
+      {children}
+    </Fact>
+  )
+  const code = (text: string, testId: string) => (
+    <code className="block whitespace-pre-wrap break-all rounded bg-canvas px-1.5 py-1 font-mono text-[12px] text-ink" data-testid={testId}>
+      {text}
+    </code>
+  )
   return (
     <dl className="space-y-1">
-      {view.words.crosses ? <Fact label="Crosses">{view.words.crosses}</Fact> : null}
-      <Fact label="Name">{a.name}</Fact>
-      <Fact label="When">{view.words.brake ?? a.when}</Fact>
-      {view.words.pace ? <Fact label="Its period">{view.words.pace}</Fact> : null}
-      <Fact label="At most">
-        {a.maxRunsPerDay} run{a.maxRunsPerDay === 1 ? '' : 's'} a day
-      </Fact>
-      {a.runsOn?.provider || a.runsOn?.model ? <Fact label="Runs on">{[a.runsOn.provider, a.runsOn.model].filter(Boolean).join(' · ')}</Fact> : null}
-      {view.words.territoryOff ? <Fact label="Starts">{view.words.territoryOff}</Fact> : null}
-      {a.command ? (
+      {view.words.crosses ? <F label="Crosses">{view.words.crosses}</F> : null}
+      {/* in the column the card's title is the name, and the rhythm says its runs a day */}
+      {narrow ? null : <F label="Name">{a.name}</F>}
+      <F label="When">{view.words.brake ?? a.when}</F>
+      {view.words.oncePassed ? (
+        <F label="Note">
+          <span className="text-terracotta" data-testid="proposal-once-passed">
+            {view.words.oncePassed}
+          </span>
+        </F>
+      ) : null}
+      {view.words.pace ? <F label="Its period">{view.words.pace}</F> : null}
+      {narrow && view.words.brake ? null : (
+        <F label="At most">
+          {a.maxRunsPerDay} run{a.maxRunsPerDay === 1 ? '' : 's'} a day
+        </F>
+      )}
+      {a.runsOn?.provider || a.runsOn?.model ? <F label="Runs on">{[a.runsOn.provider, a.runsOn.model].filter(Boolean).join(' · ')}</F> : null}
+      {view.words.territoryOff ? <F label="Starts">{view.words.territoryOff}</F> : null}
+      {c?.check ? (
         <>
-          <Fact label="Runs">
-            <code className="block whitespace-pre-wrap break-all rounded bg-canvas px-1.5 py-1 font-mono text-[12px]" data-testid="proposal-command">
-              {a.command}
-            </code>
-          </Fact>
-          {a.cwd ? <Fact label="In">{a.cwd}</Fact> : null}
-          {a.prompt ? <Fact label="If it fails">{a.prompt}</Fact> : null}
+          <F label="Checks with">{code(c.check, 'proposal-check')}</F>
+          {c.checkIn ? (
+            <F label="Checks in">
+              <span className="break-all font-mono text-[12px]">{c.checkIn}</span>
+            </F>
+          ) : null}
+        </>
+      ) : null}
+      {c?.runs !== undefined ? (
+        <>
+          {/* exec'd as written, no shell: the line whole, never cut */}
+          <F label="Runs">{code(c.runs, 'proposal-command')}</F>
+          {c.in ? (
+            <F label="In">
+              <span className="break-all font-mono text-[12px]">{c.in}</span>
+            </F>
+          ) : null}
+          {c.stops ? <F label="Stops">{c.stops}</F> : null}
+          {c.okCodes ? <F label="Counts as ok">{c.okCodes}</F> : null}
+          {c.ifFails ? <F label="If it fails">{c.ifFails}</F> : null}
+          {a.prompt && view.input.run && (view.input.run as { onFailure?: unknown }).onFailure === 'agent' ? (
+            <F label="Its prompt">
+              <span className="block max-h-40 overflow-y-auto whitespace-pre-wrap" data-testid="proposal-prompt">
+                {a.prompt}
+              </span>
+            </F>
+          ) : null}
         </>
       ) : (
-        <Fact label="Each run">
+        <F label="Each run">
           <span className="block max-h-56 overflow-y-auto whitespace-pre-wrap" data-testid="proposal-prompt">
             {a.prompt ?? ''}
           </span>
-        </Fact>
+        </F>
       )}
     </dl>
   )
@@ -181,6 +233,74 @@ function SkillDetail({ view }: { view: ProposalView }) {
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+const KIND_WORD = { file: 'a file', dir: 'a folder', link: 'a link (the link moves, never what it points to)' } as const
+
+// the sheet of a trash request: nothing of what is at the path is shown —
+// nor read — until the owner asks for it here
+function TrashDetail({ view, narrow }: { view: ProposalView; narrow: boolean }) {
+  const [read, setRead] = useState<TrashWords | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const t = read ?? view.words.trash
+  if (!t) return null
+  const F = ({ label, children }: { label: string; children: ReactNode }) => (
+    <Fact label={label} narrow={narrow}>
+      {children}
+    </Fact>
+  )
+  const open = (): void => {
+    setBusy(true)
+    api.trashDoor
+      .resolve(view.id)
+      .then((w) => {
+        setRead(w)
+        setError(null)
+      })
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div data-testid={`trash-detail-${view.id}`}>
+      <dl className="space-y-1">
+        {t.private ? (
+          <F label="Careful">
+            <span className="text-terracotta">A private path — Silos never moves one without your click</span>
+          </F>
+        ) : null}
+        <F label={t.resolved ? 'Moves' : 'Asked'}>
+          <span className="break-all font-mono text-[12px]">{t.path}</span>
+        </F>
+        {t.askedAs ? (
+          <F label="Asked as">
+            <span className="break-all font-mono text-[12px] text-ink-2">{t.askedAs}</span>
+          </F>
+        ) : null}
+        <F label="Where">{t.where}</F>
+        {t.resolved && t.type ? <F label="It is">{KIND_WORD[t.type]}</F> : null}
+        {read && t.resolved ? <F label="Size">{typeof t.size === 'number' ? size(t.size) : 'size unknown'}</F> : null}
+        {t.note ? (
+          <F label="Checked">
+            <span className="text-terracotta">{t.note}</span>
+          </F>
+        ) : null}
+        <F label="Kept">30 days in the trash, then gone — Restore is in Settings › Maintenance</F>
+      </dl>
+      {!t.resolved || !read ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={open}
+          className="mt-1.5 text-[11.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta disabled:opacity-50"
+          data-testid="trash-read-all"
+        >
+          {busy ? 'Checking…' : t.resolved ? 'Measure it' : 'Check what is there'}
+        </button>
+      ) : null}
+      {error ? <p className="mt-1 text-[11.5px] text-terracotta">{error}</p> : null}
     </div>
   )
 }

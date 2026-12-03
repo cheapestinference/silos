@@ -99,9 +99,9 @@ describe('startWatcher', () => {
     mkdirSync(join(root, realFolder), { recursive: true })
     mkdirSync(join(root, ephFolder), { recursive: true })
     mkdirSync(join(root, '-muted-observer'), { recursive: true })
-    const idx = claudeSessionIndex(root, join(base, 'cache.json'), ['-muted-observer'], prefix)
+    const idx = claudeSessionIndex(root, join(base, 'cache.json'), ['-muted-observer'], [prefix])
     await idx.init()
-    closer = startWatcher(root, idx, ['-muted-observer'], prefix)
+    closer = startWatcher(root, idx, ['-muted-observer'], [prefix])
     await new Promise((r) => setTimeout(r, 300)) // watcher ready
 
     // control: a session outside tmp and not muted does get indexed

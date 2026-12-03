@@ -1,0 +1,24 @@
+{
+  "id": "micro-version-flag",
+  "class": "S",
+  "language": "TypeScript",
+  "split": "gate",
+  "underSpecified": false,
+  "title": "Add a --version flag to shelf",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "../m1-holds-fines/fixture",
+  "testCommand": "npm test",
+  "caps": { "wallMs": 2700000, "usd": 4 },
+  "pass": { "maxWakes": 1 },
+  "grade": {
+    "kind": "visible",
+    "minNewTests": 1,
+    "checks": [{ "id": "C1", "what": "node src/cli.ts --version prints 1.4.0 and exits 0", "argv": ["src/cli.ts", "--version"], "stdout": "1.4.0", "exit": 0 }]
+  },
+  "reference": {
+    "overlay": "reference",
+    "planTasks": ["CLI: --version prints the package version, with a test"],
+    "filesTouched": ["src/cli.ts", "test/version.test.ts"]
+  }
+}

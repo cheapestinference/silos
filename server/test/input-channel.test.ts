@@ -1,7 +1,8 @@
 // input-channel.ts — an interactive turn's prompt as a stream the owner can
 // still write into: the first message starts the turn, a push reaches it at
-// its next step (priority 'next'), close ends the stream (the process exits
-// with the turn), and nothing is accepted once closed (the caller queues it).
+// its next step (priority 'next'), close ends the stream at the turn's first
+// result, and nothing is accepted once closed (the caller queues it). Every
+// message is the owner's, unmarked: the exact shape is pinned (t61, R1).
 import { describe, it, expect } from 'vitest'
 import { inputChannel, promptText } from '../src/harnesses/claude-code/input-channel.js'
 
@@ -20,6 +21,18 @@ describe('inputChannel', () => {
     expect(await read).toEqual([
       ['build it', undefined],
       ['also add tests', 'next'],
+    ])
+  })
+
+  it("yields exactly the owner's unmarked message: no isSynthetic, no origin, no shouldQuery (t61 R1)", async () => {
+    const c = inputChannel('build it')
+    c.push('also add tests')
+    c.close()
+    const all: unknown[] = []
+    for await (const m of c.iterable) all.push(m)
+    expect(all).toEqual([
+      { type: 'user', message: { role: 'user', content: 'build it' }, parent_tool_use_id: null },
+      { type: 'user', message: { role: 'user', content: 'also add tests' }, parent_tool_use_id: null, priority: 'next' },
     ])
   })
 

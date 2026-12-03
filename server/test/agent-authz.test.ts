@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { agentMayRead, agentMayWrite } from '../src/agent-authz.js'
+import { agentMayRead, agentMayWrite, agentWriteNeedsTurn } from '../src/agent-authz.js'
 
 describe('agentMayWrite', () => {
   const cases: Array<[string, string, string, boolean]> = [
     ['builder', 'POST', '/api/agents/finance/messages', true],
     ['builder', 'PATCH', '/api/agents/finance', false],
+    // t61 R2: the chat route (send and steer) is the owner's alone — an agent
+    // never puts words into a running turn as the owner, not even its own
+    ['builder', 'POST', '/api/agents/finance/chat', false],
+    ['builder', 'POST', '/api/agents/builder/chat', false],
     ['builder', 'GET', '/api/agents', true],
     ['builder', 'PATCH', '/api/agents/builder/messages/abc', true],
     ['builder', 'PATCH', '/api/agents/finance/messages/abc', false],
@@ -166,5 +170,31 @@ describe('agentMayWrite over decoded segments', () => {
   ]
   it.each(cases)('%s %s %s → %s', (agent, method, url, expected) => {
     expect(agentMayWrite(agent, method, url)).toBe(expected)
+  })
+})
+
+// t53: the trash door — two routes are the bearer's, judged on decoded
+// segments; nothing under /api/trash/files (43–45)
+describe('the trash door routes', () => {
+  it('POST /api/trash (exactly two segments) and GET /api/trash/requests/:id (exactly four)', () => {
+    expect(agentMayWrite('builder', 'POST', '/api/trash')).toBe(true)
+    expect(agentMayWrite('builder', 'POST', '/%61pi/trash')).toBe(true)
+    expect(agentMayWrite('builder', 'POST', '/api/%74rash')).toBe(true)
+    for (const u of [
+      '/api/trash/',
+      '/api/trash/files/../x',
+      '/api/trash/files',
+      '/api/trash/files/20260101T000000Z-00000000/restore',
+      '/api/trash/requests/x/resolve',
+      '/api/trash/%2e%2e/files',
+    ])
+      expect(agentMayWrite('builder', 'POST', u), u).toBe(false)
+    expect(agentMayRead('builder', '/api/trash/requests/00000000-0000-0000-0000-000000000000')).toBe(true)
+    expect(agentMayRead('builder', '/api/%74rash/requests/x')).toBe(true)
+    for (const u of ['/api/trash/files', '/api/trash/files/x', '/api/trash/requests', '/api/trash/requests/x/resolve', '/api/trash', '/api/trash/requests/x/'])
+      expect(agentMayRead('builder', u), u).toBe(false)
+  })
+  it('the door names its turn like every bearer write (43)', () => {
+    expect(agentWriteNeedsTurn('POST', '/api/trash')).toBe(true)
   })
 })

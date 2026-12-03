@@ -22,8 +22,10 @@ import { DEFAULT_MAX_RUNS_PER_DAY, type Trigger } from './automations-types.js'
 import { AUTOMATION_PERIOD_RULES } from './automations-validate.js'
 import { parsePeriod, slotsPerDay } from './period.js'
 import type { ProvidersStore } from './providers-store.js'
+import type { TrashWords } from './trash-door.js'
 import { unattendedPrices } from './platform-settings.js'
-import { readOutsideWords, reviewOnly, type Proposal } from './proposals.js'
+import { oncePassed, readOutsideWords, reviewOnly, runsACommand, type Proposal } from './proposals.js'
+import { LIMIT_DEFAULTS } from './limits-store.js'
 import { proposedSkillsDir, readSkillTree, skillChangeFiles, type SkillFile } from './skill-accept.js'
 import { basename, join } from 'node:path'
 import { foldersOf, knows, ofProject, seesAll } from './project-scope.js'
@@ -35,6 +37,9 @@ export interface ProposalViewDeps {
   unattendedProvider?: () => string | null
   territoryOn?: (agentId: string) => boolean
   agentState?: Pick<AgentStateStore, 'pathFor'>
+  // a trash request's words (trash-door.ts TrashDoor.words): string-only,
+  // composing them never resolves a request
+  trashWords?: (p: Proposal) => TrashWords
 }
 
 export interface ProposalWords {
@@ -54,11 +59,78 @@ export interface ProposalWords {
   crosses?: string
   /** skill: the project whose skill it changes (absent: a new skill of the agent's) */
   skillOf?: string
+  /** (S5) an automation that runs a command: what will run, whole — never
+   *  cut. The card that paints it may accept it with its inputHash. */
+  command?: CommandWords
+  /** a `once` whose moment has already passed: what its accept does */
+  oncePassed?: string
+  /** trash: what is asked and where it is (C once the owner's resolve ran,
+   *  else the path as asked) */
+  trash?: TrashWords
+  /** trash: a private path — the row says so before anything else */
+  private?: true
+}
+
+export interface CommandWords {
+  /** run.argv as one line, every argument quoted as exec'd (no shell) */
+  runs?: string
+  /** run.argv as given, one entry per argument */
+  argv?: string[]
+  /** where it runs: run.cwd, or the agent's folder */
+  in?: string
+  /** on a non-ok exit or a timeout */
+  ifFails?: string
+  /** its time limit: its own, none, or its place's */
+  stops?: string
+  /** exit codes besides failure, when set */
+  okCodes?: string
+  /** a watch's check command (a shell line, run on its schedule) and where */
+  check?: string
+  checkIn?: string
+}
+
+// (S5) every word of a command, whole: what runs, where, how it ends and
+// what a failure does — the card paints these before its «Approve»
+function commandWords(input: Record<string, unknown>, agentName: string, agentFolder: string | null): CommandWords | undefined {
+  const out: CommandWords = {}
+  const run = input.run as { kind?: unknown; argv?: unknown; cwd?: unknown; onFailure?: unknown; timeoutMs?: unknown; okCodes?: unknown } | null | undefined
+  if (run && typeof run === 'object' && run.kind === 'command' && Array.isArray(run.argv)) {
+    const argv = run.argv.filter((x): x is string => typeof x === 'string')
+    out.runs = argvLine(argv)
+    out.argv = argv
+    out.in = str(run.cwd) ?? (agentFolder ? `${agentName}'s folder — ${agentFolder}` : `${agentName}'s folder`)
+    out.ifFails =
+      run.onFailure === 'agent'
+        ? `a turn of ${agentName} with the prompt below, the exit code and the log's last lines`
+        : 'a row in Needs you with its last line'
+    const t = run.timeoutMs
+    out.stops =
+      t === 'none'
+        ? 'never — no time limit (Stop ends it)'
+        : typeof t === 'number'
+          ? `after ${Math.max(1, Math.round(t / 60_000))} min`
+          : `at its place's limit for an agent's own work — ${String(LIMIT_DEFAULTS.turnMinutesOwn)} min unless set otherwise`
+    if (Array.isArray(run.okCodes) && run.okCodes.length > 0) out.okCodes = `exit ${run.okCodes.join(', ')} count as ok`
+  }
+  const trig = input.trigger as { kind?: unknown; check?: { type?: unknown; command?: unknown; cwd?: unknown } | null } | null | undefined
+  if (
+    trig &&
+    typeof trig === 'object' &&
+    trig.kind === 'watch' &&
+    trig.check &&
+    typeof trig.check === 'object' &&
+    trig.check.type === 'command' &&
+    typeof trig.check.command === 'string'
+  ) {
+    out.check = trig.check.command
+    out.checkIn = str(trig.check.cwd) ?? agentFolder ?? `${agentName}'s folder`
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export interface ProposalView extends Proposal {
   agentName: string
-  /** only «Review ›» (+ Dismiss): every mission, an automation with a command */
+  /** only «Review ›» (+ Dismiss): every mission, an automation that crosses its projects */
   review: boolean
   words: ProposalWords
   automation?: {
@@ -150,6 +222,10 @@ export function proposalWords(p: Proposal, d: ProposalViewDeps): ProposalWords {
   if (p.kind === 'skill')
     return { title: str(p.input.name) ?? 'a skill', ...(str(p.input.folder) ? { skillOf: basename(p.input.folder as string) } : {}), ...base }
   if (p.kind === 'mission') return { title: 'a new mission', ...base }
+  if (p.kind === 'trash') {
+    const t: TrashWords = d.trashWords?.(p) ?? { path: String(p.input.path), asked: String(p.input.path), resolved: false, private: false, where: '' }
+    return { title: t.path, trash: t, ...(t.private ? { private: true as const } : {}), ...base }
+  }
   const input = p.input
   let when = ''
   try {
@@ -170,8 +246,13 @@ export function proposalWords(p: Proposal, d: ProposalViewDeps): ProposalWords {
   const fenced = d.territoryOn ? d.territoryOn(p.by) : true
   const pace = periodPace(input.trigger, name)
   const crosses = crossingWords(p, d, name)
+  const commandW = runsACommand(input) ? commandWords(input, name, d.registry.get(p.by)?.folder ?? null) : undefined
   return {
     ...(crosses ? { crosses } : {}),
+    ...(commandW ? { command: commandW } : {}),
+    ...(oncePassed(input)
+      ? { oncePassed: 'That moment has already passed: approved, it stays paused until you run it; approved and run, it runs now, once' }
+      : {}),
     title: str(input.name) ?? 'an automation',
     brake,
     ...(pace ? { pace } : {}),

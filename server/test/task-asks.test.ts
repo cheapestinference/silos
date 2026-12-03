@@ -18,6 +18,7 @@ import { ANSWERS_PER_TASK_DAY, ASK_ACTION_MAX, ASK_ASKED_MAX, ASKS_PER_DAY, ASK_
 import type { LiveTurn } from '../src/live-turns.js'
 import type { SiloReading } from '../src/silos/reader.js'
 import type { Period } from '../src/period.js'
+import { builtinText } from '../src/conduct/catalog.js'
 
 type Json = Record<string, any>
 const T0 = Date.parse('2026-11-21T09:00:00Z')
@@ -96,6 +97,7 @@ interface WorldOpts {
   seenBy?: TaskAsksDeps['seenBy']
   plansOff?: boolean
   ofProject?: TaskAsksDeps['ofProject']
+  reviewRow?: TaskAsksDeps['reviewRow']
 }
 function world(o: WorldOpts = {}) {
   let now = T0
@@ -148,6 +150,7 @@ function world(o: WorldOpts = {}) {
     nameOf: (id) => NAMES[id] ?? id,
     bound: (id) => BOUND.has(id),
     ...(o.ofProject ? { ofProject: o.ofProject } : {}),
+    ...(o.reviewRow ? { reviewRow: o.reviewRow } : {}),
     seenBy: o.seenBy ?? ((to, at) => (to === 'builder' || to === 'writer' ? at + HOUR : to === 'slowpoke' ? at + 3 * DAY : null)),
     ownWrite: (key, shape) => {
       const e = { key, shape: JSON.parse(JSON.stringify(shape)) as Json, undone: false }
@@ -257,9 +260,23 @@ describe('B2.1 — arming: one fact in the store, the plain wait in the file', (
     expect(w.ask('writer', KEY('t1'), { to: 'builder', action: 'review the draft', review: true })).toMatchObject({ ok: true, value: { state: 'in_review' } })
     expect(w.task('t1')).toMatchObject({ status: 'in_review', waitingOn: { owner: 'builder', action: 'review the draft' } })
     expect(w.task('t1').waitingOn.asked).toBeUndefined()
+    // the reviewer's row is told it is a review: it carries the contract,
+    // Silos' own words (plans.silo.json's review unit) when no resolver is given
+    expect(w.asks.asksTo('builder').find((a) => a.key === KEY('t1'))?.review).toBe(builtinText('review', 'ask-row'))
     const r = w.ask('writer', KEY('t3'), { to: 'builder', action: 'review it', review: true })
     expect(r).toMatchObject({ ok: false, code: 409 })
     if (!r.ok) expect(r.error).toMatch(/t4 is still open/)
+  })
+
+  it('the review contract is the review unit in force for THAT reviewer — none in force, the row carries none', () => {
+    const tasks = [T('t1', 'writer', 'in_progress'), T('t2', 'writer', 'in_progress')]
+    const w = world({ tasks, reviewRow: (a) => (a === 'builder' ? 'a review: run it first' : null) })
+    expect(w.ask('writer', KEY('t1'), { to: 'builder', action: 'review the draft', review: true }).ok).toBe(true)
+    expect(w.ask('writer', KEY('t2'), { to: 'teller', action: 'review the page', review: true }).ok).toBe(true)
+    expect(w.asks.asksTo('builder').find((a) => a.key === KEY('t1'))?.review).toBe('a review: run it first')
+    const sams = w.asks.asksTo('teller').find((a) => a.key === KEY('t2'))
+    expect(sams).toBeDefined()
+    expect(sams!.review).toBeUndefined()
   })
 
   it('the file gets exactly the bounded strings the fact keeps (H5)', () => {

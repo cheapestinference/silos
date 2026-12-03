@@ -37,7 +37,7 @@ async function opencodeReader(): Promise<ReaderUnderTest> {
   db.insertMessage({ id: 'msg_1', session_id: 'ses_conf1', time_created: T0 + 10, data: { role: 'user', agent: 'build', time: { created: T0 + 10 } } })
   mkdirSync(join(base, 'global'))
   const globalDb = makeOpenCodeDb(join(base, 'global'))
-  const reader = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefix: null })
+  const reader = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefixes: null })
   const emptyRoot = join(base, 'projects')
   mkdirSync(emptyRoot)
   const index = new SessionIndex(new ClaudeReader(emptyRoot, join(base, 'cache.json')))

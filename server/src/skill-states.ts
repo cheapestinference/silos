@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, join, sep } from 'node:path'
 import { parseSkillMd } from './complete-service.js'
 import { canonicalFolder } from './folder-identity.js'
+import { skillSiloOffWhy } from './briefing-fragments.js'
 
 export interface HeldSkill {
   name: string
@@ -221,6 +222,9 @@ export function addSkill(pluginSkillsDir: string, dataDir: string, folder: strin
   assertName(name)
   const base = skillBaseName(name)
   assertName(base)
+  // every text follows its silo: a Silos skill whose silo is off is not addable
+  const offWhy = skillSiloOffWhy(base)
+  if (offWhy !== null) throw new Error(offWhy)
   const src = join(pluginSkillsDir, base)
   if (!existsSync(join(src, 'SKILL.md'))) throw new Error(`"${name}" is not one of Silos' plugin skills — only plugin skills can be copied into a folder`)
   if (!containedIn(pluginSkillsDir, src)) throw new Error(`"${name}" resolves outside the plugin skills — refusing to copy it`)

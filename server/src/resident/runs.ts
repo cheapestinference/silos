@@ -11,7 +11,7 @@ import { looksLikeRateLimit } from '../fallback.js'
 import { EngineRefusedError } from '../harness-run.js'
 import type { SessionMeta } from '../types.js'
 import type { Automation, Run, RunStatus, RunOutcome, CommandRun, CommandLeg } from '../automations-types.js'
-import { DEFAULT_MAX_RUNS_PER_DAY, COMMAND_TIMEOUT_MS, COMMAND_TIMEOUT_MAX_MS, isCommandRun } from '../automations-types.js'
+import { DEFAULT_MAX_RUNS_PER_DAY, isCommandRun } from '../automations-types.js'
 import { validateRun } from '../automations-validate.js'
 import { runCommand, expandAgentState, lastNonEmptyLine, tailLines } from '../command-run.js'
 import { agentProcessEnv } from '../agent-env.js'
@@ -30,6 +30,7 @@ import { TRANSCRIPT_UNREADABLE, heartbeatVerdict, ownerCredentialCut } from '../
 import { withOutcomeInstruction, parseRunOutcome, commandFailureText } from './outcome.js'
 import { contextWindowFor, looksLikeTooLong, defaultIsPidAlive } from './helpers.js'
 import { ResidentPart, type ResidentCore } from './core.js'
+import { runWorkClass } from '../initiative.js'
 
 export class RunEngine extends ResidentPart {
   readonly running = new Set<string>() // automationIds with an execution in progress IN THIS PROCESS
@@ -48,6 +49,14 @@ export class RunEngine extends ResidentPart {
   // the agent (executeCommandRun → executeChatTurn): finishRun folds it into
   // the terminal record, so the run keeps both legs. Pruned in finishRun.
   private commandLegs = new Map<string, CommandLeg>()
+  // runId → the execution slot its dispatch holds: the quiet-turn watch
+  // gives it back when the run's turn goes quiet (quiet-turns.ts)
+  private runSlots = new Map<string, { release: () => void }>()
+  // runId → the Stop of a live command exec (cancelLiveRun)
+  private commandStops = new Map<string, AbortController>()
+  // the live run a fire already said «skipped — still running» for: once
+  // per live run (spec B.3 piece 8)
+  private saidBusy = new Map<string, string>()
   private claudeSessionsDir: string
   private isPidAlive: (pid: number) => boolean
   private runTimeoutMs: number
@@ -139,7 +148,7 @@ export class RunEngine extends ResidentPart {
       }
     }
     if (isHeartbeat(a)) return this.executeHeartbeat(a, opts?.cause, dispatched)
-    if (this.running.has(a.id)) return false
+    if (this.running.has(a.id)) return this.firedWhileRunning(a, opts?.cause, dispatched)
     // its engine refused: a no-op like the lock — the beat stays due
     if (this.engineHeld(a) !== null) return false
     if (this.deps.store.openRuns(a.id).length > 0) return false
@@ -150,8 +159,12 @@ export class RunEngine extends ResidentPart {
     const manual = opts?.cause === MANUAL_CAUSE
     const agent = this.deps.registry.get(a.agentId)
     // the agent's OWN recurring work waits for its territory:
-    // accepted ones included; the owner's automations run with or without
-    if (a.origin === 'self' && agent && !this.fenceOn(agent.id)) {
+    // accepted ones included; the owner's automations run with or without.
+    // Only what the territory fences waits: a turn of the agent. A command
+    // run with no turn behind it (onFailure 'inbox') is fenced by nothing
+    // either way — its argv is what was approved (silos 01-12)
+    const turnless = a.run?.kind === 'command' && a.run.onFailure === 'inbox'
+    if (a.origin === 'self' && agent && !turnless && !this.fenceOn(agent.id)) {
       dispatched()
       this.recordSkippedRun(a, `${agent.name}'s territory is off — its own automation waits for it`)
       return true
@@ -167,7 +180,15 @@ export class RunEngine extends ResidentPart {
     // its own recurring work, on the agent's day: the ceiling (an
     // accepted one runs outside it) and the spend cap (accepted included)
     if (a.origin === 'self' && agent) {
-      const today = ownTurnsToday({ automations: this.deps.store, ...(this.deps.wakesToday ? { wakesToday: this.deps.wakesToday } : {}) }, agent, now.getTime())
+      const today = ownTurnsToday(
+        {
+          automations: this.deps.store,
+          ...(this.deps.wakesToday ? { wakesToday: this.deps.wakesToday } : {}),
+          ...(this.deps.dayCaps ? { caps: this.deps.dayCaps } : {}),
+        },
+        agent,
+        now.getTime(),
+      )
       const hold = ownCapHold(today, { outsideCeiling: a.acceptedFrom !== undefined })
       if (hold) {
         dispatched()
@@ -192,6 +213,28 @@ export class RunEngine extends ResidentPart {
     }
     this.held.delete(a.id)
     return this.dispatch(a, now, slot, dispatched, opts?.promptOverride, opts?.cause, null)
+  }
+
+  /** A fire that lands while the previous run of `a` is still alive (spec
+   *  B.3 piece 8): never a silent no-op — the first such fire of each live
+   *  run records a `skipped` run «still running since HH:MM» and is
+   *  consumed (its period's clock moves, a cron reschedules); a later fire
+   *  during the same run is consumed without a second row. Two fires stay
+   *  no-ops, as before: a `once` (its pending fire IS the run alive — its
+   *  post-processing would pause it mid-run) and the owner's «Run now»
+   *  (it waits in its queue and goes when the run ends). */
+  private firedWhileRunning(a: Automation, cause: string | undefined, dispatched: () => void): boolean {
+    if (a.trigger.kind === 'once' || cause === MANUAL_CAUSE) return false
+    const live = this.liveRunIds.get(a.id)
+    if (live === undefined) return false
+    dispatched()
+    if (this.saidBusy.get(a.id) === live) return true
+    this.saidBusy.set(a.id, live)
+    const row = this.deps.store.runById(a.id, live)
+    const since = row ? new Date(row.startedAt ?? row.at) : null
+    const hhmm = since && !Number.isNaN(since.getTime()) ? `${String(since.getHours()).padStart(2, '0')}:${String(since.getMinutes()).padStart(2, '0')}` : '?'
+    this.recordSkippedRun(a, `still running since ${hhmm}`)
+    return true
   }
 
   private fenceOn(id: string): boolean {
@@ -341,6 +384,7 @@ export class RunEngine extends ResidentPart {
     const opts = { ...(promptOverride !== undefined ? { promptOverride } : {}), ...(cause !== undefined ? { cause } : {}) }
     dispatched()
     const runId = randomUUID()
+    if (slot) this.runSlots.set(runId, slot)
     try {
       if (a.approval) {
         this.appendRun(a.id, {
@@ -356,6 +400,7 @@ export class RunEngine extends ResidentPart {
       await this.runNow(a, runId, hb ? hb.prompt : opts?.promptOverride, opts?.cause, hb ? { heartbeat: hb.heartbeat } : undefined)
       return true
     } finally {
+      this.runSlots.delete(runId)
       slot?.release()
     }
   }
@@ -392,21 +437,30 @@ export class RunEngine extends ResidentPart {
     // since the dispatch): a command replaces the chat turn and nothing else
     const current = this.deps.store.get(aIn.id) ?? aIn
     const command = isCommandRun(current) ? current.run : null
-    // a command carries its own timeout; this cap only catches a lane that
-    // never returns, with room for the kill and a hand-over turn
-    const cap = command
-      ? Math.min(command.timeoutMs ?? COMMAND_TIMEOUT_MS, COMMAND_TIMEOUT_MAX_MS) +
-        COMMAND_KILL_SLACK_MS +
-        (command.onFailure === 'agent' ? this.runTimeoutMs : 0)
-      : this.runTimeoutMs
+    // the wall cap of THIS run's turn, by its class and its places (spec
+    // B.3 piece 8: automation › agent › project › global) — null: no timer
+    // at all (work the owner asked for, by default). A command's exec is
+    // stopped at its own timeoutMs, or — absent — at that same cap (no
+    // ceiling either way: defaults, never ceilings); this outer cap only
+    // catches a lane that never returns, with room for the kill and a
+    // hand-over turn (an untimed exec or hand-over: no timer)
+    const turnCap = this.turnCapOf(current, cause)
+    const execCap = command ? commandTimeoutOf(command, turnCap) : null
+    const cap: number | null = command
+      ? execCap === null || (command.onFailure === 'agent' && turnCap === null)
+        ? null
+        : execCap + COMMAND_KILL_SLACK_MS + (command.onFailure === 'agent' ? turnCap! : 0)
+      : turnCap
     try {
       const work = command
-        ? this.executeCommandRun(aIn, runId, startedAt, t0, promptOverride, state)
+        ? this.executeCommandRun(aIn, runId, startedAt, t0, promptOverride, state, execCap)
         : this.executeChatTurn(aIn, runId, startedAt, t0, promptOverride, state)
       this.track(work) // if abandoned due to timeout, it must not produce an unhandled rejection
       const timedOut = await new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(true), cap)
-        timer.unref?.()
+        if (cap !== null) {
+          timer = setTimeout(() => resolve(true), cap)
+          timer.unref?.()
+        }
         work.then(
           () => resolve(false),
           () => resolve(false),
@@ -439,6 +493,18 @@ export class RunEngine extends ResidentPart {
     }
   }
 
+  /** The wall cap of a run's turn in ms, or null (none): the resolver's
+   *  (limits-store.ts) when wired, else runTimeoutMs for every run. */
+  private turnCapOf(a: Automation, cause: string | undefined): number | null {
+    if (!this.deps.turnCapMs) return this.runTimeoutMs
+    const agent = this.deps.registry.get(a.agentId)
+    try {
+      return this.deps.turnCapMs({ cls: runWorkClass(a, cause), agentId: a.agentId, automationId: a.id, folder: agent?.folder ?? null })
+    } catch {
+      return this.runTimeoutMs
+    }
+  }
+
   // The command lane: the
   // automation's argv exec'd without a shell or a Claude, with the env an
   // agent's console gets (its Vault secrets, agent state, its bearer when
@@ -454,6 +520,7 @@ export class RunEngine extends ResidentPart {
     t0: number,
     promptOverride: string | undefined,
     state: { timedOut: boolean; produced: boolean },
+    timeoutMs: number | null,
   ): Promise<void> {
     const a = this.deps.store.get(aIn.id) ?? aIn
     const fail = (error: string): void => {
@@ -507,22 +574,25 @@ export class RunEngine extends ResidentPart {
       ...(env.SILOS_AGENT_TOKEN ? [env.SILOS_AGENT_TOKEN] : []),
       ...(turnToken ? [turnToken] : []),
     ]
-    const timeoutMs = Math.min(run.timeoutMs ?? COMMAND_TIMEOUT_MS, COMMAND_TIMEOUT_MAX_MS)
+    const stop = new AbortController()
+    this.commandStops.set(runId, stop)
     let res: Awaited<ReturnType<typeof runCommand>>
     try {
-      res = await runCommand({ argv, cwd, env, timeoutMs, logFile: this.deps.store.runLogPath(a.id, runId), secrets })
+      res = await runCommand({ argv, cwd, env, timeoutMs, logFile: this.deps.store.runLogPath(a.id, runId), secrets, signal: stop.signal })
     } finally {
+      this.commandStops.delete(runId)
       if (turnToken) live?.drop(turnToken)
     }
     // it ran (it started at all): that is a run's worth of work, same as a
     // turn that produced something — the daily budget counts it
-    const started = res.exitCode !== undefined || res.timedOut || /^killed by/.test(res.error ?? '')
+    const started = res.exitCode !== undefined || res.timedOut || res.stopped === true || /^killed by/.test(res.error ?? '')
     if (started) state.produced = true
     if (state.timedOut) return
 
     const leg: CommandLeg = {
       ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
       ...(res.timedOut ? { timedOut: true } : {}),
+      ...(res.stopped ? { stopped: true } : {}),
       ...(res.error !== undefined ? { error: res.error } : {}),
       durationMs: res.durationMs,
       ...(res.lastLine !== undefined ? { lastLine: res.lastLine } : {}),
@@ -543,7 +613,18 @@ export class RunEngine extends ResidentPart {
       })
       return
     }
-    const failText = commandFailureText(leg, timeoutMs)
+    const failText = commandFailureText(leg, timeoutMs ?? 0)
+    // the owner's Stop is their answer: no hand-over, no Needs you row
+    if (leg.stopped) {
+      this.finishRun(a, runId, startedAt, t0, {
+        status: 'failed',
+        error: failText,
+        produced: state.produced,
+        command: leg,
+        ...(res.lastLine !== undefined ? { summary: res.lastLine } : {}),
+      })
+      return
+    }
     if (run.onFailure !== 'agent') {
       this.safeStoreUpdate(a.id, { lastRunError: failText })
       this.finishRun(a, runId, startedAt, t0, {
@@ -634,6 +715,11 @@ export class RunEngine extends ResidentPart {
     // first event (chat-init) can arrive.
     this.liveRunTurnIds.add(turnId)
     this.runTurnIds.set(runId, turnId)
+    // the quiet-turn watch: its slot is given back if it goes quiet
+    {
+      const slot = this.runSlots.get(runId)
+      this.deps.quiet?.track(turnId, { agentId: agent.id, what: a.name, kind: 'automation', ref: a.id, ...(slot ? { release: slot.release } : {}) })
+    }
     // Isolation stays on (no user hooks/plugins); `projectSettings` only
     // widens the sources so the SDK can discover the skills installed in
     // the run's own folder (.claude/skills) — without it, an automation
@@ -734,6 +820,7 @@ export class RunEngine extends ResidentPart {
           if (ev.model) this.runModels.set(runId, ev.model)
           sessionKey = `${ev.folder}/${ev.sessionId}`
           this.runSessionKeys.set(runId, sessionKey)
+          this.deps.quiet?.session(turnId, sessionKey)
           // Persisted on the running row THERE AND THEN — a hard crash
           // (kill -9, OOM: no shutdown(), no finishRun) must still leave
           // the next boot the sessionKey to continue the session with.
@@ -783,6 +870,7 @@ export class RunEngine extends ResidentPart {
       // chat-done/chat-error.
       this.liveRunTurnIds.delete(turnId)
       this.turnRuns.delete(turnId)
+      this.deps.quiet?.end(turnId)
     }
     this.runCosts.set(runId, costUsd)
 
@@ -1003,11 +1091,19 @@ export class RunEngine extends ResidentPart {
   // runId → whether its turn's provider prices (chat-done), for the Run row
   private runPriced = new Map<string, boolean>()
 
-  /** Undo: the live chat turn of an automation's run, cancelled —
-   *  true when one was running in this process. */
+  /** The live run of an automation, stopped (the owner's «Stop», Undo) —
+   *  whatever its lane: a command's exec is killed (its group, TERM then
+   *  KILL) and the run ends «stopped by you»; a chat turn is cancelled.
+   *  True when one was running in this process. */
   cancelLiveRun(automationId: string): boolean {
     const runId = this.liveRunIds.get(automationId)
-    const turnId = runId !== undefined ? this.runTurnIds.get(runId) : undefined
+    if (runId === undefined) return false
+    const stop = this.commandStops.get(runId)
+    if (stop) {
+      stop.abort()
+      return true
+    }
+    const turnId = this.runTurnIds.get(runId)
     if (!turnId) return false
     void this.deps.chat.cancel(turnId).catch(() => false)
     return true
@@ -1157,4 +1253,12 @@ export class RunEngine extends ResidentPart {
     }
     return false
   }
+}
+
+/** When a command's exec is stopped: its own timeoutMs, "none" (never), or —
+ *  absent — the cap the run's turn resolves to at its place (null: none). */
+export function commandTimeoutOf(run: Pick<CommandRun, 'timeoutMs'>, turnCap: number | null): number | null {
+  if (run.timeoutMs === 'none') return null
+  if (typeof run.timeoutMs === 'number') return run.timeoutMs
+  return turnCap
 }

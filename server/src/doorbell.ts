@@ -76,6 +76,7 @@ const KIND_WORDS: Record<InboxRowKind, [one: string, many: string]> = {
   closedPlansOpen: ['closed plans with open tasks', 'closed plans with open tasks'],
   tasksUnreadable: ["tasks that can't be read", "tasks that can't be read"],
   consoleIdle: ['an open console nobody uses', 'open consoles nobody uses'],
+  quietTurn: ['a turn gone quiet', 'turns gone quiet'],
   ownTurnsCeiling: ['an agent at its daily max', 'agents at their daily max'],
   spend: ['spend it could not count', 'spend it could not count'],
   engineCompat: ['an engine to update', 'engines to update'],

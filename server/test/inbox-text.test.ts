@@ -133,7 +133,7 @@ describe('inboxText = inbox.py, byte for byte', () => {
       ask('folder:/w/p/tasks/t1', { at: '2026-11-01T09:00:00.000Z' }),
       ask('folder:/w/p/tasks/t3', { ref: 'p#t3', at: '2026-11-03T09:00:00.000Z', title: 'Ship it', action: 'unstick p#t3', silos: true, fromName: 'Builder' }),
       ask('folder:/w/p/tasks/t4', { ref: 'p#t4', at: '2026-11-04T09:00:00.000Z', asked: 'ñ'.repeat(200), readOutside: ['WebFetch'] }),
-      ask('folder:/w/p/tasks/t5', { ref: 'p#t5', at: '2026-11-05T09:00:00.000Z' }),
+      ask('folder:/w/p/tasks/t5', { ref: 'p#t5', at: '2026-11-05T09:00:00.000Z', review: '  a review:  read it\n first ', readOutside: ['WebFetch'] }),
       ask('folder:/w/p/tasks/t6', { ref: 'p#t6', at: '2026-11-06T09:00:00.000Z' }),
     ]
     const both = await expectSame([msg('m-000001')], asks)
@@ -144,7 +144,14 @@ describe('inboxText = inbox.py, byte for byte', () => {
     expect(lines[4]).toBe('- ask:folder:/w/p/tasks/t2 — Writer waits on you for p#t2: «which price tier?»')
     expect(lines[5]).toBe('- ask:folder:/w/p/tasks/t3 — p#t3 «Ship it» is stuck and Silos asks you to help unstick it (Builder stays its owner)')
     expect(lines[6]).toContain('— asked after reading the web (WebFetch)')
+    // a review ask is told apart with the words the server sent (the review
+    // unit in force), cleaned like every field, before the outside mark;
+    // the others are not
+    expect(lines[7]).toMatch(/«review the draft» — a review: read it first — asked after reading the web/)
+    expect(lines.slice(3, 7).join('\n')).not.toContain('a review:')
     expect(lines.at(-1)).toBe('- … and 1 more')
+    // empty words: no review part, in both twins
+    expect(await expectSame([], [ask('folder:/w/p/tasks/t7', { review: ' ' })])).not.toContain(' — a review')
     const alone = await expectSame([], asks.slice(0, 1))
     expect(alone).toMatch(/^Asks waiting on you through Silos: 1\. /)
     expect(await expectSame([], [])).toBe('')

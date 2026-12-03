@@ -268,7 +268,14 @@ describe("configFiles and the own plugin, in OpenCode's dialect", () => {
       expect(evaluate(read, `${at}/src/app.ts`)).not.toBe('deny')
     }
     // Silos' tmux server: the same patterns in OpenCode's bash dialect
-    expect(p.bash).toEqual({ tmux: 'deny', 'tmux *': 'deny' })
+    expect(p.bash).toEqual({
+      tmux: 'deny',
+      'tmux *': 'deny',
+      'security find-generic-password *': 'deny',
+      'security find-internet-password *': 'deny',
+      'security dump-keychain *': 'deny',
+      'security export *': 'deny',
+    })
   })
   it("the user memory, in ~/.claude and through every account's link to it: neither read nor edited", () => {
     const read = fenceToPermission(f, { worktree: '/home/u/proj', allowPaths: [stateDir] }).read as Record<string, string>
@@ -276,5 +283,17 @@ describe("configFiles and the own plugin, in OpenCode's dialect", () => {
       expect(evaluate(read, p)).toBe('deny')
       expect(evaluate(edit, p)).toBe('deny')
     }
+  })
+})
+
+// t53 R2: what the launch denies on top of the overlay and what the trash
+// door reads (Harness.extraDenies) are one list
+describe('extraDenies: the launch and the door read one list', () => {
+  it('every pattern of Harness.extraDenies is in the launch, in the form OpenCode asks with', () => {
+    const wt = '/home/u/proj'
+    const extra = opencode.extraDenies!(wt, '/home/u')
+    const edit = fenceToPermission({ permissions: { deny: [], additionalDirectories: [] } }, { worktree: wt, home: '/home/u' }).edit as Record<string, string>
+    for (const p of extra) expect(edit[p.startsWith(`${wt}/`) ? p.slice(wt.length + 1) : p], p).toBe('deny')
+    expect(extra.map((p) => (p.startsWith(`${wt}/`) ? p.slice(wt.length + 1) : p))).toEqual(opencodeConfigDenies('/home/u'))
   })
 })

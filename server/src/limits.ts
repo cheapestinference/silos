@@ -10,7 +10,6 @@ const DAY_MS = 24 * 3600_000
 // owner's gestures neither count nor are held by it.
 export const OWN_TURNS_PER_DAY = 10
 export const OWN_TURNS_PER_DAY_MIN = 1
-export const OWN_TURNS_PER_DAY_MAX = 200
 // unattended turns of ONE agent at once (was TASK_TURNS_LIVE): an owner's
 // gesture does not jump it either (R1: it is queued, said) — and the queue
 // has TWO classes: a gesture enters ahead of every non-gesture, FIFO inside
@@ -27,14 +26,19 @@ export const SELF_RECURRENT_RUNS_DAY = 1
 // DEFAULT of Agent.unattendedSpendPerDay (B1): USD a local day of its
 // unattended turns, compared when the provider prices
 export const UNATTENDED_SPEND_USD_DAY = 5
-export const UNATTENDED_SPEND_MIN = 1
-export const UNATTENDED_SPEND_MAX = 1000
 // maxTurns of the SDK in a heartbeat turn (Claude; OpenCode: OPEN 9)
 export const HEARTBEAT_MAX_TURNS = 30
-// ONE wall cap for EVERY unattended turn the resident launches: the runs
-// (the old RUN_TIMEOUT_MS, renamed) AND the task wakes (r6 #169) — failed /
-// timeout + chat.cancel + lock released
+// the wall cap of an unattended turn on the agent's OWN initiative by
+// default (limits-store.ts turnMinutesOwn) — failed / timeout + chat.cancel +
+// lock released. Work the owner asked for has none by default
+// (turnMinutesAsked): the timer exists only when the resolved cap of THAT
+// turn is a number
 export const UNATTENDED_TURN_TIMEOUT_MS = 30 * 60_000
+// an unattended turn that the work-live rule does not read as working and
+// that awaits no open question, this long in a row, is QUIET
+// (quiet-turns.ts): it gives its execution slot back — never cancelled —
+// and Needs you says it, one row per conversation
+export const QUIET_TURN_MS = 10 * 60_000
 export const PROPOSALS_PENDING_MAX = 3
 export const PROPOSAL_TTL_MS = 14 * DAY_MS
 export const SLEEP_MAX_MS = 30 * DAY_MS
@@ -60,10 +64,10 @@ export const CONSIDERED_PROMPT_ROUND = 60
 
 // ── the proactive mode — unmeasured figures, revised
 // with the measure and with Usage ──
-// what a proactive agent may create from its mission in a local day (1–50)
+// what a proactive agent may create from its mission in a local day (1 or
+// more: a default, never a ceiling)
 export const PROACTIVE_PER_DAY = 5
 export const PROACTIVE_PER_DAY_MIN = 1
-export const PROACTIVE_PER_DAY_MAX = 50
 // its open tasks with root `mission`, at most
 export const PROACTIVE_OPEN_MAX = 10
 // maxTurns of a round WITH its tools (Claude; OpenCode: the 30 min cap of

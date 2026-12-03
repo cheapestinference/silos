@@ -75,11 +75,7 @@ in an unattended turn, and what Silos itself writes in these files.
   for an open question; any other shape is ignored. Their answer comes back
   as a note on the task, with the wait cleared: it wakes you if your tasks
   wake you.
-  Wait on the owner only for what is theirs and you cannot go on without:
-  consent to something irreversible, outward-facing or that spends money,
-  or a choice that is genuinely theirs — and anything they said they want
-  to be asked about: their word wins over this rule. What you can decide,
-  decide, and say what and why in a note. Never ask them to read: `asked` is answerable
+  Never ask them to read: `asked` is answerable
   as it stands — the question itself, never «read <file> and tell me». If
   it takes a document to ask, you have not finished: reduce it to the
   choices, put the option you recommend first, and name the file in a note

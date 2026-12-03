@@ -216,6 +216,41 @@ describe('POST /api/agents/:id/chat', () => {
     expect(r.json().error).toBe("the session does not belong to this agent's folder")
   })
 
+  // Claude Code's own store name, restated: every character outside
+  // [A-Za-z0-9] → '-', and past 200 characters the first 200 plus '-' and
+  // the base-36 |h| of a 32-bit h*31+char hash of the path
+  const engineName = (p: string): string => {
+    const s = p.replace(/[^A-Za-z0-9]/g, '-')
+    if (s.length <= 200) return s
+    let h = 0
+    for (const c of p) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0
+    return `${s.slice(0, 200)}-${Math.abs(h).toString(36)}`
+  }
+  for (const [label, tail] of [
+    ['`_` and spaces', 'my_app dir'],
+    ['a path past 200 characters', 'deep_folder name/'.repeat(12) + 'acme'],
+  ] as const) {
+    it(`continuing a session in an agent's folder with ${label}: the engine's store name is the agent's`, async () => {
+      const deep = join(mkdtempSync(join(tmpdir(), 'deck-odd-')), tail)
+      mkdirSync(deep, { recursive: true })
+      const create = await app.inject({ method: 'POST', url: '/api/agents', headers: { 'x-token': TOKEN }, payload: { id: 'odd', name: 'Odd', folder: deep } })
+      expect(create.statusCode).toBe(201)
+      const mf = engineName(deep)
+      mkdirSync(join(root, mf), { recursive: true })
+      writeFileSync(join(root, mf, 'odd-1.jsonl'), `{"type":"user","cwd":${JSON.stringify(deep)},"message":{"role":"user","content":"old"}}\n`)
+      await index.refresh(mf, 'odd-1')
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/agents/odd/chat',
+        headers: { 'x-token': TOKEN },
+        payload: { text: 'go on', session: { folder: mf, id: 'odd-1' } },
+      })
+      expect(r.statusCode).toBeLessThan(300)
+      await until(() => calls.length > 0)
+      expect(calls[0]!.options.resume).toBe('odd-1')
+    })
+  }
+
   it('a title on a new conversation lands as the manual rename once chat-init names the session', async () => {
     const { mungePath } = await import('../src/agent-registry.js')
     const res = await app.inject({
@@ -508,7 +543,9 @@ describe('a send against a session Silos is already working', () => {
 
 // Steering: the owner's message reaches the turn that is RUNNING on that
 // conversation at its next step (the SDK's streaming input, priority next),
-// as typed into a console — never a second turn, never a refusal.
+// as typed into a console — not a new Silos turn, never a refusal. (One that
+// lands when the turn has no step left is answered by the engine as a second
+// engine turn in the same process — measured, t61 F3; not modelled here.)
 describe('steering a running turn', () => {
   type Msg = { message: { content: string }; priority?: string }
   async function liveApp(opts: { unattended?: boolean; fresh?: boolean } = {}) {

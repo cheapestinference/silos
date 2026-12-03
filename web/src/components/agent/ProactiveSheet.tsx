@@ -19,7 +19,6 @@ import {
   FILES_ONLY_WORDS,
   PER_DAY_RANGE_WORDS,
   PROACTIVE_PER_DAY,
-  PROACTIVE_PER_DAY_MAX,
   PROACTIVE_PER_DAY_MIN,
   connectorsWords,
   holdsWords,
@@ -130,7 +129,6 @@ export function ProactiveSheet({
               <input
                 type="number"
                 min={PROACTIVE_PER_DAY_MIN}
-                max={PROACTIVE_PER_DAY_MAX}
                 inputMode="numeric"
                 aria-label="tasks a day from its mission"
                 data-testid="proactive-sheet-perday"

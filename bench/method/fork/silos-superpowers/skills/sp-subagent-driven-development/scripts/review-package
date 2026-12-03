@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Generate a review package: commit list, stat summary, and the net
+# diff with extended context, written to a file the reviewer reads in one
+# call. Using the recorded per-task BASE (not HEAD~1) keeps multi-commit
+# tasks intact.
+#
+# Usage: review-package [-C DIR] PLAN_FILE BASE HEAD [OUTFILE]
+# BASE is a commit (the task's `Base: <sha>` note), or merge-base:<branch>,
+# which resolves to `git merge-base <branch> HEAD` (the whole-branch review,
+# or a task with no Base note that opens the branch).
+# Default OUTFILE: <repo-root>/.superpowers/review/<plan-basename>/review-<base7>..<head7>.diff
+# (named per range, so a re-review after fixes gets a distinct fresh file).
+# The repository is the current directory's working tree; -C DIR runs as if
+# started in DIR.
+set -euo pipefail
+
+if [ "${1:-}" = "-C" ]; then
+  [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
+  cd "$2"
+  shift 2
+fi
+
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  echo "usage: review-package [-C DIR] PLAN_FILE BASE HEAD [OUTFILE]" >&2
+  exit 2
+fi
+
+plan=$1
+base=$2
+head=$3
+[ -f "$plan" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+
+# The working tree of the current directory, with at least one commit
+# (formerly sdd-repo --with-commit, which served the dropped ledger scripts).
+repo=$(git rev-parse --show-toplevel 2>/dev/null) && git -C "$repo" rev-parse --verify --quiet HEAD >/dev/null \
+  || { echo "review-package must run from inside the git working tree you're executing in, with at least one commit (current directory: $PWD)" >&2; exit 2; }
+
+git -C "$repo" rev-parse --verify --quiet "$head" >/dev/null || { echo "bad HEAD: $head" >&2; exit 2; }
+case "$base" in
+  merge-base:*)
+    branch=${base#merge-base:}
+    base=$(git -C "$repo" merge-base "$branch" "$head") || { echo "no merge-base between $branch and $head" >&2; exit 2; }
+    ;;
+esac
+git -C "$repo" rev-parse --verify --quiet "$base" >/dev/null || { echo "bad BASE: $base" >&2; exit 2; }
+
+# Range guards (exit 3): a wrong-branch HEAD yields a range that is empty or
+# not rooted at BASE; either would silently produce a bogus review package.
+git -C "$repo" merge-base --is-ancestor "$base" "$head" || { echo "HEAD is not a descendant of BASE: ${base}..${head}" >&2; exit 3; }
+[ "$(git -C "$repo" rev-list --count "${base}..${head}")" -gt 0 ] || { echo "empty commit range: ${base}..${head}" >&2; exit 3; }
+
+if [ $# -eq 4 ]; then
+  out=$4
+else
+  # One git-ignored directory per plan (formerly sdd-workspace's).
+  top="$repo/.superpowers/review"
+  dir="$top/$(basename "$plan" .md)"
+  mkdir -p "$dir"
+  [ -e "$top/.gitignore" ] || printf '*\n' > "$top/.gitignore"
+  out="$dir/review-$(git -C "$repo" rev-parse --short "$base")..$(git -C "$repo" rev-parse --short "$head").diff"
+fi
+
+{
+  echo "# Review package: ${base}..${head}"
+  echo
+  echo "## Commits"
+  git -C "$repo" log --oneline "${base}..${head}"
+  echo
+  echo "## Files changed"
+  git -C "$repo" diff --stat "${base}..${head}"
+  echo
+  echo "## Diff"
+  git -C "$repo" diff -U10 "${base}..${head}"
+} > "$out"
+
+commits=$(git -C "$repo" rev-list --count "${base}..${head}")
+echo "wrote ${out}: ${commits} commit(s), $(wc -c < "$out" | tr -d ' ') bytes"

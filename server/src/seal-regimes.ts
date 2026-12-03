@@ -49,6 +49,12 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   'agents.json': restore('the roster: missions, control, caps — authority'),
   'automations.json': restore('every automation and its trigger'),
   'proposals.json': restore("agents' proposals: the input the owner read is what an accept creates"),
+  // the trash door (trash-door.ts, silos#t53): its manifest — what Restore
+  // puts back and where — and what the server resolved for each waiting
+  // request (what the owner approves). Closed to every agent's file tools
+  // (territory.ts TRASH_DENIED); an interpreter's edit is set aside
+  'trash-files.json': restore("the trash door's manifest: every thing moved to the trash, where it came from and its inode — what Restore puts back where"),
+  'trash-requests.json': restore('what the server resolved for each waiting trash request: the path, type and inode the owner approves'),
   messages: restore("the messages store: read/unread is the server's word"),
   heartbeats: restore('the heartbeat ledger and considered: read back into quotas and prompts'),
   'plans-origins.json': restore('who created each plan entry (B1-r7)'),
@@ -64,6 +70,10 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   // what an agent's (and a conversation's) launches load (loads-scopes.ts):
   // an entry rides the flag-tier settings beside the fence — the server alone
   // writes it, on the owner's click
+  // how much an agent may do without the owner, by place (limits-store.ts):
+  // only the owner sets it, through the server — an agent that edited it
+  // could give itself time or drop its caps
+  'limits.json': restore('the unattended limits by place: wall caps, day caps, shell minutes — authority'),
   'loads-scopes.json': restore("the launch places' entries: what an agent's or a conversation's starts load beside the fence"),
   'asks-replies': restore("the owner's answers to an engine's permission asks: who writes here approves its own asks (G1-r7)", {
     // the OpenCode plugin (plugin-opencode/silos.ts) removes a reply once it

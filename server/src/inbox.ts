@@ -43,6 +43,7 @@
 // can be Seen carries `ack: { kind, key, version }`; the store
 // (needs-you-acks.ts) remembers key → version, and a changed row (a new run
 // id, a newer status, another day) comes back on its own.
+import type { QuietFact } from './quiet-turns.js'
 import type { Automation, Run } from './automations-types.js'
 import type { NeedsYouItem, EscalatedNeedsYou, MessageNeedsYou, SiloNeedsYou } from './needs-you.js'
 import type { AckKind } from './needs-you-acks.js'
@@ -181,6 +182,23 @@ export type InboxRow = RowBase &
         count: number
         keys: string[]
         heldSince: string
+      }
+    // (spec B.3 piece 8) an unattended turn that went quiet (quiet-turns.ts):
+    // nothing written, no tool running, no open question, QUIET_TURN_MS in a
+    // row — its slot given back, never cancelled. One `due` row per
+    // conversation; its doors: Open › (the conversation), Stop it
+    // (POST /api/agents/:agentId/stop { turns: [turnId] }), Seen. It leaves
+    // on its own when the turn works again or ends
+    | {
+        kind: 'quietTurn'
+        agentId: string
+        session: { id: string; folder: string }
+        turnId: string
+        what: string
+        minutes: number
+        since: string
+        task?: string
+        automation?: string
       }
     // (A1.6, B2.5) a task waiting on an agent Silos does not
     // carry the question to (no linked ask in reach): the owner relays it — one
@@ -325,7 +343,8 @@ function timesWord(n: number): string {
 export function failedRunRow(a: Automation, runs: readonly Run[], agentName: string): InboxRow | null {
   if (a.paused) return null
   const head = runs.find((r) => r.status !== 'skipped')
-  if (!head || head.status !== 'failed') return null
+  // a run the owner stopped is their own answer, not a failure to tell them
+  if (!head || head.status !== 'failed' || head.command?.stopped) return null
   const { newest, streak } = failureStreak(runs)
   if (!newest) return null
   const failure = runFailure(newest.error, newest)
@@ -828,6 +847,33 @@ export function idleConsoleRows(
   return out
 }
 
+/** (spec B.3 piece 8) The quiet turns (quiet-turns.ts), one row per
+ *  conversation. Seen by (conversation, the moment it went quiet): a new
+ *  quiet stretch comes back on its own. */
+export function quietTurnRows(facts: readonly QuietFact[], f: { nameOf: (id: string) => string; now: number }): InboxRow[] {
+  return facts.map((q) => {
+    const minutes = Math.max(0, Math.floor((f.now - q.since) / 60_000))
+    const since = new Date(q.since).toISOString()
+    const key = `${q.session.folder}/${q.session.id}`
+    return {
+      kind: 'quietTurn',
+      key: `quiet-turn:${key}`,
+      urgency: 'due',
+      at: q.since,
+      agentId: q.agentId,
+      session: q.session,
+      turnId: q.turnId,
+      what: q.what,
+      minutes,
+      since,
+      ...(q.kind === 'task' ? { task: q.ref } : { automation: q.ref }),
+      voice: `${f.nameOf(q.agentId)} has been quiet for ${minutes} min on «${q.what}» — nothing written, no tool running`,
+      clears: 'it writes or runs a tool again, or its turn ends',
+      ack: { kind: 'quietTurn', key: q.session.id, version: since },
+    } satisfies InboxRow
+  })
+}
+
 // (A1.7) plans moved to plans/closed/ that still hold open
 // tasks: nothing reads them live (they never enter a list, nobody wakes on
 // them) — ONE routine row that says so, with a door to each plan.
@@ -1138,10 +1184,12 @@ export function proposalRow(p: ProposalFacts, nameOf: (agentId: string) => strin
   const w = p.words
   const mark = w.readOutside ? ` · ${w.readOutside}` : ''
   const voice =
-    p.kind === 'skill'
-      ? `${nameOf(p.by)} ${w.skillOf ? `changed a skill of ${w.skillOf}` : 'wrote a skill'}: ${w.title} — ${p.reason}${mark}`
-      : // (R6) a crossing is said with the title, before the rhythm and the why
-        `${nameOf(p.by)} suggests ${w.title}${w.crosses ? ` — outside its projects: ${w.crosses}` : ''}${w.brake ? ` · ${w.brake}` : ''} — ${p.reason}${mark}`
+    p.kind === 'trash'
+      ? `${w.private ? 'A private path: ' : ''}${nameOf(p.by)} asks to move ${w.title} to the trash — ${w.trash?.where || 'outside its projects'} — ${p.reason}${mark}`
+      : p.kind === 'skill'
+        ? `${nameOf(p.by)} ${w.skillOf ? `changed a skill of ${w.skillOf}` : 'wrote a skill'}: ${w.title} — ${p.reason}${mark}`
+        : // (R6) a crossing is said with the title, before the rhythm and the why
+          `${nameOf(p.by)} suggests ${w.title}${w.crosses ? ` — outside its projects: ${w.crosses}` : ''}${w.brake ? ` · ${w.brake}` : ''} — ${p.reason}${mark}`
   return {
     kind: 'proposal',
     key: `proposal:${p.id}`,

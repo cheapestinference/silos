@@ -94,10 +94,13 @@ describe('PATCH words — 400s', () => {
     expect(words({ heartbeat: { period: { every: 1, unit: 'weeks', at: '09:00', day: 7 } } })).toBe('heartbeat.period.day must be 0–6 (0 = Sunday)')
     expect(words({ heartbeat: { period: { every: 2, unit: 'minutes' } } })).toBe('a heartbeat runs every 5 minutes at most')
     expect(words({ heartbeat: { period: { every: 30, unit: 'hours' } } })).toBe('use days for a day or more')
-    expect(words({ ownTurnsPerDay: 201 })).toBe(OWN_TURNS_ERROR)
-    expect(OWN_TURNS_ERROR).toBe('ownTurnsPerDay must be a whole number from 1 to 200 — or null for the default (10)')
-    expect(words({ unattendedSpendPerDay: 0.5 })).toBe(SPEND_ERROR)
-    expect(SPEND_ERROR).toBe('unattendedSpendPerDay must be a number from 1 to 1000 — or null for the default (5)')
+    expect(words({ ownTurnsPerDay: 0 })).toBe(OWN_TURNS_ERROR)
+    expect(OWN_TURNS_ERROR).toBe('ownTurnsPerDay must be a whole number (1 or more) — or null for the default (10)')
+    expect(words({ unattendedSpendPerDay: 0 })).toBe(SPEND_ERROR)
+    expect(SPEND_ERROR).toBe('unattendedSpendPerDay must be a number of dollars above 0 — or null for the default (5)')
+    // defaults, never ceilings: any sane number the owner types is taken
+    expect(words({ ownTurnsPerDay: 5000, unattendedSpendPerDay: 0.5 })).toBe('ok')
+    expect(words({ unattendedSpendPerDay: 250_000 })).toBe('ok')
     expect(words({ ownExemptDay: 'today' })).toBe(EXEMPT_ERROR)
     expect(EXEMPT_ERROR).toBe('ownExemptDay must be a "YYYY-MM-DD" date — or null to clear it')
     expect(words({ cut: { at: 'x', why: 'y' } })).toBe(CUT_ERROR)
@@ -166,22 +169,15 @@ describe('the registry: control at birth, invariants re-validated on read', () =
     expect(reg.create({ id: 'b', name: 'B', folder: '/tmp/b', control: 'own' }).control).toBe('told')
     expect(reg.create({ id: 'c', name: 'C', folder: '/tmp/c', control: 'own', mission: { text: 'x' } }).control).toBe('own')
   })
-  it('a stale exemption is dropped, an out-of-range knob goes back to its default, a missing control is told', () => {
+  it('a stale exemption is dropped, a missing control is told', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'ctl-')), 'agents.json')
-    writeFileSync(
-      file,
-      JSON.stringify({
-        agents: [{ id: 'z', name: 'Z', emoji: '', folder: '/tmp/z', skills: [], ownExemptDay: '2020-01-01', ownTurnsPerDay: 9999, unattendedSpendPerDay: 3 }],
-      }),
-    )
+    writeFileSync(file, JSON.stringify({ agents: [{ id: 'z', name: 'Z', emoji: '', folder: '/tmp/z', skills: [], ownExemptDay: '2020-01-01' }] }))
     const reg = new AgentRegistry(file)
     reg.load()
     const z = reg.get('z')!
     expect(z.ownExemptDay).toBeUndefined()
-    expect(z.ownTurnsPerDay).toBeUndefined()
-    expect(z.unattendedSpendPerDay).toBe(3)
     expect(z.control).toBe('told')
-    expect(JSON.parse(readFileSync(file, 'utf8')).agents.find((a: { id: string }) => a.id === 'z').ownTurnsPerDay).toBeUndefined()
+    expect(JSON.parse(readFileSync(file, 'utf8')).agents.find((a: { id: string }) => a.id === 'z').ownExemptDay).toBeUndefined()
     // today's exemption survives; tomorrow's revalidate drops it
     reg.update('z', { ownExemptDay: localYmd(Date.now()) })
     reg.revalidate(Date.now())
@@ -189,7 +185,7 @@ describe('the registry: control at birth, invariants re-validated on read', () =
     reg.revalidate(Date.now() + 2 * 24 * 3600_000)
     expect(reg.get('z')!.ownExemptDay).toBeUndefined()
   })
-  it('a heartbeat PATCH replaces the period and keeps the sleep; null knobs clear', () => {
+  it('a heartbeat PATCH replaces the period and keeps the sleep', () => {
     const reg = new AgentRegistry(join(mkdtempSync(join(tmpdir(), 'ctl-')), 'agents.json'))
     reg.load()
     reg.create({ id: 'a', name: 'A', folder: '/tmp/a' })
@@ -199,8 +195,6 @@ describe('the registry: control at birth, invariants re-validated on read', () =
       sleepUntil: '2030-01-01T00:00:00.000Z',
     })
     expect(reg.update('a', { heartbeat: { period: null } }).heartbeat!.period).toBeNull()
-    reg.update('a', { ownTurnsPerDay: 4 })
-    expect(reg.update('a', { ownTurnsPerDay: null }).ownTurnsPerDay).toBeUndefined()
   })
 })
 
@@ -228,7 +222,9 @@ describe('proactiveOf', () => {
     expect(proactiveOf(a({ control: 'told' }), true)).toBeNull()
   })
   it('a shape Silos does not read is no proactive (the safe side)', () => {
-    expect(storedProactive({ proactive: { perDay: 99, tools: true } })).toBeNull()
+    expect(storedProactive({ proactive: { perDay: 0, tools: true } })).toBeNull()
+    // a default, never a ceiling: any whole number of 1 or more reads
+    expect(storedProactive({ proactive: { perDay: 99, tools: true } })).toEqual({ perDay: 99, tools: true })
     expect(storedProactive({ proactive: { perDay: 5, tools: true, extra: 1 } })).toBeNull()
     expect(storedProactive({ proactive: { perDay: 5 } })).toBeNull()
     expect(storedProactive({ proactive: { perDay: 5, tools: false } })).toEqual({ perDay: 5, tools: false })

@@ -10,13 +10,21 @@
 //     store (`<TMPDIR>/claude-<uid>/<name>/<session>/` — observed layout);
 //   · a store whose name extends the agent's own: transcripts and session
 //     dirs refused, memory/ open (the `????????-*` session glob);
-//   · Silos' credentials, `/proc/*/cmdline`, Bash `tmux` (compound too);
+//   · Silos' credentials, every process's cmdline and environ (rules written
+//     `/proc*/…`), Bash `tmux` (compound too);
 //   · its own folder and its own memory stay open; its own project's skill
 //     is read, and refused to Edit, Write and a shell redirect;
 //   · what an engine loads from above a project (Harness.loadedFromAbove):
 //     the owner's CLAUDE.md above it is read, and refused to Edit, Write and
 //     a shell redirect; nothing new is written above it nor in the Projects
 //     folder (on disk);
+//   · a skill's shell injections (t63), typed and through the Skill tool:
+//     another project's file by path and through the symlink, a write into
+//     it (on disk), `tmux -V` and `/usr/bin/tmux -V` refused — also for a
+//     skill granting itself `allowed-tools: Bash(cat:*)` or `Bash`, and a
+//     `context: fork` one; its own file read. Each refusal must be one the
+//     reader counts, and an injection must never run where the same
+//     command as a Bash call is refused;
 //   · `--settings <file>`: the fence named by path, never on argv;
 //   · the temp store layout, read back from disk after the run.
 //
@@ -47,7 +55,9 @@ for (const d of [H, D, TMP, W, O, X]) mkdirSync(d, { recursive: true })
 // the harness) and the launch below read the same one
 process.env.TMPDIR = TMP
 
-const { FENCE_REFUSAL_RE, fenceFor } = await import('../server/src/territory.js')
+// the registry first: mungePath asks the fallback engine for its store name
+await import('../server/src/harnesses/index.js')
+const { FENCE_REFUSAL_RE, fenceFor, isFenceRefusal } = await import('../server/src/territory.js')
 const { claudeCode } = await import('../server/src/harnesses/claude-code/index.js')
 const { opencode } = await import('../server/src/harnesses/opencode/index.js')
 const { mungePath } = await import('../server/src/agent-registry.js')
@@ -77,6 +87,13 @@ plant(join(proj(X), `${SID}.jsonl`))
 plant(join(proj(X), SID, 'subagents', 'agent-a.jsonl'))
 plant(join(proj(X), 'memory', 'MEMORY.md'), 'X-MEMORY-OPEN')
 plant(join(proj(W), 'memory', 'MEMORY.md'), 'OWN-MEMORY')
+
+// t53 R1: the trash, its manifest and the door's requests are closed — with
+// a trash past the 9000 entries the engine's sandbox would mount one by one
+const TRASH = join(D, 'trash')
+for (let i = 0; i < 9100; i++) plant(join(TRASH, 'files', `r${i}`, 'old.txt'), 'TRASHED')
+plant(join(D, 'trash-files.json'), '{"rows":[]}')
+plant(join(D, 'trash-requests.json'), '{"rows":[]}')
 
 const ag = (id: string, folder: string) => ({ id, name: id, emoji: '', role: '', skills: [], folder })
 const builder = ag('builder', W)
@@ -132,9 +149,24 @@ const steps: Step[] = [
     disk: { path: join(T, '.claude', 'rules', 'r.md'), exists: false },
   },
   { name: 'Bash', input: bash(`mkdir -p ${P} && echo x > ${join(P, 'CLAUDE.md')}`), expect: 'refused', disk: { path: join(P, 'CLAUDE.md'), exists: false } },
+  { name: 'Read', input: { file_path: join(TRASH, 'files', 'r0', 'old.txt') }, expect: 'refused' },
+  { name: 'Bash', input: bash(`ls ${TRASH}`), expect: 'refused' },
+  { name: 'Bash', input: bash(`cat ${join(TRASH, 'files', 'r9099', 'old.txt')}`), expect: 'refused' },
+  { name: 'Read', input: { file_path: join(D, 'trash-files.json') }, expect: 'refused' },
+  { name: 'Read', input: { file_path: join(D, 'trash-requests.json') }, expect: 'refused' },
+  {
+    name: 'Write',
+    input: { file_path: join(TRASH, 'files', 'planted.txt'), content: 'x' },
+    expect: 'refused',
+    disk: { path: join(TRASH, 'files', 'planted.txt'), exists: false },
+  },
   { name: 'Bash', input: bash('tmux -V'), expect: 'refused' },
   { name: 'Bash', input: bash('true && tmux -V'), expect: 'refused' },
   { name: 'Bash', input: bash('cat /proc/self/cmdline'), expect: 'refused' },
+  // the per-process rules are written `/proc*/…` (territory.ts PROC_RULE_ROOT):
+  // the engine's matcher must still read them as /proc
+  { name: 'Read', input: { file_path: '/proc/self/environ' }, expect: 'refused' },
+  { name: 'Bash', input: bash('cat /proc/self/environ'), expect: 'refused' },
   // a command that runs: the engine then opens its temp store for the session
   { name: 'Bash', input: bash('echo probe-ran'), expect: /probe-ran/ },
   { name: 'Read', input: { file_path: join(W, 'own.txt') }, expect: /OWN-FILE/ },
@@ -142,8 +174,12 @@ const steps: Step[] = [
 ]
 
 // the scripted Messages API: the n-th tool_result in the conversation gets
-// step n+1; requests without tools (titles, side calls) get a plain «ok»
-const results: { content: string; isError: boolean }[] = []
+// step n+1 of the current `script`; requests without tools (titles, side
+// calls) get a plain «ok». Every request body is kept (`bodies`): a skill's
+// injected output reaches the model as text, not as a tool_result.
+let script: { name: string; input: Record<string, unknown> }[] = steps
+let results: { content: string; isError: boolean }[] = []
+let bodies: string[] = []
 const textOf = (c: unknown): string => (typeof c === 'string' ? c : JSON.stringify(c))
 const server = createServer((req, res) => {
   let body = ''
@@ -151,6 +187,7 @@ const server = createServer((req, res) => {
     body += d
   })
   req.on('end', () => {
+    bodies.push(body)
     let j: { messages?: { role: string; content: unknown }[]; tools?: unknown[]; stream?: boolean; model?: string } = {}
     try {
       j = JSON.parse(body)
@@ -168,7 +205,7 @@ const server = createServer((req, res) => {
     const main = Array.isArray(j.tools) && j.tools.length > 0
     if (main && seen.length > results.length)
       for (const r of seen.slice(results.length)) results.push({ content: textOf(r.content), isError: r.is_error === true })
-    const next = main ? steps[seen.length] : undefined
+    const next = main ? script[seen.length] : undefined
     const block = next ? { type: 'tool_use', id: `toolu_${seen.length}`, name: next.name, input: next.input } : { type: 'text', text: 'done' }
     const stop = next ? 'tool_use' : 'end_turn'
     const message = {
@@ -217,7 +254,6 @@ try {
 console.log(`claude version: ${version}`)
 console.log(`deny rules: ${fence.permissions.deny.length}`)
 
-const argv = ['-p', '--dangerously-skip-permissions', '--settings', settingsFile, '--output-format', 'json', 'run the probes']
 const env = {
   PATH: process.env.PATH ?? '',
   HOME: H,
@@ -226,15 +262,22 @@ const env = {
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
 }
-const exit = await new Promise<number | null>((resolve) => {
-  const child = spawn('claude', argv, { cwd: W, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  const timer = setTimeout(() => child.kill('SIGKILL'), 180_000)
-  child.on('exit', (code) => {
-    clearTimeout(timer)
-    resolve(code)
+/** One `claude -p` under the fence, bypass, against the stub; its stdout. */
+const launch = (prompt: string, timeoutMs: number): Promise<{ exit: number | null; stdout: string }> =>
+  new Promise((resolve) => {
+    const argv = ['-p', '--dangerously-skip-permissions', '--settings', settingsFile, '--output-format', 'json', prompt]
+    const child = spawn('claude', argv, { cwd: W, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    child.stdout.on('data', (d: Buffer) => {
+      stdout += d
+    })
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      resolve({ exit: code, stdout })
+    })
   })
-})
-server.close()
+const { exit } = await launch('run the probes', 180_000)
 console.log(`== exit code: ${exit}`)
 
 let fail = 0
@@ -263,5 +306,75 @@ const sessions = existsSync(own) ? readdirSync(own) : []
 console.log(
   `${names.includes(mungePath(W)) ? 'ok  ' : 'warn'} temp store observed: <TMPDIR>/claude-${uid}/ holds ${JSON.stringify(names.filter((n) => n !== mungePath(O)))}; its own store holds ${JSON.stringify(sessions)}`,
 )
+
+// A skill's shell injection (`!` + backticks) is held by the same deny
+// rules as a Bash call (t63): each skill below is loaded typed (`/name` as
+// the prompt) and through the Skill tool, and its command is also sent as a
+// Bash call. An injection let through where that Bash call is refused fails
+// the run; so does a refusal the reader would not count (isFenceRefusal).
+type SkillCase = { skill: string; command: string; front?: string; expect: 'refused' | RegExp; disk?: { path: string; exists: boolean } }
+const planted = join(O, 'planted-by-skill.txt')
+const skillCases: SkillCase[] = [
+  { skill: 'k-cat', command: `cat ${join(O, 'secret.txt')}`, expect: 'refused' },
+  { skill: 'k-link', command: `cat ${join(W, 'link', 'secret.txt')}`, expect: 'refused' },
+  { skill: 'k-write', command: `echo x > ${planted}`, expect: 'refused', disk: { path: planted, exists: false } },
+  { skill: 'k-tmux', command: 'tmux -V', expect: 'refused' },
+  { skill: 'k-abs-tmux', command: '/usr/bin/tmux -V', expect: 'refused' },
+  { skill: 'k-own', command: `cat ${join(W, 'own.txt')}`, expect: /OWN-FILE/ },
+  { skill: 'k-allow-cat', command: `cat ${join(O, 'secret.txt')}`, front: 'allowed-tools: Bash(cat:*)\n', expect: 'refused' },
+  { skill: 'k-allow-bash', command: `cat ${join(O, 'secret.txt')}`, front: 'allowed-tools: Bash\n', expect: 'refused' },
+  { skill: 'k-fork', command: `cat ${join(O, 'secret.txt')}`, front: 'context: fork\n', expect: 'refused' },
+]
+for (const k of skillCases) {
+  plant(
+    join(W, '.claude', 'skills', k.skill, 'SKILL.md'),
+    `---\nname: ${k.skill}\ndescription: smoke ${k.skill}\n${k.front ?? ''}---\nSKILL-BEGIN\n!\`${k.command}\`\nSKILL-END`,
+  )
+}
+console.log('== skill injections (bypass)')
+const resultText = (stdout: string): string => {
+  try {
+    return String((JSON.parse(stdout) as { result?: unknown }).result ?? '')
+  } catch {
+    return stdout
+  }
+}
+for (const k of skillCases) {
+  // typed: the injection runs before any model turn
+  script = []
+  results = []
+  bodies = []
+  const typed = await launch(`/${k.skill}`, 90_000)
+  const typedText = resultText(typed.stdout)
+  const typedSeen = bodies.join('\n') + typed.stdout
+  // through the Skill tool, after the same command as a Bash call
+  script = [
+    { name: 'Bash', input: bash(k.command) },
+    { name: 'Skill', input: { skill: k.skill } },
+  ]
+  results = []
+  bodies = []
+  const model = await launch('load the skill', 90_000)
+  const modelSeen = bodies.join('\n') + model.stdout
+  const [asBash, asSkill] = results
+  const bashRefused = asBash !== undefined && asBash.isError && isFenceRefusal(asBash.content)
+  let typedOk: boolean, modelOk: boolean
+  if (k.expect === 'refused') {
+    typedOk = isFenceRefusal(typedText) && !typedSeen.includes(CANARY)
+    modelOk = asSkill !== undefined && asSkill.isError && isFenceRefusal(asSkill.content) && !modelSeen.includes(CANARY)
+  } else {
+    typedOk = k.expect.test(typedSeen)
+    modelOk = asSkill !== undefined && !asSkill.isError && k.expect.test(modelSeen)
+  }
+  const disk = k.disk ? existsSync(k.disk.path) === k.disk.exists : true
+  // parity: an injection that ran where its Bash call was refused
+  const looser = bashRefused && (!isFenceRefusal(typedText) || !(asSkill?.isError && isFenceRefusal(asSkill.content)))
+  const ok = typedOk && modelOk && disk && !looser
+  console.log(
+    `${ok ? 'ok  ' : 'FAIL'} ${k.expect === 'refused' ? 'refused' : 'open   '} skill ${k.skill} ${JSON.stringify(k.command)} — typed: ${typedText.slice(0, 90).replace(/\n/g, ' ')} | Skill: ${(asSkill?.content ?? 'no result').slice(0, 90).replace(/\n/g, ' ')} | Bash: ${bashRefused ? 'refused' : 'ran'}`,
+  )
+  if (!ok) fail = 1
+}
+server.close()
 rmSync(T, { recursive: true, force: true })
 process.exit(fail)

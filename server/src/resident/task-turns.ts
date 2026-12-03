@@ -9,6 +9,7 @@ import { EngineRefusedError } from '../harness-run.js'
 import { NO_OUTPUT } from './constants.js'
 import { ResidentPart } from './core.js'
 import type { TurnDeclaration } from '../live-turns.js'
+import type { WorkClass } from '../limits-store.js'
 
 // One task-mode turn, as task-mode/engine.ts asks for it (openTaskTurn).
 export interface TaskTurnInput {
@@ -25,6 +26,15 @@ export interface TaskTurnInput {
   // TASK is its record (task-mode/store.ts audits): an unreadable transcript
   // arrives as `transcript unreadable` (fail closed), never dropped
   onAudit?(audit: RunAudit, at: { sessionId: string }): void
+  // (spec A.2) the turn's class — work the owner asked for or the agent's
+  // own initiative — and the task's project: its wall cap is resolved over
+  // them (task › agent › project › global). Absent: own
+  workClass?: WorkClass
+  folder?: string | null
+  // what the turn works (the task's title) and its execution slot — the
+  // quiet-turn watch gives the slot back when the turn goes quiet
+  what?: string
+  slot?: { release: () => void } | null
 }
 export interface TaskTurnResult {
   costUsd: number | null
@@ -90,6 +100,7 @@ export class TaskTurns extends ResidentPart {
           if (ev.ev === 'chat-init' && ev.turnId === turnId && !told) {
             told = true
             sessionKey = `${ev.folder}/${ev.sessionId}`
+            this.deps.quiet?.session(turnId, sessionKey)
             // its birth: a task wake's conversation, never the owner's own
             if (!input.resume && input.origin)
               this.deps.origins?.record(`${ev.folder}/${ev.sessionId}`, {
@@ -137,6 +148,7 @@ export class TaskTurns extends ResidentPart {
         }
       } finally {
         this.liveRunTurnIds.delete(turnId)
+        this.deps.quiet?.end(turnId)
       }
       if (produced) return { costUsd, started: true, ...(model ? { model } : {}), ...(priced !== undefined ? { priced } : {}) }
       if (refused !== undefined) return { costUsd, started: false, refused }
@@ -147,25 +159,41 @@ export class TaskTurns extends ResidentPart {
       // nothing produced: it never started, whatever its result said
       return { costUsd, started: false, error: errorText ?? (doneSubtype !== undefined && doneSubtype !== 'success' ? `result: ${doneSubtype}` : NO_OUTPUT) }
     }
-    // ONE wall cap for every unattended turn the resident launches: a
-    // wake turn past it is cancelled, its lock
-    // released, and it ends as a timeout — never a zombie burning the account
+    // the wall cap of THIS turn, by its class and its places (spec B.3
+    // piece 8): a wake turn past it is cancelled, its lock released, and it
+    // ends as a timeout. No cap resolved (work the owner asked for, by
+    // default): no timer at all — the quiet-turn watch and «Stop» are its
+    // brakes
     const startedAt = this.now().toISOString()
     let timer: NodeJS.Timeout | undefined
-    const capMs = this.deps.runTimeoutMs ?? UNATTENDED_TURN_TIMEOUT_MS
-    const timeout = new Promise<TaskTurnResult>((resolve) => {
-      timer = setTimeout(() => {
-        this.liveRunTurnIds.delete(turnId)
-        this.deps.usageTimeout?.(turnId)
-        this.track(this.deps.chat.cancel(turnId))
-        resolve({ costUsd: null, started: true, error: 'timeout' })
-      }, capMs)
-      timer.unref?.()
+    const cls: WorkClass = input.workClass ?? 'own'
+    const capMs = this.deps.turnCapMs
+      ? this.deps.turnCapMs({ cls, agentId: agent.id, task: input.origin?.task ?? null, folder: input.folder ?? null })
+      : (this.deps.runTimeoutMs ?? UNATTENDED_TURN_TIMEOUT_MS)
+    this.deps.quiet?.track(turnId, {
+      agentId: agent.id,
+      what: input.what ?? input.origin?.ref ?? 'a task',
+      kind: 'task',
+      ref: input.origin?.task ?? '',
+      ...(input.slot ? { release: input.slot.release } : {}),
     })
+    const timeout =
+      capMs === null
+        ? null
+        : new Promise<TaskTurnResult>((resolve) => {
+            timer = setTimeout(() => {
+              this.liveRunTurnIds.delete(turnId)
+              this.deps.usageTimeout?.(turnId)
+              this.track(this.deps.chat.cancel(turnId))
+              resolve({ costUsd: null, started: true, error: 'timeout' })
+            }, capMs)
+            timer.unref?.()
+          })
     const work = run()
     this.track(work)
-    const done = Promise.race([work, timeout]).finally(() => {
+    const done = (timeout ? Promise.race([work, timeout]) : work).finally(() => {
       if (timer) clearTimeout(timer)
+      this.deps.quiet?.end(turnId)
     })
     // the transcript audit of the finished wake: the owner's
     // credential USED in it cuts — a wake is unattended work too

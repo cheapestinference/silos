@@ -23,7 +23,7 @@ import { atomicWriteJson, backupCorruptJson } from './json-store.js'
 import { PROPOSAL_TTL_MS } from './limits.js'
 import { MISSION_NEVER_ERROR, MISSION_NEVER_LINE_MAX, MISSION_NEVER_MAX_LINES, MISSION_TEXT_ERROR, MISSION_TEXT_MAX } from './mission.js'
 
-export type ProposalKind = 'automation' | 'skill' | 'mission'
+export type ProposalKind = 'automation' | 'skill' | 'mission' | 'trash'
 export type ProposalState = 'pending' | 'accepted' | 'dismissed' | 'expired'
 
 export interface Proposal {
@@ -43,7 +43,8 @@ export interface Proposal {
   /** one line, ≤ PROPOSAL_REASON_MAX */
   reason: string
   /** automation: the create body · skill: { name } — or { name, folder } for a
-   *  change to the skill that project folder already has · mission: { text?, never? } */
+   *  change to the skill that project folder already has · mission: { text?, never? }
+   *  · trash: { path } (trash-door.ts — made by POST /api/trash, never here) */
   input: Record<string, unknown>
   state: ProposalState
   decidedAt?: string
@@ -71,7 +72,11 @@ export interface Proposal {
   crosses?: string[]
 }
 
+/** The kinds an agent may create through POST /api/proposals. */
 export const PROPOSAL_KINDS: readonly ProposalKind[] = ['automation', 'skill', 'mission']
+/** The kinds a stored row may carry: `trash` is made by the trash door
+ *  (POST /api/trash) only — two lists, never one predicate for both. */
+export const STORED_PROPOSAL_KINDS: readonly ProposalKind[] = [...PROPOSAL_KINDS, 'trash']
 export const PROPOSAL_REASON_MAX = 300
 export const PROPOSAL_DISMISS_REASON_MAX = 300
 // an automation's create body, serialized (a create body is a few hundred bytes)
@@ -90,7 +95,13 @@ export const REASON_ERROR = 'reason required: one line saying why'
 export const SKILL_SLUG_ERROR = 'skill name must be a slug: a-z, 0-9 and dashes'
 export const PENDING_MAX_ERROR = (n: number): string => `${n} suggestions already wait for the owner — wait for a decision`
 export const CHANGED_ERROR = 'it changed since it was proposed — review it again'
-export const COMMAND_REVIEW_ERROR = 'it runs a command, not a prompt — review it in the automation editor'
+// a command is accepted only by a card that painted it whole: its accept
+// carries the inputHash of what it showed (S5)
+export const COMMAND_REVIEW_ERROR =
+  'it runs a command, not a prompt — accept it from its card, which shows the command whole (send its inputHash), or review it in the automation editor'
+// the accept of a `once` whose moment had passed, said in its 201
+export const ONCE_PASSED_KEPT = 'its moment had already passed — it is kept paused and runs only when you run it'
+export const ONCE_PASSED_RAN = 'its moment had already passed — it runs now, once'
 export const CROSSING_REVIEW_ERROR = "it reaches outside the agent's projects — review it in the automation editor"
 export const MISSION_REVIEW_ERROR = "a mission is the owner's text — review it in the mission editor"
 export const SKILL_LINK_ERROR = 'the skill contains a link — only regular files load'
@@ -136,8 +147,13 @@ export function proposalReason(v: unknown): { reason: string } | { error: string
   return { reason }
 }
 
+/** A kind POST /api/proposals creates (never `trash`). */
 export function isProposalKind(v: unknown): v is ProposalKind {
   return typeof v === 'string' && (PROPOSAL_KINDS as readonly string[]).includes(v)
+}
+
+function isStoredKind(v: unknown): v is ProposalKind {
+  return typeof v === 'string' && (STORED_PROPOSAL_KINDS as readonly string[]).includes(v)
 }
 
 /** A mission proposal's input: a full replacement of the field(s) it names
@@ -179,11 +195,23 @@ export function runsACommand(input: Record<string, unknown>): boolean {
   )
 }
 
-/** The proposals whose accept is only «Review ›»: every mission, an
- *  automation that runs a command, and one that crosses the proposer's
- *  projects (R6 — the owner decides a bridge on its card). */
+/** The proposals whose accept is only «Review ›»: every mission and an
+ *  automation that crosses the proposer's projects (R6 — the owner decides
+ *  a bridge on its card). One that runs a command is accepted from a card
+ *  that paints the command whole — its accept carries that card's
+ *  inputHash (COMMAND_REVIEW_ERROR without it). */
 export function reviewOnly(p: Pick<Proposal, 'kind' | 'input' | 'crosses'>): boolean {
-  return p.kind === 'mission' || (p.kind === 'automation' && (runsACommand(p.input) || (p.crosses?.length ?? 0) > 0))
+  return p.kind === 'mission' || (p.kind === 'automation' && (p.crosses?.length ?? 0) > 0)
+}
+
+/** A `once` whose moment is already behind `now`: accepted, it is born
+ *  spent (paused, never scheduled) — the scheduler would otherwise fire a
+ *  moment nobody chose to run now. Its «Approve and run» runs it now. */
+export function oncePassed(input: Record<string, unknown>, now: number = Date.now()): boolean {
+  const t = input.trigger as { kind?: unknown; at?: unknown } | null | undefined
+  if (typeof t !== 'object' || t === null || t.kind !== 'once' || typeof t.at !== 'string') return false
+  const at = Date.parse(t.at)
+  return !Number.isNaN(at) && at <= now
 }
 
 // ---- the store ---------------------------------------------------------------
@@ -196,7 +224,7 @@ function isProposal(v: unknown): v is Proposal {
     typeof p.by === 'string' &&
     typeof p.at === 'string' &&
     typeof p.reason === 'string' &&
-    isProposalKind(p.kind) &&
+    isStoredKind(p.kind) &&
     !!p.input &&
     typeof p.input === 'object' &&
     !Array.isArray(p.input) &&
@@ -221,9 +249,16 @@ export interface NewProposal {
   crosses?: string[]
 }
 
+/** What settle answers: never a throw for a refusal. */
+export type SettleResult = { ok: true; proposal: Proposal } | { ok: false; why: 'not-pending' | 'held' | 'missing' }
+
 export class ProposalsStore {
   private items: Proposal[] = []
   readonly file: string
+  // R5.6 — the holds of accepts in flight: id → holder token. Memory only
+  // (never written; a restart holds nothing) and kept across load().
+  private holds = new Map<string, string>()
+  private settledListeners: ((p: Proposal) => void)[] = []
 
   constructor(
     dataDir: string,
@@ -297,21 +332,87 @@ export class ProposalsStore {
     return p
   }
 
+  /** Called after any proposal is settled (accepted, dismissed, expired). */
+  onSettled(fn: (p: Proposal) => void): void {
+    this.settledListeners.push(fn)
+  }
+
+  // ---- one decision wins: every state write goes through settle ----------
+
+  /** A holder token for an accept that will await before it settles, or
+   *  null when the proposal is not pending or is already held. */
+  begin(id: string): string | null {
+    const p = this.get(id)
+    if (!p || p.state !== 'pending' || this.holds.has(id)) return null
+    const token = randomUUID()
+    this.holds.set(id, token)
+    return token
+  }
+
+  /** Whether an accept holds it now. */
+  held(id: string): boolean {
+    return this.holds.has(id)
+  }
+
+  /** Gives a held proposal back to `pending` — only clears a hold, only for
+   *  its holder; never changes a state. */
+  release(id: string, token: string): void {
+    if (this.holds.get(id) === token) this.holds.delete(id)
+  }
+
+  /** The one door of a state write: from `pending` only, and while a
+   *  proposal is held only by its holder's token (which the settle frees). */
+  settle(id: string, to: Exclude<ProposalState, 'pending'>, by: string, result?: string, token?: string): SettleResult {
+    const r = this.settleQuiet(id, to, by, result, token, new Date(this.now()).toISOString())
+    if (r.ok) {
+      this.save()
+      this.notify(r.proposal)
+    }
+    return r
+  }
+
+  private settleQuiet(
+    id: string,
+    to: Exclude<ProposalState, 'pending'>,
+    by: string,
+    result: string | undefined,
+    token: string | undefined,
+    at: string,
+  ): SettleResult {
+    const p = this.get(id)
+    if (!p) return { ok: false, why: 'missing' }
+    if (p.state !== 'pending') return { ok: false, why: 'not-pending' }
+    const holder = this.holds.get(id)
+    if (holder !== undefined && holder !== token) return { ok: false, why: 'held' }
+    if (holder !== undefined) this.holds.delete(id)
+    p.state = to
+    p.decidedAt = at
+    p.decidedBy = by
+    if (result !== undefined && result !== '') p.result = result
+    else delete p.result
+    return { ok: true, proposal: p }
+  }
+
+  private notify(p: Proposal): void {
+    for (const fn of this.settledListeners) {
+      try {
+        fn(p)
+      } catch {
+        /* a listener never breaks a decision */
+      }
+    }
+  }
+
   /** The input still hashes to what was stamped at registration. */
   inputIntact(p: Proposal): boolean {
     return inputHashOf(p.input) === p.inputHash
   }
 
-  decide(id: string, state: Exclude<ProposalState, 'pending'>, decidedBy: string, result?: string): Proposal {
-    const p = this.get(id)
-    if (!p) throw new Error('proposal not found')
-    p.state = state
-    p.decidedAt = new Date(this.now()).toISOString()
-    p.decidedBy = decidedBy
-    if (result !== undefined && result !== '') p.result = result
-    else delete p.result
-    this.save()
-    return p
+  /** settle, as the synchronous accepts and the dismiss call it: the
+   *  proposal, or null when it was not pending or is held. */
+  decide(id: string, state: Exclude<ProposalState, 'pending'>, decidedBy: string, result?: string): Proposal | null {
+    const r = this.settle(id, state, decidedBy, result)
+    return r.ok ? r.proposal : null
   }
 
   /** The resident's tick: every pending proposal past its expiresAt
@@ -319,15 +420,20 @@ export class ProposalsStore {
   expireDue(now: number = this.now()): number {
     let n = 0
     const at = new Date(now).toISOString()
-    for (const p of this.items) {
+    const done: Proposal[] = []
+    for (const p of [...this.items]) {
       if (p.state !== 'pending' || (Date.parse(p.expiresAt) || 0) > now) continue
-      p.state = 'expired'
-      p.decidedAt = at
-      p.decidedBy = 'silos'
-      p.result = EXPIRED_RESULT
-      n++
+      // a held proposal is skipped: the next tick finds it settled or pending
+      const r = this.settleQuiet(p.id, 'expired', 'silos', EXPIRED_RESULT, undefined, at)
+      if (r.ok) {
+        n++
+        done.push(r.proposal)
+      }
     }
-    if (n > 0) this.save()
+    if (n > 0) {
+      this.save()
+      for (const p of done) this.notify(p)
+    }
     return n
   }
 
@@ -347,8 +453,6 @@ export class ProposalsStore {
   }
 
   resolveReviewed(id: string): Proposal | null {
-    const p = this.get(id)
-    if (!p || p.state !== 'pending') return null
     return this.decide(id, 'accepted', 'owner', REVIEW_RESULT)
   }
 
@@ -380,15 +484,16 @@ export class ProposalsStore {
   dismissTainted(agentId: string, run: string): Proposal[] {
     const at = new Date(this.now()).toISOString()
     const out: Proposal[] = []
-    for (const p of this.items) {
+    for (const p of [...this.items]) {
       if (p.by !== agentId || p.run !== run || p.state !== 'pending') continue
-      p.state = 'dismissed'
-      p.decidedAt = at
-      p.decidedBy = 'silos'
-      p.result = TAINTED_RESULT
-      out.push(p)
+      // a held proposal (an Accept in flight) is skipped
+      const r = this.settleQuiet(p.id, 'dismissed', 'silos', TAINTED_RESULT, undefined, at)
+      if (r.ok) out.push(r.proposal)
     }
-    if (out.length > 0) this.save()
+    if (out.length > 0) {
+      this.save()
+      for (const p of out) this.notify(p)
+    }
     return out
   }
 

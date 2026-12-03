@@ -236,9 +236,9 @@ describe('a heartbeat fire', () => {
   })
 
   it("never held by the day's ceiling; the spend cap and the account's limit skip in their words (never failed); a think so skipped is re-armed after midnight, once", async () => {
-    registry.update('finance', { ownTurnsPerDay: 1, unattendedSpendPerDay: 1 })
+    let caps = { ceiling: 1, spendCap: 1 }
     turnCost = 0.6
-    const r = mkResident()
+    const r = mkResident({ dayCaps: () => caps })
     await r.tick(clock)
     await r.executeRun(beat())
     await r.drain()
@@ -266,7 +266,7 @@ describe('a heartbeat fire', () => {
     await r.drain()
     expect(calls).toHaveLength(3)
     // the account at its limit: skipped, its reset said
-    registry.update('finance', { unattendedSpendPerDay: 100 })
+    caps = { ceiling: 1, spendCap: 100 }
     accountReset = new Date(clock.getTime() + 3600_000).toISOString()
     await r.executeRun(beat())
     expect(runs()[0]).toMatchObject({

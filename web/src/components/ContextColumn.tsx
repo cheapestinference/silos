@@ -71,7 +71,7 @@ import {
 } from '../lib/execution'
 import {
   automationsInScope,
-  isDone,
+  isEnded,
   MAX_ROWS_WIDE,
   nextRunIn,
   nextWiderScope,
@@ -81,6 +81,7 @@ import {
   SCOPE_ORDER,
   triggerSummary,
   type MachineryScope,
+  type OwnKind,
   type ScopeSession,
 } from '../lib/automations'
 import type {
@@ -103,6 +104,7 @@ import { effectiveVaultFor } from '../lib/vault-view'
 import { ConfirmButton } from './ConfirmButton'
 import { portsWords, processFacts, splitTail, STOP_PROCESS, SYSTEM_SILO } from '../lib/processes'
 import { missionLine } from '../lib/mission'
+import { countsAsLoaded } from '../lib/knows'
 
 function timeSince(iso: string): string {
   const ms = Date.parse(iso)
@@ -353,12 +355,22 @@ function AutomationApprovalsBlock({ pending, automations }: { pending: Run[]; au
 // (an automation, a skill or a change to one, its mission): decided here,
 // without leaving — the same rows and the same sheet as Needs you, which
 // keeps them too. Refetched as the conversation moves (`tick`) and after
-// each decision. A mission and a command are «Review ›»: their editor decides.
+// each decision. A mission and a crossing are «Review ›»: their editor
+// decides. A command (S5) is painted whole on its card — what runs, where,
+// how it stops, what a failure does — and with that in front of the owner
+// it is «Approve» or «Approve and run» (its accept carries the hash of what
+// the card painted); «Review ›» still opens the editor to change it.
 function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }) {
   const changePage = useStore((s) => s.changePage)
+  const automations = useStore((s) => s.automations)
   const [views, setViews] = useState<ProposalView[]>([])
+  // what the owner's trust applied without asking (decidedBy 'trust'): one
+  // line each, so the column still shows what the agent set up here
+  const [applied, setApplied] = useState<ProposalView[]>([])
   const [open, setOpen] = useState<string | null>(null)
   const [error, setError] = useState<{ id: string; text: string } | null>(null)
+  const [said, setSaid] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
   const [again, setAgain] = useState(0)
   useEffect(() => {
     let cancelled = false
@@ -367,7 +379,9 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
     Promise.resolve()
       .then(() => api.proposals.ofConversation(sessionId))
       .then((all) => {
-        if (!cancelled && Array.isArray(all)) setViews(all.filter((p) => p.state === 'pending'))
+        if (cancelled || !Array.isArray(all)) return
+        setViews(all.filter((p) => p.state === 'pending'))
+        setApplied(all.filter((p) => p.state === 'accepted' && p.decidedBy === 'trust'))
       })
       .catch(() => {
         /* as it was */
@@ -376,19 +390,38 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
       cancelled = true
     }
   }, [sessionId, tick, again])
-  if (views.length === 0) return null
-  const act = async (v: ProposalView, what: 'accept' | 'dismiss'): Promise<void> => {
+  // an applied automation deleted since is no longer this conversation's
+  // work: the column drops it (its record stays in the proposals' history)
+  const shown = applied.filter((v) => v.kind !== 'automation' || (v.result !== undefined && automations.some((a) => a.id === v.result)))
+  if (views.length === 0 && shown.length === 0 && said === null) return null
+  const act = async (v: ProposalView, what: 'accept' | 'run' | 'dismiss'): Promise<void> => {
+    setBusy(v.id)
     try {
-      if (what === 'accept') {
-        const r = await api.proposals.accept(v.id, v.inputHash)
-        if (r.automation) void useStore.getState().loadAutomations()
-      } else {
+      if (what === 'dismiss') {
         await api.proposals.dismiss(v.id)
+        setSaid(null)
+      } else {
+        const r = await api.proposals.accept(v.id, v.inputHash, { run: what === 'run', ...(v.words.trash?.c ? { c: v.words.trash.c } : {}) })
+        if (r.automation) void useStore.getState().loadAutomations()
+        // what the accept did, said once where the card was
+        const name = r.automation?.name ?? v.words.title
+        setSaid(
+          r.run && !r.run.started
+            ? `${name} is approved — it could not run now: ${r.run.error ?? 'unknown'}`
+            : r.run?.started
+              ? `${name} is approved and running now.`
+              : r.oncePassed
+                ? `${name} is approved — ${r.oncePassed}.`
+                : r.automation
+                  ? `${name} is approved.`
+                  : null,
+        )
       }
       setError(null)
     } catch (e) {
       setError({ id: v.id, text: e instanceof Error ? e.message : String(e) })
     }
+    setBusy(null)
     setAgain((n) => n + 1)
   }
   const review = (v: ProposalView): void => {
@@ -403,52 +436,152 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
       changePage({ kind: 'automation', id: 'new', proposal: v.id, agent: v.by })
     }
   }
+  // where what trust applied now lives (the accept's `result`): the
+  // automation's own page — while it still exists —, the agent's Skills for
+  // a skill, its Mission for a mission
+  const appliedDoor = (v: ProposalView): (() => void) | null => {
+    if (v.kind === 'automation') {
+      const id = v.result
+      return id && automations.some((a) => a.id === id) ? () => changePage({ kind: 'automation', id }) : null
+    }
+    const tab = v.kind === 'skill' ? 'skills' : v.kind === 'mission' ? 'mission' : null
+    return tab
+      ? () => {
+          changePage({ kind: 'agent', id: v.by })
+          useStore.getState().changeTab(tab)
+        }
+      : null
+  }
   const what = (v: ProposalView): string =>
-    v.kind === 'skill' ? (v.words.skillOf ? 'changed a skill' : 'wrote a skill') : v.kind === 'mission' ? 'its mission' : 'suggests'
+    v.kind === 'trash'
+      ? v.words.private
+        ? 'a private path to the trash'
+        : 'asks to move to the trash'
+      : v.kind === 'skill'
+        ? v.words.skillOf
+          ? 'changed a skill'
+          : 'wrote a skill'
+        : v.kind === 'mission'
+          ? 'its mission'
+          : v.words.command
+            ? 'suggests a command'
+            : 'suggests'
+  const primary =
+    'rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50'
+  const quiet = 'rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-ink-2 hover:text-ink disabled:opacity-50'
   return (
-    <Block title="Proposed here" count={views.length} accent>
+    <Block title="Proposed here" {...(views.length > 0 ? { count: views.length } : {})} accent={views.length > 0}>
       <div className="flex flex-col gap-2" data-testid="column-proposals">
-        {views.map((v) => (
-          <div key={v.id} className="rounded-lg border border-line px-2.5 py-1.5" data-testid={`column-proposal-${v.id}`}>
-            <p className="font-mono text-[10px] uppercase tracking-wider text-ink-3">{what(v)}</p>
-            <p className="text-sm text-ink">
-              {v.words.title}
-              {v.words.skillOf ? <span className="text-ink-2"> — in {v.words.skillOf}</span> : null}
-            </p>
-            <p className="text-xs italic text-ink-2">“{v.reason}”</p>
-            {v.words.crosses ? <p className="text-xs text-terracotta/90">Reaches outside its projects: {v.words.crosses}</p> : null}
-            <div className="mt-1.5 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => (v.review ? review(v) : void act(v, 'accept'))}
-                className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta"
-              >
-                {v.review ? 'Review ›' : 'Accept'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void act(v, 'dismiss')}
-                className="rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-ink-2 hover:text-ink"
-              >
-                Dismiss
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen((o) => (o === v.id ? null : v.id))}
-                aria-expanded={open === v.id}
-                className="ml-auto text-[11px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
-              >
-                {open === v.id ? 'Hide' : 'Read it all'}
-              </button>
+        {said ? (
+          <p className="text-xs text-ink-2" role="status" data-testid="column-proposal-said">
+            {said}
+          </p>
+        ) : null}
+        {shown.map((v) => {
+          const door = appliedDoor(v)
+          // an applied automation deleted since has nowhere to open: it says so,
+          // muted, instead of looking like a row that ignores the click
+          // two lines: the name may truncate in the narrow column, the state
+          // never does — it is the short second line
+          const state = door ? `Applied · you trust ${v.agentName}` : 'Applied'
+          const hint = `${v.words.title}\n${state}\n“${v.reason}”`
+          return door ? (
+            <button
+              key={v.id}
+              type="button"
+              onClick={door}
+              className="group/applied block w-full min-w-0 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-terracotta"
+              title={hint}
+              data-testid={`column-proposal-applied-${v.id}`}
+            >
+              <span className="flex items-baseline gap-1 text-xs">
+                <span className="min-w-0 flex-1 truncate text-ink group-hover/applied:text-terracotta">{v.words.title}</span>
+                <span aria-hidden="true" className="shrink-0 text-ink-3 group-hover/applied:text-terracotta">
+                  ›
+                </span>
+              </span>
+              <span className="block truncate text-[11px] text-ink-3">{state}</span>
+            </button>
+          ) : (
+            <div key={v.id} className="min-w-0" title={hint} data-testid={`column-proposal-applied-${v.id}`}>
+              <p className="truncate text-xs text-ink-3 line-through decoration-ink-3/60">{v.words.title}</p>
+              <p className="truncate text-[11px] text-ink-3">{state}</p>
             </div>
-            {error?.id === v.id ? (
-              <p className="mt-1 text-xs text-terracotta" role="alert">
-                {error?.text}
+          )
+        })}
+        {views.map((v) => {
+          // a command is read whole before its Approve: its sheet is the card
+          const command = !v.review && v.kind === 'automation' && v.words.command !== undefined
+          return (
+            <div key={v.id} className="rounded-lg border border-line px-2.5 py-1.5" data-testid={`column-proposal-${v.id}`}>
+              <p className="font-mono text-[10px] uppercase tracking-wider text-ink-3">{what(v)}</p>
+              <p className={`text-sm text-ink ${v.kind === 'trash' ? 'break-all font-mono text-[12px]' : ''}`}>
+                {v.words.title}
+                {v.words.skillOf ? <span className="text-ink-2"> — in {v.words.skillOf}</span> : null}
               </p>
-            ) : null}
-            {open === v.id ? <ProposalDetail view={v} flush /> : null}
-          </div>
-        ))}
+              <p className="text-xs italic text-ink-2">“{v.reason}”</p>
+              {v.words.crosses ? <p className="text-xs text-terracotta/90">Reaches outside its projects: {v.words.crosses}</p> : null}
+              {/* a command folds to its one line (what runs); the rest —
+                  where, how it stops, what a failure does — one tap away */}
+              {command && open !== v.id && v.words.command?.runs ? (
+                <p className="mt-1 line-clamp-2 break-all font-mono text-[11px] text-ink-2" title={v.words.command.runs}>
+                  {v.words.command.runs}
+                </p>
+              ) : null}
+              {(command || v.kind === 'trash') && open === v.id ? <ProposalDetail view={v} flush /> : null}
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {command ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy === v.id}
+                      onClick={() => void act(v, 'accept')}
+                      className={primary}
+                      data-testid="column-proposal-approve"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy === v.id}
+                      onClick={() => void act(v, 'run')}
+                      className={primary}
+                      data-testid="column-proposal-approve-run"
+                    >
+                      Approve and run
+                    </button>
+                    <button type="button" onClick={() => review(v)} className={quiet}>
+                      Review ›
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" disabled={busy === v.id} onClick={() => (v.review ? review(v) : void act(v, 'accept'))} className={primary}>
+                    {v.review ? 'Review ›' : 'Accept'}
+                  </button>
+                )}
+                <button type="button" disabled={busy === v.id} onClick={() => void act(v, 'dismiss')} className={quiet}>
+                  Dismiss
+                </button>
+                {
+                  <button
+                    type="button"
+                    onClick={() => setOpen((o) => (o === v.id ? null : v.id))}
+                    aria-expanded={open === v.id}
+                    className="ml-auto text-[11px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                  >
+                    {open === v.id ? 'Hide' : command ? 'Details' : 'Read it all'}
+                  </button>
+                }
+              </div>
+              {error?.id === v.id ? (
+                <p className="mt-1 text-xs text-terracotta" role="alert">
+                  {error?.text}
+                </p>
+              ) : null}
+              {!command && open === v.id ? <ProposalDetail view={v} flush /> : null}
+            </div>
+          )
+        })}
       </div>
     </Block>
   )
@@ -505,13 +638,13 @@ function RunRail({ runs, highlightId }: { runs: readonly Run[]; highlightId?: st
 
 // the armed/paused/attention dot — the same two-state language as
 // SessionDot, plus amber for "paused by Silos / last run failed".
-function AutomationDot({ a }: { a: Automation }) {
+function AutomationDot({ a, ended }: { a: Automation; ended: boolean }) {
   if (a.autoPaused || a.lastRunError) {
     return <span title={a.lastRunError ?? 'paused by Silos'} className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-500" />
   }
-  // a finished once: settled ink, neither armed nor a switch to flip
-  if (isDone(a)) {
-    return <span title="done" className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full bg-ink-3" />
+  // an ended once: settled ink, neither armed nor a switch to flip
+  if (ended) {
+    return <span title="ended" className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full bg-ink-3" />
   }
   if (a.paused) {
     return <span title="paused" className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full border border-ink-3" />
@@ -526,7 +659,7 @@ function fmtDuration(ms: number): string {
 
 // one row = one automation at the chosen radius. `own` says what the open
 // conversation is to it: the keep thread it LIVES in, a run that PRODUCED
-// it, or nothing. With a run, the row reports THAT run — never the
+// it, the conversation that AUTHORED it, or nothing. With a run, the row reports THAT run — never the
 // automation's latest, which may be a later one (a conversation was once
 // captioned with the next day's run). `agentLabel` names the owner
 // whenever the radius mixes agents (project / everywhere).
@@ -539,14 +672,15 @@ function AutomationRow({
   onToggle,
 }: {
   a: Automation
-  own: 'thread' | 'run' | null
+  own: OwnKind | null
   ownRunId?: string
   agentLabel?: string
   now: number
   onToggle: (a: Automation) => void
 }) {
   const active = !a.paused && !a.autoPaused
-  const done = isDone(a)
+  const inFlight = useStore((s) => s.automationsLive[a.id] !== undefined)
+  const done = isEnded(a, now, inFlight)
   const next = active ? nextRunIn(a, now) : null
   const last = a.lastRun ?? null
   const runNowAutomation = useStore((s) => s.runNowAutomation)
@@ -554,26 +688,34 @@ function AutomationRow({
   // also answers "which run produced this conversation". A provenance row
   // asks for more: its run may sit well behind the latest ten.
   const [runs, setRuns] = useState<Run[] | null>(null)
+  // refetched when its last run moves, and every 15 s while one is live —
+  // a run in flight is not a lastRun yet, and the row must say it runs
+  const [poll, setPoll] = useState(0)
   useEffect(() => {
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     Promise.resolve(api.automations.runs(a.id, ownRunId ? 50 : 10))
       .then((r) => {
-        if (alive) setRuns(r ?? [])
+        if (!alive) return
+        setRuns(r ?? [])
+        if ((r ?? []).some((x) => x.status === 'running')) timer = setTimeout(() => setPoll((n) => n + 1), 15_000)
       })
       .catch(() => {
         if (alive) setRuns([])
       })
     return () => {
       alive = false
+      if (timer) clearTimeout(timer)
     }
-  }, [a.id, ownRunId])
+  }, [a.id, ownRunId, a.lastRun?.at, a.paused, poll])
+  const live = runs?.find((r) => r.status === 'running') ?? null
   const thisRun = ownRunId ? (runs?.find((r) => r.id === ownRunId) ?? null) : null
   const showAutomation = useStore((s) => s.showAutomation)
   const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   return (
     <li className="group/auto rounded px-1 py-1 hover:bg-panel" data-testid="automation-row">
       <div className="flex items-start gap-2">
-        <AutomationDot a={a} />
+        <AutomationDot a={a} ended={done} />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             {/* the name opens the automation's full context — the agent's
@@ -602,7 +744,7 @@ function AutomationRow({
                 {agentLabel} ·{' '}
               </span>
             ) : null}
-            {done ? 'done · ' : a.paused || a.autoPaused ? 'paused · ' : ''}
+            {live ? <span className="text-terracotta">running now · </span> : done ? 'ended · ' : a.paused || a.autoPaused ? 'paused · ' : ''}
             {triggerSummary(a.trigger)}
             {next ? (
               <>
@@ -622,6 +764,8 @@ function AutomationRow({
                   ? ` · ${runOutcomeWord(thisRun)}${thisRun.durationMs !== undefined ? ` · ${fmtDuration(thisRun.durationMs)}` : ''} · ${when(thisRun.startedAt ?? thisRun.at)}`
                   : ''}
               </span>
+            ) : live ? (
+              <span>started {timeSince(live.startedAt ?? live.at)}</span>
             ) : last ? (
               <span>
                 {last.status === 'ok' ? 'ok' : last.status} · {timeSince(last.at)}
@@ -632,6 +776,11 @@ function AutomationRow({
           </div>
           {own === 'thread' ? <div className="text-[10px] text-terracotta/80">runs in this thread</div> : null}
           {own === 'run' ? <div className="text-[10px] text-terracotta/80">produced this conversation</div> : null}
+          {own === 'authored' ? (
+            <div className="text-[10px] text-terracotta/80">
+              {a.proposedIn !== undefined ? 'proposed in this conversation' : 'created in this conversation'}
+            </div>
+          ) : null}
         </div>
       </div>
     </li>
@@ -752,10 +901,10 @@ function AutomationsBlock({
   const ctx = { session, agents }
   const inScope = automationsInScope(scope, all, ctx)
   // "this conversation's own" first at every radius — the keep thread it
-  // lives in, or the run that produced it (ownKindOf).
+  // lives in, the run that produced it, or the one it authored (ownKindOf).
   const own = (a: Automation) => ownKindOf(a, session)
-  // armed first, then paused, then the finished one-shots (isDone)
-  const rank = (a: Automation): number => (!a.paused && !a.autoPaused ? 0 : isDone(a) ? 2 : 1)
+  // armed first, then paused, then the ended one-shots (isEnded)
+  const rank = (a: Automation): number => (!a.paused && !a.autoPaused ? 0 : isEnded(a, now) ? 2 : 1)
   const rows = [...inScope].sort((x, y) => {
     const t = Number(own(y) !== null) - Number(own(x) !== null)
     if (t !== 0) return t
@@ -764,8 +913,10 @@ function AutomationsBlock({
     return x.name.localeCompare(y.name)
   })
   const activeCount = inScope.filter((a) => !a.paused && !a.autoPaused).length
-  const doneCount = inScope.filter(isDone).length
-  const idleWord = doneCount === inScope.length ? 'done' : doneCount === 0 ? 'paused' : 'paused or done'
+  // the block opens only while one of its automations runs (live run events)
+  const runningNow = useStore((s) => s.automationsLive)
+  const doneCount = inScope.filter((a) => isEnded(a, now)).length
+  const idleWord = doneCount === inScope.length ? 'ended' : doneCount === 0 ? 'paused' : 'paused or ended'
   // beyond the conversation the column SUMMARIZES — a handful of rows, then
   // a pointer to the page that holds the rest (docs/product.md: "the column
   // never duplicates a page; it points to it"). Also what keeps the
@@ -789,7 +940,12 @@ function AutomationsBlock({
   // rows AND armed, the header's own number — and widens it on click.
   const hidden = nextWiderScope(scope, all, ctx)
   return (
-    <Block title="Automations" count={activeCount > 0 ? activeCount : undefined} action={<ScopeMenu scope={scope} onPick={onScope} />}>
+    <Block
+      title="Automations"
+      count={activeCount > 0 ? activeCount : undefined}
+      defaultOpen={inScope.some((a) => runningNow[a.id] !== undefined)}
+      action={<ScopeMenu scope={scope} onPick={onScope} />}
+    >
       {rows.length > 0 ? (
         <ul role="list" className="-mx-1 space-y-0.5">
           {shown.map((a) => {
@@ -847,11 +1003,11 @@ const TASK_GLYPH: Record<PlanTask['status'], string> = { completed: '✓', in_pr
 // so a row here is never a door: text, not a button. A subagent whose
 // transcript exists is a census row (CensusBlock), and that one opens.
 function AgentsBlock({ agents }: { agents: SubagentRef[] }) {
-  // a preview of 5 + "Show all N" (UsedList) is
+  // folded unless one is still alive; a preview of 5 + "Show all N" (UsedList) is
   // shown and, on expanding, a height cap with internal scroll — the column
   // never grows without end.
   return (
-    <Block title="Subagents" count={agents.length} defaultOpen={false}>
+    <Block title="Subagents" count={agents.length} defaultOpen={agents.some((a) => a.endedAt === undefined)}>
       <UsedList
         items={agents}
         keyOf={(a) => a.id}
@@ -983,7 +1139,7 @@ function CensusBlock({ census, now, onOpen }: { census: DiskSubagent[]; now: num
   const spent = census.reduce((n, a) => n + (a.usage ? subagentTokens(a.usage) : 0), 0)
   const started = `${census.length} started${spent > 0 ? ` · ${tokenWords(spent)} tokens` : ''}`
   return (
-    <Block title="Subagents" note={started} accent={false}>
+    <Block title="Subagents" note={started} accent={false} defaultOpen={liveRoots.length > 0}>
       <div className="space-y-0.5 px-3 pb-2.5">
         {liveRoots.map((a) => row(a, false))}
         {earlier.length > 0 ? (
@@ -1159,7 +1315,7 @@ function ExecutionBlock({
   }
 
   return (
-    <Block title="Executing" count={liveSteps > 0 ? liveSteps : undefined}>
+    <Block title="Executing" count={liveSteps > 0 ? liveSteps : undefined} defaultOpen={liveSteps > 0}>
       <div data-testid="execution" className="space-y-0.5 px-3 pb-2.5">
         {forTask}
         {parts.length > 0 ? (
@@ -1208,7 +1364,7 @@ export function nestedRunsOf(meta: Pick<SessionView, 'id' | 'parentKey' | 'paren
 
 function NestedRunsBlock({ runs, now, onOpen }: { runs: SessionView[]; now: number; onOpen: (s: SessionView) => void }) {
   return (
-    <Block title="Nested runs" count={runs.length}>
+    <Block title="Nested runs" count={runs.length} defaultOpen={runs.some((s) => sessionSignal(s, now, false) === 'working')}>
       <div data-testid="nested-runs" className="-mx-1 max-h-64 space-y-0.5 overflow-y-auto">
         {runs.map((s) => (
           <button
@@ -2331,7 +2487,7 @@ export function KnowsBlock({ agent, here }: { agent: AgentView; here?: KnowsHere
   const learnedHere = here ? notes.filter((n) => n.origin === here.id).length : 0
   const topLevel = (fs: readonly { rel: string }[] | undefined): number => (fs ?? []).filter((f) => !f.rel.includes('/')).length
   const writtenHere = here ? here.files.filter((f) => f.writes + f.edits > 0).length : 0
-  const activeSkills = (src.catalog ?? []).filter((x) => (x.state ?? 'active') === 'active').length
+  const activeSkills = (src.catalog ?? []).filter(countsAsLoaded).length
   const sk = knowsHere.skills
   const tl = knowsHere.tools
   const agentTools = agentToolsFigure(src)
@@ -2452,13 +2608,8 @@ export function KnowsBlock({ agent, here }: { agent: AgentView; here?: KnowsHere
               onOpen={() => openDossier('context')}
             />
           ) : null}
-          {src.catalog && src.catalog.some((x) => (x.state ?? 'active') === 'active') ? (
-            <KnowsRow
-              kind="Skills"
-              summary={`${src.catalog.filter((x) => (x.state ?? 'active') === 'active').length} it can use`}
-              empty=""
-              onOpen={() => openDossier('skills')}
-            />
+          {src.catalog && src.catalog.some(countsAsLoaded) ? (
+            <KnowsRow kind="Skills" summary={`${src.catalog.filter(countsAsLoaded).length} it can use`} empty="" onOpen={() => openDossier('skills')} />
           ) : null}
           {/* the agent's servers that do not depend on the login (project ·
             your machine); a conversation's claude.ai connectors are said in

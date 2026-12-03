@@ -229,6 +229,18 @@ describe('applyWs — the "run" event', () => {
     expect(useStore.getState().automationRuns[0]?.status).toBe('ok')
   })
 
+  it('automationsLive holds the run in flight per automation, on every page, until THAT run ends', () => {
+    useStore.setState({ page: { kind: 'automations' }, automationsLive: {} })
+    useStore.getState().applyWs({ ev: 'run', run: makeRun({ id: 'r1', automationId: 'auto1', status: 'running' }) })
+    expect(useStore.getState().automationsLive).toEqual({ auto1: 'r1' })
+    useStore.getState().applyWs({ ev: 'run', run: makeRun({ id: 'r2', automationId: 'auto1', status: 'queued' }) })
+    // an older run's end does not clear the newer one in flight
+    useStore.getState().applyWs({ ev: 'run', run: makeRun({ id: 'r1', automationId: 'auto1', status: 'ok' }) })
+    expect(useStore.getState().automationsLive).toEqual({ auto1: 'r2' })
+    useStore.getState().applyWs({ ev: 'run', run: makeRun({ id: 'r2', automationId: 'auto1', status: 'failed' }) })
+    expect(useStore.getState().automationsLive).toEqual({})
+  })
+
   it('if the open detail page is ANOTHER automation, it does not touch automationRuns', () => {
     useStore.setState({ page: { kind: 'automation', id: 'other' }, automationRuns: [] })
     useStore.getState().applyWs({ ev: 'run', run: makeRun({ id: 'r1', automationId: 'auto1', status: 'running' }) })

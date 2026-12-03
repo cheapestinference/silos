@@ -17,6 +17,7 @@ import { agentAutoMemoryDir } from '../src/memory-service.js'
 const CLAUDE_ASK = askDecisionsNote('AskUserQuestion')
 import { briefingText, silosBriefing, withBriefingAfter } from '../src/harnesses/briefing.js'
 import { sdkTurnSkills } from '../src/harnesses/claude-code/headless.js'
+import { shellTimeoutEnv } from '../src/harnesses/claude-code/env.js'
 // a turn WITH hooks carries the static briefing after its own append, for
 // the skills it loads (its SessionStart then sends only roster and inbox)
 const hooked = (own: string, cwd = '/tmp/ci', sources: string[] = ['user', 'project', 'local']): string =>
@@ -500,6 +501,57 @@ describe('ChatService.send — a new session', () => {
     } finally {
       if (prev === undefined) delete process.env.SILOS_SESSION_ID
       else process.env.SILOS_SESSION_ID = prev
+    }
+  })
+
+  // shellMinutes (limits-store.ts): the owner's «how long a background
+  // command may run» rides the SDK turn as the engine's documented env vars —
+  // read over the turn's own chain (its task / automation, its agent) — and
+  // the turn carries NOTHING when no place holds a value (plain Claude Code).
+  it('shellMinutes: the turn env carries BASH_*_TIMEOUT_MS from the resolved value over its chain, nothing when unset', async () => {
+    const saved = { max: process.env.BASH_MAX_TIMEOUT_MS, def: process.env.BASH_DEFAULT_TIMEOUT_MS }
+    delete process.env.BASH_MAX_TIMEOUT_MS
+    delete process.env.BASH_DEFAULT_TIMEOUT_MS
+    try {
+      const asked: unknown[] = []
+      let value: number | 'none' | null = null
+      const chat = new ChatService({
+        registry,
+        native,
+        queryFn: fakeQuery(SCRIPT, calls),
+        shellMinutes: (q) => {
+          asked.push(q)
+          return value
+        },
+      })
+      await collect(chat.send({ turnId: 't1', agentId: 'finance', text: 'hi' }))
+      value = 240
+      await collect(
+        chat.send({
+          turnId: 't2',
+          agentId: 'finance',
+          text: 'gate',
+          unattended: true,
+          turn: { class: 'wake', taskKey: 'folder:/home/user/books/launch/tasks/t1' },
+        }),
+      )
+      value = 'none'
+      await collect(chat.send({ turnId: 't3', agentId: 'finance', text: 'run', unattended: true, turn: { class: 'run', automationId: 'nightly' } }))
+      const env = (i: number) => calls[i]!.options.env as Record<string, string>
+      expect('BASH_MAX_TIMEOUT_MS' in env(0) || 'BASH_DEFAULT_TIMEOUT_MS' in env(0)).toBe(false)
+      expect(env(1)).toMatchObject({ BASH_MAX_TIMEOUT_MS: String(240 * 60_000), BASH_DEFAULT_TIMEOUT_MS: String(240 * 60_000) })
+      expect(env(2)).toMatchObject({ BASH_MAX_TIMEOUT_MS: '2147483647', BASH_DEFAULT_TIMEOUT_MS: '2147483647' })
+      expect(asked[1]).toMatchObject({ agentId: 'finance', task: 'folder:/home/user/books/launch/tasks/t1' })
+      expect(asked[2]).toMatchObject({ agentId: 'finance', automation: 'nightly' })
+      // the engine's own 30 min background default is never lowered: a value
+      // at or under it passes nothing (it would only move foreground commands)
+      expect(shellTimeoutEnv(30)).toEqual({})
+      expect(shellTimeoutEnv(null)).toEqual({})
+      expect(shellTimeoutEnv(31)).toEqual({ BASH_MAX_TIMEOUT_MS: String(31 * 60_000), BASH_DEFAULT_TIMEOUT_MS: String(31 * 60_000) })
+      expect(shellTimeoutEnv(10_000_000).BASH_MAX_TIMEOUT_MS).toBe('2147483647')
+    } finally {
+      if (saved.max !== undefined) process.env.BASH_MAX_TIMEOUT_MS = saved.max
+      if (saved.def !== undefined) process.env.BASH_DEFAULT_TIMEOUT_MS = saved.def
     }
   })
 

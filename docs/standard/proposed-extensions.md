@@ -27,6 +27,8 @@ demand, not debt: it is exactly the role of `wants`, at the scale of the standar
 | Role packs | the role as a copyable unit: `role.json` + skills (materialized as engine skills, never records) + the silos it produces + automation templates + secrets by name; template ≠ instance, knowledge age (`verified`/`reviewEvery`), a lockfile that never overwrites what the agent touched | its proof: a role exported and installed on a clean host with zero hand edits |
 | Distros | `distro.json` = role packs + placements | after role packs |
 | Evidence at approval | an `evidence` field role (paths or URLs of files/records the owner can read) on a `needs-you`/`proposal` row: the row and the dialog show it, and approving writes to the silo's journal who, when and the hash of each piece of evidence seen — approving a filing is not a button | the first real case (e.g. a periodic filing with its draft and the comparison with the previous period) |
+| Conduct slots `planning`, `code`, `heartbeat` | more carrier points for `spec.conduct`: how an agent splits work above one sitting, how it writes code, what a heartbeat turn decides. The heartbeat prompt itself stays the kernel's floor | a shipped manifest that fills one, with a carrier the kernel composes (a text no wake or start reads has nothing to replace) |
+| `measured` required for third parties | a validator error for conduct without a record | a benchmark that is not only six coding tasks — today a silo for other work would have to stage a run to pass (Silos' own units are held to it by a test) |
 
 ## Already in the schema
 

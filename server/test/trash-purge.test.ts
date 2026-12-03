@@ -39,3 +39,21 @@ describe('purgeTrash', () => {
     expect(purgeTrash(join(tmpdir(), 'no-such-trash-dir-xyz'))).toEqual({ removed: 0 })
   })
 })
+
+// t53 R9: the door's containers trash/files/<id> are judged by their own
+// stamp — the moment of the move — even when the item inside is written later
+describe("purgeTrash and the door's bucket", () => {
+  it('a files/<id> container goes by its own ctime, not by the item written inside it later', async () => {
+    const trash = join(mkdtempSync(join(tmpdir(), 'trash-files-')), 'trash')
+    const box = join(trash, 'files', '20260101T000000Z-00000000')
+    mkdirSync(join(box, 'work'), { recursive: true })
+    const ctime = lstatSync(box).ctimeMs
+    await new Promise((r) => setTimeout(r, 20))
+    writeFileSync(join(box, 'work', 'late.log'), 'written after the move')
+    expect(lstatSync(join(box, 'work', 'late.log')).ctimeMs).toBeGreaterThan(ctime)
+    expect(lstatSync(box).ctimeMs).toBe(ctime)
+    expect(purgeTrash(trash, ctime + TRASH_KEEP_MS - 1000)).toEqual({ removed: 0 })
+    expect(purgeTrash(trash, ctime + TRASH_KEEP_MS + 1000)).toEqual({ removed: 1 })
+    expect(existsSync(box)).toBe(false)
+  })
+})

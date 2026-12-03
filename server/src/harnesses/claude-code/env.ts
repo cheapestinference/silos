@@ -86,3 +86,26 @@ export function consoleEnvForProvider(provider: ResolvedProvider | null | undefi
     ANTHROPIC_SMALL_FAST_MODEL: first ?? '',
   }
 }
+
+// ── how long a background command may run (limits-store.ts shellMinutes) ──
+// Claude Code's own limits on a `run_in_background` Bash: 30 min by default,
+// 2 h at most (its BashInput docs). Its documented env vars raise them:
+// the background default is max(30 min, BASH_DEFAULT_TIMEOUT_MS) and the
+// background max is max(2 h, BASH_MAX_TIMEOUT_MS), up to 2^31-1 ms.
+// Side effect, said in the docs: the same two vars are the FOREGROUND
+// default (2 min) and max (10 min) — raising them raises those too.
+// Silos never lowers the engine: no value → nothing passed (plain Claude
+// Code); a value at or under the engine's own 30 min changes nothing for a
+// background command, so nothing is passed either (passing it would only
+// move foreground commands); "none" → the engine's highest ceiling.
+export const ENGINE_BACKGROUND_DEFAULT_MS = 30 * 60_000
+export const ENGINE_TIMEOUT_CEILING_MS = 2_147_483_647
+
+/** The env a launch carries for a resolved shellMinutes. Empty: the engine's own. */
+export function shellTimeoutEnv(minutes: number | 'none' | null | undefined): Record<string, string> {
+  if (minutes === null || minutes === undefined) return {}
+  const ms = minutes === 'none' ? ENGINE_TIMEOUT_CEILING_MS : Math.min(Math.round(minutes * 60_000), ENGINE_TIMEOUT_CEILING_MS)
+  if (!(ms > ENGINE_BACKGROUND_DEFAULT_MS)) return {}
+  const v = String(ms)
+  return { BASH_DEFAULT_TIMEOUT_MS: v, BASH_MAX_TIMEOUT_MS: v }
+}

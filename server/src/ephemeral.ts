@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { mungePath } from './agent-registry.js'
 
@@ -18,14 +19,8 @@ import { mungePath } from './agent-registry.js'
 // on any other machine. Deriving it is the only way for the rule to be
 // correct everywhere with zero maintenance.
 //
-// Empirically verified in this environment: with no TMPDIR set,
-// os.tmpdir() returns exactly "/tmp" — mungePath('/tmp') = '-tmp', which IS
-// a prefix of the owner's real noise folders
-// ("-tmp-claude-1234--home-u-...-scratchpad-r1"). No fallback to a
-// fixed "/tmp" is needed alongside os.tmpdir(): in this process they already
-// coincide. Documented here in case they ever stop coinciding (see the
-// limitation below) so it's clear this was a verified decision, not an
-// oversight.
+// os.tmpdir() alone is not enough either: see ephemeralRoots() — the
+// rule holds every form a tmp folder is recorded under, /tmp included.
 //
 // Accepted limitation: if a session was recorded under a different tmpdir
 // than the one the process sees NOW (e.g. TMPDIR changed between startups,
@@ -43,26 +38,53 @@ export function mungeTmpdir(tmpdirPath: string): string {
   return mungePath(tmpdirPath)
 }
 
-// Munged prefix of this process's real tmpdir — computed once at startup
-// (see index.ts) and reused for the whole run; os.tmpdir() doesn't change
-// at runtime within a single process.
+// Munged prefix of this process's tmpdir as Node names it.
 export function ephemeralPrefix(): string {
   return mungeTmpdir(tmpdir())
 }
 
-// A folder is ephemeral if its name IS the prefix (cwd == exact tmpdir, a
-// rare case) or HANGS OFF it: cwd == tmpdir + "/something...", which munges
-// to prefix + "-something...". The '-' separator after the prefix is what
-// avoids false positives with a real project whose name happens to start
-// the same way — e.g. cwd "/tmporary/project" munges to
+const realOr = (p: string): string => {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return p
+  }
+}
+
+// Every path a tmp folder of this machine is recorded under. A session's
+// folder is the engine's munge of the cwd ITS process saw, and that is not
+// always the string Node's tmpdir() gives (macOS, verified on a user's
+// install): tmpdir() is /var/folders/xx/yyyy/T, but /var is a link to
+// /private/var, so a process started there records /private/var/folders/…;
+// and the engines' own scratch lives under POSIX /tmp (itself
+// /private/tmp on macOS) whatever TMPDIR says. So the rule holds the
+// tmpdir AND /tmp, each as written and as resolved — on Linux with no
+// TMPDIR all four are "/tmp" and the rule is exactly the old one.
+export function ephemeralRoots(tmp: string = tmpdir(), real: (p: string) => string = realOr, platform: NodeJS.Platform = process.platform): string[] {
+  const roots = [tmp, real(tmp)]
+  if (platform !== 'win32') roots.push('/tmp', real('/tmp'))
+  return [...new Set(roots)]
+}
+
+// The munged prefixes of every ephemeral root, computed once at startup
+// (see index.ts) and reused for the whole run.
+export function ephemeralPrefixes(roots: readonly string[] = ephemeralRoots()): string[] {
+  return [...new Set(roots.map(mungeTmpdir))]
+}
+
+// A folder is ephemeral if its name IS one of the prefixes (cwd == exact
+// tmpdir, a rare case) or HANGS OFF one: cwd == root + "/something...",
+// which munges to prefix + "-something...". The '-' separator after the
+// prefix is what avoids false positives with a real project whose name
+// happens to start the same way — e.g. cwd "/tmporary/project" munges to
 // "-tmporary-project", which starts with "-tmp" but NOT with "-tmp-" (the
 // character right after the prefix is 'o', not '-'), so it doesn't hang off
 // /tmp and isn't hidden.
-export function isEphemeralFolder(folderName: string, prefix: string): boolean {
-  return folderName === prefix || folderName.startsWith(prefix + '-')
+export function isEphemeralFolder(folderName: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => folderName === prefix || folderName.startsWith(prefix + '-'))
 }
 
-// SILOS_NO_EPHEMERAL=1 turns this rule off at startup — null instead of the prefix,
+// SILOS_NO_EPHEMERAL=1 turns this rule off at startup — null instead of the prefixes,
 // which SessionIndex/watcher already accept as "no rule" (their long-standing
 // default). This exists EXCLUSIVELY for test harnesses that legitimately
 // seed fixture projects under the OS tmpdir (web/e2e/helpers.ts creates its
@@ -72,7 +94,7 @@ export function isEphemeralFolder(folderName: string, prefix: string): boolean {
 // owner-facing setting: it doesn't appear in any product flow, only
 // index.ts reads it at startup (same pattern as the rest of the
 // SILOS_* overrides in config.ts).
-export function resolveEphemeralPrefix(): string | null {
+export function resolveEphemeralPrefixes(): readonly string[] | null {
   if (process.env.SILOS_NO_EPHEMERAL === '1') return null
-  return ephemeralPrefix()
+  return ephemeralPrefixes()
 }

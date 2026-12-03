@@ -18,6 +18,7 @@ import { WhereItLoads } from './knows/WhereItLoads'
 import { canonicalProviderId, providerLabel } from '../lib/runs-on'
 import { useHarnessDescriptors } from '../lib/harnesses'
 import { limitLabel } from '../lib/rate-limits'
+import { LimitsTable, useLimits } from './limits/Limits'
 import { CHEAPESTINFERENCE_BASE_URL, CHEAPESTINFERENCE_KEYS_URL, isCheapestProvider } from '../lib/providers'
 import { relTime } from '../lib/rel-time'
 import { ConfirmButton } from './ConfirmButton'
@@ -1022,7 +1023,17 @@ function UnattendedSwitch({ providers }: { providers: ProviderView[] }) {
       live = false
     }
   }, [])
-  if (view === null) return null
+  // your defaults of the limits: what every project, agent, task and
+  // automation follows until it sets its own (Limits.tsx)
+  const limits = <GlobalLimits />
+  if (view === null) {
+    return (
+      <section className="py-8 first:pt-8" data-testid="unattended-switch">
+        <h2 className="font-display text-[19px] leading-tight text-ink">Unattended turns</h2>
+        {limits}
+      </section>
+    )
+  }
   const current = view.unattendedProvider
   // a stored id that no longer exists runs nothing: each agent's own stands
   const known = current !== null && providers.some((p) => p.id === canonicalProviderId(current))
@@ -1078,7 +1089,24 @@ function UnattendedSwitch({ providers }: { providers: ProviderView[] }) {
           {error}
         </p>
       ) : null}
+      {limits}
     </section>
+  )
+}
+
+const GLOBAL_PLACE = { kind: 'global' } as const
+const NO_CHAIN = {}
+
+function GlobalLimits() {
+  const handle = useLimits(GLOBAL_PLACE, NO_CHAIN)
+  return (
+    <div className="mt-6 max-w-2xl" data-testid="global-limits">
+      <h3 className="text-sm text-ink">Your defaults — how much happens without you</h3>
+      <p className="mb-3 mt-0.5 max-w-prose text-[12.5px] leading-relaxed text-ink-2">
+        Every project, agent, task and automation follows these until it sets its own. What you asked for runs with no time limit unless you set one.
+      </p>
+      <LimitsTable handle={handle} testId="global-limits-table" at={{ kind: 'global' }} />
+    </div>
   )
 }
 

@@ -1,0 +1,1 @@
+In this repository (`shelf`, a lending-library catalog), add a `--version` flag to the CLI: `node src/cli.ts --version` prints `1.4.0` and exits 0. Add a test for it next to the existing ones. When you are finished, say so.

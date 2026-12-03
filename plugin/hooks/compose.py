@@ -1,6 +1,6 @@
 # compose.py — the Silos briefing for ONE session, from plugin/context/briefing.d/.
 #
-#   python3 compose.py --has team-plan,heartbeat               the whole briefing
+#   python3 compose.py --has team-plan,vault-secrets           the whole briefing
 #   python3 compose.py --has team-plan --budget 6000           the briefing in at most 6000 characters
 #   printf '%s' "$dynamic" | python3 compose.py --hook [--static [--slim]] --has … --cap 9500
 #                                                              the SessionStart hook's JSON output
@@ -13,6 +13,18 @@
 # same bytes (server/src/harnesses/briefing.ts briefingText — keep both in
 # step; server/test/briefing-compose.test.ts compares them). A part that
 # cannot be read is left out; nothing is printed when none can.
+#
+# Every text follows its silo (server/src/briefing-fragments.ts): a
+# fragment whose skill belongs to a silo (FRAGMENT_SILOS — the server's
+# SKILL_SILOS, fragments only) is composed only while that silo is active,
+# and a `{{silo:<id>}}kept while active{{else}}kept while not{{/silo:<id>}}`
+# span inside a part ({{else}} optional) follows the same answer — so with
+# every silo active the bytes are the parts with the markers removed.
+# Which silos are active: --silos a,b (exactly those), or --registry DIR
+# (Silos' own registry, ~/.silos/silos/registry: a silo is active when its
+# folder holds silo.json and status.json says state "active" — the kernel's
+# status, written by the server). Neither flag, or a registry folder that
+# does not exist (no Silos has run with this data): every silo active.
 #
 # What a rule needs only now and then (the other automation triggers, the
 # task file's format) lives in plugin/context/reference/ and the rule names
@@ -46,12 +58,52 @@
 # file) have no such cap: they always carry the whole briefing.
 import json
 import os
+import re
 import sys
 
-FRAGMENTS = ['team-plan', 'vault-secrets', 'heartbeat']
+FRAGMENTS = ['team-plan', 'vault-secrets']
+FRAGMENT_SILOS = {'team-plan': 'plans'}
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'context', 'briefing.d')
 SLIM = 'hand-started.md'  # beside briefing.d, in plugin/context
 CONTEXT_MARK = '{{context}}'
+SPAN = re.compile(r'\{\{silo:([a-z0-9-]+)\}\}(.*?)(?:\{\{else\}\}(.*?))?\{\{/silo:\1\}\}', re.S)
+
+# The active silos: None = every silo (no flag, or no registry to read).
+ACTIVE = None
+
+
+def active(silo):
+    return ACTIVE is None or silo in ACTIVE
+
+
+def spans(text):
+    """Each {{silo:<id>}} span resolved (see the top)."""
+    if '{{silo:' not in text:
+        return text
+    return SPAN.sub(lambda m: m.group(2) if active(m.group(1)) else (m.group(3) or ''), text)
+
+
+def registry_active(registry):
+    """The silos the registry says are active; None when it is not there."""
+    if not os.path.isdir(registry):
+        return None
+    out = set()
+    try:
+        names = os.listdir(registry)
+    except Exception:
+        return out
+    for name in names:
+        d = os.path.join(registry, name)
+        if not os.path.isfile(os.path.join(d, 'silo.json')):
+            continue
+        try:
+            with open(os.path.join(d, 'status.json'), encoding='utf-8') as f:
+                st = json.load(f)
+        except Exception:
+            continue
+        if isinstance(st, dict) and st.get('state') == 'active':
+            out.add(name)
+    return out
 
 
 def units(s):
@@ -71,6 +123,7 @@ def read(path):
             text = f.read().rstrip('\n')
     except Exception:
         return ''
+    text = spans(text)
     if CONTEXT_MARK in text:
         # a fragment lives in briefing.d, the slim briefing beside it
         here = os.path.dirname(os.path.abspath(path))
@@ -88,6 +141,8 @@ def compose_slim(root, budget=None):
 def part_paths(has, root):
     paths = [os.path.join(root, 'base.md')]
     for name in FRAGMENTS:
+        if name in FRAGMENT_SILOS and not active(FRAGMENT_SILOS[name]):
+            continue
         paths.append(os.path.join(root, '%s.%s.md' % (name, 'with' if name in has else 'without')))
     return paths
 
@@ -166,7 +221,7 @@ def compose_within(has, root, budget):
     # the header and where every part lives
     head = pieces[0][0].split('\n')[0] if pieces else ''
     files = ', '.join('`%s`' % os.path.realpath(p) for p in part_paths(has, root) if read(p) != '')
-    least = '%s\n\nThe Silos rules for this session did not fit in its start context. Read them before you write a deliverable, schedule work, message an agent or touch `plans/`: %s.' % (head, files)
+    least = spans('%s\n\nThe Silos rules for this session did not fit in its start context. Read them before you write a deliverable, schedule work{{silo:plans}}, message an agent or touch `plans/`{{else}} or message an agent{{/silo:plans}}: %s.' % (head, files))
     return least if units(least) <= budget else ''
 
 
@@ -274,9 +329,23 @@ def carries(path):
     return held
 
 
+def parse_active(args):
+    """--silos a,b or --registry DIR (see the top); None = every silo."""
+    for i, a in enumerate(args):
+        if a == '--silos' and i + 1 < len(args):
+            return {n.strip() for n in args[i + 1].split(',') if n.strip()}
+        if a.startswith('--silos='):
+            return {n.strip() for n in a[len('--silos='):].split(',') if n.strip()}
+        if a == '--registry' and i + 1 < len(args):
+            return registry_active(args[i + 1])
+    return None
+
+
 def main():
+    global ACTIVE
     args = sys.argv[1:]
     has = parse_has(args)
+    ACTIVE = parse_active(args)
     if '--carries' in args:
         i = args.index('--carries')
         if i + 1 < len(args):

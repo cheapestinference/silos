@@ -16,6 +16,7 @@ export default tseslint.config(
       // gitignored local material (never part of a clone)
       'reference/**',
       '.superpowers/**',
+      'bench/method/.upstream/**',
       '**/*.tmp.mjs',
       '**/node_modules/**',
       '**/dist/**',

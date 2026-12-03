@@ -71,7 +71,12 @@ function askRow(a: AskLine): string {
     return `- ask:${clean(a.key)} — ${clean(a.ref)} «${clip(a.title, ASK_TITLE_MAX)}» is stuck and Silos asks you to help unstick it (${who} stays its owner)`
   const what = clean(a.asked) !== '' ? a.asked : a.action
   const outside = a.readOutside && a.readOutside.length > 0 ? ` — asked after reading the web (${a.readOutside.join(', ')})` : ''
-  return `- ask:${clean(a.key)} — ${who} waits on you for ${clean(a.ref)}: «${clip(what, TEXT_MAX)}»${outside}`
+  // a review ask carries its contract (team-plan reference/reviewing.md):
+  // the reviewer reads the row, often never the reference. The words are
+  // the server's — the `review` unit in force for this reviewer
+  // (task-asks.ts asksTo); the row prints what it is given
+  const review = typeof a.review === 'string' && clean(a.review) !== '' ? ` — ${clean(a.review)}` : ''
+  return `- ask:${clean(a.key)} — ${who} waits on you for ${clean(a.ref)}: «${clip(what, TEXT_MAX)}»${review}${outside}`
 }
 
 /** The asks part inbox.py prints (render_asks), without the final newline. */

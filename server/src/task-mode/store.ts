@@ -113,6 +113,11 @@ export interface Wake {
   // never held by a ceiling or a throttle, never charged to
   // the agent's day, ahead of every inferred wake in the live caps' queue
   gesture?: true
+  // (spec A.2) its class, fixed when it is enqueued: `asked` — work the
+  // owner asked for (a gesture, or a wake of a task whose origin is the
+  // owner's) — is never held, counted nor charged by the agent's day;
+  // `own` is. Absent (a wake stored before classes): its gesture says it
+  class?: 'asked' | 'own'
   // the transcript audit of the turn that delivered it
   audit?: RunAudit
   // an `answered` wake: the agent that answered —
@@ -174,9 +179,13 @@ export class TaskModeStore implements KernelRecordSource {
   private state: TaskModeState = empty()
   private writtenAt: number | null = null
 
+  // `clock`: the time every write prunes by (WAKE_KEEP_MS). The wall's by
+  // default; a world on its own clock (tests) passes it, or its delivered
+  // wakes read as a month old and are dropped on the first write.
   constructor(
     dataDir: string,
     private onChange?: () => void,
+    private clock: () => number = Date.now,
   ) {
     this.dir = join(dataDir, 'task-mode')
     this.load()
@@ -215,7 +224,7 @@ export class TaskModeStore implements KernelRecordSource {
     }
   }
 
-  private save(now = Date.now()): void {
+  private save(now = this.clock()): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 })
     writeContained(this.dir, 'state.json', JSON.stringify(this.state), { mode: 0o600 })
     this.writtenAt = now
@@ -272,7 +281,7 @@ export class TaskModeStore implements KernelRecordSource {
   }
 
   // ── writes (each one saves) ──
-  update(fn: (s: TaskModeState) => boolean | void, now = Date.now()): void {
+  update(fn: (s: TaskModeState) => boolean | void, now = this.clock()): void {
     // the wakes on their way change: a task's flow is read again (pass.ts)
     endPass()
     const changed = fn(this.state)

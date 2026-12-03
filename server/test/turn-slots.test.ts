@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest'
 import { heldWords, TurnSlots } from '../src/turn-slots.js'
 import { ownCapHold } from '../src/own-turns.js'
+import { QuietTurns } from '../src/quiet-turns.js'
+import type { WorkSignals } from '../src/work-live.js'
 
 describe('TurnSlots: OWN_TURNS_LIVE per agent, UNATTENDED_TURNS_LIVE_GLOBAL for the fleet', () => {
   it('per agent: the third waits with its words', () => {
@@ -54,5 +56,56 @@ describe('the day on its own', () => {
     expect(ownCapHold(day({ used: 10, costUsd: 9, exempt: true }))).toBeNull()
     expect(ownCapHold(day({ used: 10 }), { outsideCeiling: true })).toBeNull()
     expect(ownCapHold(day({ used: 10, costUsd: 6 }), { outsideCeiling: true })).toBe('spend')
+  })
+})
+
+// (spec B.3 piece 8) a turn the work rule does not read as working, with no
+// open question, QUIET_TURN_MS in a row: it gives its slot back — never
+// cancelled (QuietTurns holds no cancel) — and says so; work again clears it
+describe('QuietTurns: a quiet turn gives its slot back and is never cancelled', () => {
+  const T = 1_000_000_000_000
+  it('quiet for 10 minutes in a row: one fact, the slot free for the next; writing again clears it; an open question is never quiet', () => {
+    const slots = new TurnSlots({ agentMax: 1, globalMax: 9, now: () => T })
+    const quiet = new QuietTurns({ liveMs: 120_000 })
+    const held = slots.tryAcquire({ id: 'wake:builder|t1', agentId: 'builder', gesture: false, at: T })
+    if (!held.ok) throw new Error('no slot')
+    quiet.track('turn-1', { agentId: 'builder', what: 'Close the month', kind: 'task', ref: 'folder:/home/user/books/p/tasks/t1', release: held.release })
+    quiet.session('turn-1', '-home-user-books/sess-1')
+    let signals: WorkSignals = { mtime: T, turnOpen: true }
+    const sweep = (at: number): void => quiet.sweep(at, () => signals)
+    sweep(T + 60_000) // it wrote a minute ago: working
+    sweep(T + 3 * 60_000) // nothing written for 3 minutes, no tool: quiet from here
+    sweep(T + 12 * 60_000)
+    expect(quiet.isQuiet('turn-1')).toBe(false) // 9 minutes of quiet so far
+    expect(slots.tryAcquire({ id: 'wake:builder|t2', agentId: 'builder', gesture: false, at: T }).ok).toBe(false)
+    sweep(T + 13 * 60_000)
+    expect(quiet.isQuiet('turn-1')).toBe(true)
+    expect(quiet.quiet()).toEqual([
+      {
+        turnId: 'turn-1',
+        agentId: 'builder',
+        what: 'Close the month',
+        kind: 'task',
+        ref: 'folder:/home/user/books/p/tasks/t1',
+        session: { id: 'sess-1', folder: '-home-user-books' },
+        since: T + 3 * 60_000,
+      },
+    ])
+    expect(slots.tryAcquire({ id: 'wake:builder|t2', agentId: 'builder', gesture: false, at: T }).ok).toBe(true)
+    // it writes again: no longer quiet, no row
+    signals = { mtime: T + 14 * 60_000, turnOpen: true }
+    sweep(T + 14 * 60_000)
+    expect(quiet.quiet()).toEqual([])
+    // a tool in flight is work; an open question is waiting on a person — neither is quiet
+    signals = { mtime: T, turnOpen: true, toolSince: T + 15 * 60_000 }
+    sweep(T + 20 * 60_000)
+    sweep(T + 40 * 60_000)
+    expect(quiet.quiet()).toEqual([])
+    signals = { mtime: T, turnOpen: true, pendingAsk: true }
+    sweep(T + 50 * 60_000)
+    sweep(T + 70 * 60_000)
+    expect(quiet.quiet()).toEqual([])
+    quiet.end('turn-1')
+    expect(quiet.isQuiet('turn-1')).toBe(false)
   })
 })

@@ -495,7 +495,9 @@ describe('POST /api/tasks/release {state?} — the disposition', () => {
       const s2 = await w.session('writer', 50 * 60_000)
       for (const id of ['a', 'b', 'c']) await w.post('/api/tasks/claim', { key: w.key(id), session: s1 }, 'writer')
       expect((await w.post('/api/tasks/release', { key: w.key('a'), session: s1 }, 'writer')).json()).toMatchObject({ state: 'pending' })
-      expect((await w.post('/api/tasks/release', { key: w.key('b'), session: s1, state: 'done' }, 'writer')).json()).toMatchObject({ state: 'done' })
+      expect(
+        (await w.post('/api/tasks/release', { key: w.key('b'), session: s1, state: 'done', evidence: 'the file written' }, 'writer')).json(),
+      ).toMatchObject({ state: 'done' })
       await w.post('/api/tasks/claim', { key: w.key('c'), session: s2, takeover: true }, 'writer')
       expect((await w.post('/api/tasks/release', { key: w.key('c'), session: s1, state: 'done' }, 'writer')).json()).toMatchObject({
         state: 'in_progress',
@@ -626,14 +628,15 @@ describe('GET /api/task-mode/today and the roster', () => {
     expect((await w.get('/api/task-mode/today?agent=nobody')).statusCode).toBe(404)
     expect((await w.get('/api/task-mode/today?agent=writer', 'writer')).statusCode).toBe(403)
   })
-  it("ownTurnsPerDay: the owner's ceiling per agent — a whole number 1..200, null back to the default", async () => {
+  it("ownTurnsPerDay: the owner's ceiling per agent — a whole number 1 or more (no ceiling), null back to the default", async () => {
     const w = await world([{ slug: 'p', tasks: [] }], { bound: ['writer'] })
     const patch = (v: unknown) => app!.inject({ method: 'PATCH', url: '/api/agents/writer', headers: LOCAL, payload: { ownTurnsPerDay: v } })
-    for (const bad of [0, 2.5, 201, '5']) {
+    for (const bad of [0, 2.5, '5']) {
       const r = await patch(bad)
       expect(r.statusCode).toBe(400)
-      expect(r.json().error).toBe('ownTurnsPerDay must be a whole number from 1 to 200 — or null for the default (10)')
+      expect(r.json().error).toBe('ownTurnsPerDay must be a whole number (1 or more) — or null for the default (10)')
     }
+    expect((await patch(5000)).statusCode).toBe(200)
     expect((await patch(5)).statusCode).toBe(200)
     expect((await w.get('/api/agents')).json().agents.find((a: Json) => a.id === 'writer').ownTurnsPerDay).toBe(5)
     expect((await patch(null)).statusCode).toBe(200)

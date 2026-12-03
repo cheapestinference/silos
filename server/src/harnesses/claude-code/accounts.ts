@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { shellQuote } from '../../shell-quote.js'
 import type { ClaudeIdentity, ClaudeIdentityReader } from './auth-status.js'
 
@@ -225,6 +225,24 @@ function followMachineDir(dir: string, defaultConfigDir: string, name: string): 
   symlinkSync(target, link)
 }
 
+/** Every extra account's `plugins` — a link to the machine's plugin tree
+ *  (SHARED_DIRS), so a plugin installed under an account is recorded through
+ *  it: `<dataDir>/claude-accounts/<name>/plugins` for each account directory,
+ *  sorted. A readdir and nothing else (no AccountsService): the seal's boot
+ *  pass reads it before any service exists (Harness.pluginRootAliases). */
+export function pluginRootAliasesOf(dataDir: string): string[] {
+  const dir = join(dataDir, 'claude-accounts')
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort()
+      .map((n) => join(dir, n, 'plugins'))
+  } catch {
+    return [] // no extra accounts yet
+  }
+}
+
 export interface ClaudeAccountView {
   name: string // 'default' or the directory name
   configDir: string | null // null = ~/.claude (the machine's account)
@@ -259,7 +277,10 @@ export class AccountsService {
   private defaultConfigDir: string
   private identity: ClaudeIdentityReader
 
+  private dataDir: string
+
   constructor(paths: AccountsPaths) {
+    this.dataDir = paths.dataDir
     this.accountsDir = join(paths.dataDir, 'claude-accounts')
     this.defaultConfigDir = paths.defaultConfigDir ?? join(homedir(), '.claude')
     this.identity = paths.identity
@@ -292,15 +313,10 @@ export class AccountsService {
     return this.identity.read(null)
   }
 
+  // the extra accounts — the same list the seal's plugin-root aliases are
+  // made of (pluginRootAliasesOf), so the two cannot drift
   private extraNames(): string[] {
-    try {
-      return readdirSync(this.accountsDir, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-        .sort()
-    } catch {
-      return [] // no extra accounts yet
-    }
+    return pluginRootAliasesOf(this.dataDir).map((p) => basename(dirname(p)))
   }
 
   async list(): Promise<ClaudeAccountView[]> {

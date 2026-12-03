@@ -4,7 +4,7 @@
 // expanded / okCodes / the hand-over to the agent (the turn faked like the
 // other resident tests) and that hand-over refused at a limit / budget and
 // approval like an agent run / the inbox row of class `command`.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,6 +15,7 @@ import type { SessionIndex } from '../src/session-index.js'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
 import { AutomationsStore, countsAgainstBudget } from '../src/automations-store.js'
 import { Resident, RUN_OUTCOME_INSTRUCTION } from '../src/resident.js'
+import { commandTimeoutOf } from '../src/resident/runs.js'
 import { AgentStateStore } from '../src/agent-state.js'
 import { runCommand, expandAgentState, redactor, LOG_CAP_BYTES, REDACTED, lastNonEmptyLine, tailLines } from '../src/command-run.js'
 import { validateRun, validateAutomationCreate, validateAutomationPatch } from '../src/automations-validate.js'
@@ -58,7 +59,7 @@ const successScript: SdkMessage[] = [
   { type: 'result', subtype: 'success', total_cost_usd: 0 },
 ]
 
-function mkResident(): Resident {
+function mkResident(over: Partial<ConstructorParameters<typeof Resident>[0]> = {}): Resident {
   const r = new Resident({
     store,
     registry,
@@ -72,6 +73,7 @@ function mkResident(): Resident {
     tickIntervalMs: 999_999_999,
     agentState,
     vault: { envFor: (agentId) => (agentId === 'finance' ? { FIXTURE_SECRET: SECRET, SHORT: 'eu' } : {}) },
+    ...over,
   })
   residents.push(r)
   return r
@@ -254,8 +256,9 @@ describe('validateRun — what the API accepts', () => {
     [{ kind: 'command', argv: ['a'.repeat(4097)], onFailure: 'inbox' }, /longer than/],
     [{ kind: 'command', argv: ['ls'], onFailure: 'email' }, /onFailure/],
     [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', cwd: 'relative/dir' }, /absolute/],
-    [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', timeoutMs: 61 * 60_000 }, /timeoutMs/],
     [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', timeoutMs: 10 }, /timeoutMs/],
+    [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', timeoutMs: 1500.5 }, /timeoutMs/],
+    [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', timeoutMs: 'forever' }, /timeoutMs/],
     [{ kind: 'command', argv: ['ls'], onFailure: 'inbox', okCodes: [256] }, /okCodes/],
   ])('refuses %j', (v, msg) => {
     expect(() => validateRun(v)).toThrow(msg)
@@ -274,6 +277,19 @@ describe('validateRun — what the API accepts', () => {
 })
 
 describe('the resident — a command run in place of a turn', () => {
+  it("an agent's own automation with its territory off: a turnless command runs; one that hands failures to the agent, and a prompt, wait", async () => {
+    store.create(mkAutomation('own-cmd', cmd(['ok']), { origin: 'self' }))
+    store.create(mkAutomation('own-agent', cmd(['ok'], { onFailure: 'agent' }), { origin: 'self' }))
+    store.create({ ...mkAutomation('own-turn', cmd(['ok']), { origin: 'self' }), run: undefined })
+    const r = mkResident({ heartbeat: { fenceOn: () => false } as never })
+    await runOnce(r, 'own-cmd')
+    expect(store.listRuns('own-cmd')[0]!.status).toBe('ok')
+    for (const id of ['own-agent', 'own-turn']) {
+      await runOnce(r, id)
+      expect(store.listRuns(id)[0]).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/territory is off/) })
+    }
+    expect(calls).toHaveLength(0)
+  })
   it('exit 0: ok, exit code, the last line as summary, a log; no Claude', async () => {
     store.create(mkAutomation('c1', cmd(['ok'])))
     const r = mkResident()
@@ -587,4 +603,66 @@ describe('the turn token of a command run', () => {
     expect(seen[0]).toMatchObject({ agentId: 'finance', class: 'run', automationId: 'tk', unattended: true })
     expect(chat.liveTurns.get(token)).toBeNull()
   })
+})
+
+// defaults, never ceilings: a command's exec is stopped at its own
+// timeoutMs (any number, or "none"), or — absent — at the cap its run's
+// class resolves to at its place: none for what the owner set up, the
+// own-initiative cap for an agent's own recurring work
+describe("a command's time limit — by its class, no ceiling; an untimed run stops on the owner's Stop", () => {
+  // the place says: work asked for has no cap, the agent's own 1 s
+  const byClass = { turnCapMs: (q: { cls: 'asked' | 'own' }) => (q.cls === 'own' ? 1000 : null) }
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('validation: "none", null (follow) and any number past the old hour', () => {
+    const base = { kind: 'command', argv: ['ls'], onFailure: 'inbox' } as const
+    expect(validateRun({ ...base, timeoutMs: 'none' })).toEqual({ ...base, timeoutMs: 'none' })
+    expect(validateRun({ ...base, timeoutMs: null })).toEqual(base)
+    expect(validateRun({ ...base, timeoutMs: 7 * 24 * 3600_000 })).toEqual({ ...base, timeoutMs: 7 * 24 * 3600_000 })
+    expect(commandTimeoutOf({ timeoutMs: 'none' }, 60_000)).toBeNull()
+    expect(commandTimeoutOf({ timeoutMs: 5 * 3600_000 }, null)).toBe(5 * 3600_000)
+    expect(commandTimeoutOf({}, null)).toBeNull()
+    expect(commandTimeoutOf({}, 30 * 60_000)).toBe(30 * 60_000)
+  })
+
+  it('asked, nothing set: no timer — hours go by; Stop ends it «stopped by you», no hand-over, no Needs you row', async () => {
+    store.create(mkAutomation('t1', cmd(['sleep'], { onFailure: 'agent' })))
+    const r = mkResident(byClass)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const done = r.executeRun(store.get('t1')!)
+    await vi.advanceTimersByTimeAsync(5 * 3600_000)
+    expect(store.listRuns('t1')[0]!.status).toBe('running')
+    vi.useRealTimers()
+    expect(r.cancelLiveRun('t1')).toBe(true)
+    await done
+    await r.drain()
+    const run = store.listRuns('t1')[0]!
+    expect(run).toMatchObject({ status: 'failed', error: 'stopped by you', command: { stopped: true } })
+    expect(run.command?.timedOut).toBeUndefined()
+    expect(run.exitCode).toBeUndefined()
+    expect(calls).toHaveLength(0)
+    expect(failedRunRow(store.get('t1')!, store.listRuns('t1'), 'Finance')).toBeNull()
+    expect(r.cancelLiveRun('t1')).toBe(false)
+  }, 15_000)
+
+  it('own initiative, nothing set: the place\'s own cap times it out; "none" there runs untimed', async () => {
+    store.create(mkAutomation('t2', cmd(['sleep']), { origin: 'self' }))
+    const r = mkResident(byClass)
+    await r.executeRun(store.get('t2')!)
+    await r.drain()
+    expect(store.listRuns('t2')[0]).toMatchObject({ status: 'failed', error: 'timed out after 1 min', command: { timedOut: true } })
+
+    store.create(mkAutomation('t3', cmd(['sleep'], { timeoutMs: 'none' }), { origin: 'self' }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const done = r.executeRun(store.get('t3')!)
+    await vi.advanceTimersByTimeAsync(5 * 3600_000)
+    expect(store.listRuns('t3')[0]!.status).toBe('running')
+    vi.useRealTimers()
+    expect(r.cancelLiveRun('t3')).toBe(true)
+    await done
+    await r.drain()
+    expect(store.listRuns('t3')[0]).toMatchObject({ status: 'failed', error: 'stopped by you' })
+  }, 15_000)
 })

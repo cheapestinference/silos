@@ -166,6 +166,47 @@ describe('the install dialog', () => {
     await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', { producers: ['finance'], automation: false, slotsOff: ['pulse'] }))
   })
 
+  // a conduct slot another silo fills: the owner picks, «keep» unless changed
+  it('a clash in what agents are told sends the pick — keep by default, use when chosen', async () => {
+    const clash = (): SiloConsequences =>
+      consequences(
+        {},
+        {
+          conduct: [
+            {
+              slot: 'task-turn',
+              says: 'What an agent is told when a turn is about one task',
+              reaches: 'the agents Silos wakes on their tasks',
+              points: [{ point: 'wake', says: 'in a wake', text: 'Decide carefully.', chars: 17, cap: 800, before: 'Stay calm.' }],
+              protocol: null,
+              readers: { all: false, agents: ['finance'] },
+              inForce: [],
+              replaces: { silo: 'calm', name: 'Calm' },
+              others: [{ silo: 'calm', name: 'Calm' }],
+              first: false,
+              off: false,
+              measured: null,
+              missing: [],
+              clash: { with: ['Calm'], default: 'keep' },
+            },
+          ],
+        },
+      )
+    mockedApi.silos.approve.mockResolvedValue({ kind: 'installed', silo: null })
+    mockedApi.silos.consequences.mockImplementation(() => Promise.resolve(clash()))
+    const first = render(<SiloReviewPage siloId="invoices" />)
+    await screen.findByTestId('silo-conduct-clash')
+    fireEvent.click(screen.getByRole('button', { name: 'Install Invoices' }))
+    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', expect.objectContaining({ conduct: { 'task-turn': 'keep' } })))
+    first.unmount()
+    mockedApi.silos.approve.mockClear()
+    render(<SiloReviewPage siloId="invoices" />)
+    const box = await screen.findByTestId('silo-conduct-clash')
+    fireEvent.click(within(box).getAllByRole('radio')[1]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Install Invoices' }))
+    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', expect.objectContaining({ conduct: { 'task-turn': 'use' } })))
+  })
+
   it('what stands in the way is said, and Install waits for it', async () => {
     mockedApi.silos.consequences.mockResolvedValue(
       consequences({}, { requirements: [{ what: "requires finance's token — finance is archived, so it holds none", agentId: 'finance', met: false }] }),

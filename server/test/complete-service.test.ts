@@ -1,11 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs'
+import Fastify from 'fastify'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRegistry } from '../src/agent-registry.js'
 import type { SessionIndex } from '../src/session-index.js'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
-import { CompleteService } from '../src/complete-service.js'
+import { CompleteService, notAddableWhy, servedSkillsOf } from '../src/complete-service.js'
+import { skillRoutes } from '../src/routes/skills.js'
+import type { CachedFolderLoads } from '../src/folder-loads.js'
+import type { LoadsRow } from '../src/harnesses/contract.js'
 
 let svc: CompleteService, folder: string, root: string, index: SessionIndex, registry: AgentRegistry, skillsDir: string, claudeDir: string, base: string
 beforeEach(async () => {
@@ -513,5 +517,215 @@ describe('plugin enablement — the catalog and the Tools piece agree', () => {
               expect({ ...at, inCatalog }).toEqual({ ...at, inCatalog: expected })
               expect({ ...at, state: row?.state }).toEqual({ ...at, state: expected ? 'active' : 'held' })
             }
+  })
+})
+
+describe('skills MCP servers serve (t62)', () => {
+  const HEAD = 'Skills:\n\n- local-one: A local skill.'
+  const at = '2026-11-30T10:00:00.000Z'
+  const listingLine = (names: string[], entrypoint = 'cli'): string =>
+    JSON.stringify({
+      type: 'attachment',
+      timestamp: at,
+      entrypoint,
+      attachment:
+        names.length > 0
+          ? {
+              type: 'skill_listing',
+              isInitial: true,
+              contentWithoutServedSkills: HEAD,
+              content: HEAD + names.map((n) => `\n- ${n}: Served.`).join(''),
+              names: ['local-one', ...names],
+            }
+          : { type: 'skill_listing', isInitial: true, content: HEAD, names: ['local-one'] },
+    })
+  const userLine = JSON.stringify({ type: 'user', timestamp: at, message: { role: 'user', content: 'hello' } })
+  const transcript = async (dir: string, id: string, lines: string[], append = false): Promise<void> => {
+    mkdirSync(join(root, dir), { recursive: true })
+    const file = join(root, dir, `${id}.jsonl`)
+    writeFileSync(file, (append ? readFileSync(file, 'utf8') : '') + lines.join('\n') + '\n')
+    await index.refresh(dir, id, false)
+  }
+  const row = (o: Partial<LoadsRow> & { key: string; name: string }): LoadsRow => ({
+    engine: 'Claude Code',
+    kind: 'mcp',
+    label: o.name,
+    exact: true,
+    origin: { owner: 'project', carrier: '.mcp.json' },
+    state: 'active',
+    ...o,
+  })
+  const servedOn = (names: string[], modes: ('console' | 'chat')[] = ['console']): NonNullable<LoadsRow['served']> => ({
+    skills: names.map((name) => ({ name, skill: name.slice(name.indexOf(':') + 1), description: `about ${name}` })),
+    read: { at: 1000, mode: 'console', login: null },
+    modes,
+  })
+  let loads: CachedFolderLoads
+  let asked = 0
+  const seam = {
+    loads: (_folder: string): CachedFolderLoads => {
+      asked++
+      return loads
+    },
+  }
+  const withServed = (): CompleteService =>
+    new CompleteService(registry, index, skillsDir, undefined, undefined, undefined, undefined, undefined, undefined, (agent, conv) =>
+      servedSkillsOf(seam, index, agent, conv),
+    )
+  beforeEach(() => {
+    asked = 0
+    loads = { rows: [row({ key: 'mcp:project:docs', name: 'docs', served: servedOn(['docs:pdf', 'docs:release-notes']) })], servedUnplaced: [] }
+  })
+
+  it('T12 an entry per served skill: active, its server and read; none while its row is off or stands aside; unplaced by id; a seen namesake gives way', async () => {
+    await seedSessionSkill('docs:pdf')
+    const svc2 = withServed()
+    const cat = await svc2.skillsCatalog('writer')
+    const pdf = cat.filter((e) => e.name === 'docs:pdf')
+    expect(pdf).toEqual([
+      {
+        name: 'docs:pdf',
+        description: 'about docs:pdf',
+        source: 'mcp',
+        state: 'active',
+        server: { key: 'mcp:project:docs', label: 'docs', owner: 'project', carrier: '.mcp.json' },
+        read: { at: 1000, mode: 'console', login: null },
+        modes: ['console'],
+      },
+    ])
+    expect(
+      notAddableWhy(
+        'docs:pdf',
+        cat.find((e) => e.name === 'docs:pdf'),
+      ),
+    ).toContain('served by the MCP server docs')
+    // off, or standing aside: no entry, and no unplaced one either
+    loads = { rows: [{ ...loads.rows[0]!, state: 'held' }], servedUnplaced: [] }
+    expect((await svc2.skillsCatalog('writer')).some((e) => e.source === 'mcp')).toBe(false)
+    loads = { rows: [{ ...loads.rows[0]!, state: 'active', replacedBy: 'mcp:user:docs' }], servedUnplaced: [] }
+    expect((await svc2.skillsCatalog('writer')).some((e) => e.source === 'mcp')).toBe(false)
+    // unplaced: no row key, its id, candidates and engine
+    loads = {
+      rows: [],
+      servedUnplaced: [
+        {
+          id: 'My_Docs_v2',
+          engine: 'Claude Code',
+          skills: [{ name: 'My_Docs_v2:pdf', skill: 'pdf' }],
+          candidates: ['My Docs.v2', 'My_Docs v2'],
+          read: { at: 1000, mode: 'console', login: null },
+          modes: ['console'],
+        },
+      ],
+    }
+    expect((await svc2.skillsCatalog('writer')).find((e) => e.name === 'My_Docs_v2:pdf')).toMatchObject({
+      source: 'mcp',
+      state: 'active',
+      server: { key: null, id: 'My_Docs_v2', candidates: ['My Docs.v2', 'My_Docs v2'], engine: 'Claude Code' },
+    })
+  })
+
+  it('T14 (action) add, hold, activate and position on a served name are refused and change nothing on disk', async () => {
+    const svc2 = withServed()
+    const dataDir = join(base, 'data')
+    const pluginSkillsDir = join(base, 'silos-skills')
+    skill(pluginSkillsDir, 'team-plan', 'Plan work')
+    mkdirSync(join(folder, '.claude'), { recursive: true })
+    writeFileSync(join(folder, '.claude', 'settings.local.json'), '{}')
+    const app = Fastify()
+    skillRoutes(app, {
+      complete: svc2,
+      registry,
+      index,
+      pluginSkillsDir,
+      dataDir,
+      switchSkill: () => {
+        throw new Error('must not be reached')
+      },
+    })
+    const snapshot = (): string => {
+      const out: string[] = []
+      const walk = (dir: string): void => {
+        let names: string[] = []
+        try {
+          names = readdirSync(dir).sort()
+        } catch {
+          return
+        }
+        for (const n of names) {
+          const p = join(dir, n)
+          if (statSync(p).isDirectory()) {
+            out.push(`${p}/`)
+            walk(p)
+          } else out.push(`${p}:${readFileSync(p, 'utf8')}`)
+        }
+      }
+      for (const d of [folder, dataDir, claudeDir]) walk(d)
+      return out.join('\n')
+    }
+    const before = snapshot()
+    const enc = encodeURIComponent(folder)
+    for (const url of [
+      '/api/agents/writer/skills/docs:pdf/add',
+      '/api/agents/writer/skills/docs:pdf/hold',
+      '/api/agents/writer/skills/docs:pdf/activate',
+      `/api/folders/${enc}/skills/docs:pdf/add`,
+      `/api/folders/${enc}/skills/docs:pdf/hold`,
+    ]) {
+      const r = await app.inject({ method: 'POST', url })
+      expect(r.statusCode, url).toBe(400)
+    }
+    const pos = await app.inject({ method: 'POST', url: `/api/folders/${enc}/skills/docs:pdf/position`, payload: { to: 'off', from: 'personal' } })
+    expect(pos.statusCode).toBe(400)
+    expect(pos.json().error).toContain('served by the MCP server docs')
+    expect(snapshot()).toBe(before)
+    await app.close()
+  })
+
+  it('T15 a name some session listed as served, with no file anywhere, plants no «seen» skill — after a restart too; plugin-off, declared and never-served names stay', async () => {
+    // a console in ANOTHER folder lists docs:pdf; a chat here calls it and fails
+    await transcript('other', 'console-1', [listingLine(['docs:pdf', 'docs:declared']), userLine])
+    await seedSessionSkill('docs:pdf')
+    await seedSessionSkill('other:thing')
+    registry.update('writer', { skills: ['my-agent-skill', 'docs:declared'] })
+    const names = async (): Promise<string[]> => (await svc.skillsCatalog('writer')).map((e) => e.name)
+    expect(await names()).not.toContain('docs:pdf')
+    expect(await svc.skills('writer', 'docs')).not.toContain('docs:pdf')
+    expect(index.allSessions().find((m) => m.id === 's-docspdf')!.skills).toContain('docs:pdf')
+    // a declared name stays; a failed call to a name nobody listed as served stays name-only
+    expect((await svc.skillsCatalog('writer')).find((e) => e.name === 'docs:declared')).toMatchObject({ state: 'seen', seen: 'name-only' })
+    expect((await svc.skillsCatalog('writer')).find((e) => e.name === 'other:thing')).toMatchObject({ state: 'seen', seen: 'name-only' })
+    // the console restarted without it: still left out
+    await transcript('other', 'console-1', [listingLine([])], true)
+    expect(await names()).not.toContain('docs:pdf')
+    // the set is kept while the index's revision does not move
+    expect(index.servedSkillNames()).toBe(index.servedSkillNames())
+    // an installed plugin, off here, has that exact name: its entry stays
+    plugin('docs@market', false, { pdf: 'Read PDFs' })
+    expect((await svc.skillsCatalog('writer')).find((e) => e.name === 'docs:pdf')).toMatchObject({ state: 'seen', seen: 'plugin-off' })
+  })
+
+  it("T17 here: what the asked conversation's latest start listed", async () => {
+    await transcript('project', 'c-listed', [listingLine(['docs:pdf']), userLine])
+    await transcript('project', 'c-chat', [listingLine([], 'sdk-ts'), userLine])
+    const svc2 = withServed()
+    const conv = (id: string) => ({ thread: id, agent: 'writer', sessions: [id] })
+    expect((await svc2.skillsCatalog('writer', conv('c-listed'))).find((e) => e.name === 'docs:pdf')!.here).toBe('listed')
+    expect((await svc2.skillsCatalog('writer', conv('c-chat'))).find((e) => e.name === 'docs:pdf')!.here).toBe('not-listed')
+    expect((await svc2.skillsCatalog('writer')).find((e) => e.name === 'docs:pdf')!.here).toBeUndefined()
+    // Settings › Skills and Started with ask without: the seam is not called
+    asked = 0
+    expect((await svc2.skillsCatalog('writer', undefined, { served: false })).some((e) => e.source === 'mcp')).toBe(false)
+    expect(asked).toBe(0)
+  })
+
+  it('T18 a mixed folder matches a served skill on its full name, both directions; an OpenCode agent gets no served entry', async () => {
+    skill(join(folder, '.claude', 'skills'), 'pdf', "The folder's own")
+    registry.create({ id: 'oc', name: 'Oc', folder, framework: 'opencode' })
+    const svc2 = withServed()
+    const cat = await svc2.folderCatalog(folder)
+    expect(cat.find((e) => e.name === 'docs:pdf')!.engines).toEqual(["OpenCode agents here don't load it"])
+    expect(cat.find((e) => e.name === 'pdf')!.engines).toBeUndefined()
+    expect((await svc2.skillsCatalog('oc')).some((e) => e.source === 'mcp')).toBe(false)
   })
 })

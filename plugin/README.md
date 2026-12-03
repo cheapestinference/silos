@@ -69,11 +69,17 @@ session: it says so in one line on stderr and exits 0.
   `plans/<slug>.plan.json` only when several tasks coordinate. The agent
   claims a task before working it and releases it when the conversation
   moves on, asks and waits through `dependsOn` / `waitingOn`, and closes a
-  human's task only on their word or on proof the system holds. `SKILL.md`
-  is the core — both recipes and the conduct, small enough to survive a
-  compaction (Claude Code re-attaches only a skill's first 5,000 tokens) —
-  and `reference/` holds the file format, asking, every answer of a claim
-  or release, reconciling, and executing an engineering document.
+  human's task only on their word or on proof the system holds. Its own
+  task is `done` only with evidence sent in the release (`"evidence"`:
+  what it ran and what that answered, the file, the record, the commit) —
+  Silos writes it as the closing note and refuses an agent's `done`
+  without it. `SKILL.md` is the core — both recipes and the conduct, small
+  enough to survive a compaction (Claude Code re-attaches only a skill's
+  first 5,000 tokens) — and `reference/` holds the file format, asking,
+  every answer of a claim or release, reconciling, reviewing (what a
+  review request carries, what a verdict says), and
+  executing an engineering document (one task per task of the document,
+  chained with `dependsOn`, so a long one runs one wake at a time).
 - **heartbeat** — the agent's heartbeat turn: it decides, it does not work.
   It answers or closes its messages, starts a pending task someone left it,
   records each idea it weighs and sleeps when nothing of its mission needs

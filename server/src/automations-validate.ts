@@ -9,7 +9,7 @@ import { staggeredMinute } from './control.js'
 import type { AgentRegistry } from './agent-registry.js'
 import { validateOverrides } from './cockpit.js'
 import { mentionsAgentState } from './command-run.js'
-import { COMMAND_TIMEOUT_MAX_MS, DEFAULT_MAX_RUNS_PER_DAY, KEEP_ALIVE_DEFAULT } from './automations-types.js'
+import { COMMAND_TIMEOUT_MIN_MS, DEFAULT_MAX_RUNS_PER_DAY, KEEP_ALIVE_DEFAULT } from './automations-types.js'
 import type {
   Automation,
   AutomationRun,
@@ -250,7 +250,7 @@ export function validateRunsOn(v: unknown): AutomationRunsOn | undefined {
 
 // run — what its runs execute. Absent / null / {kind:'agent'} = an agent turn (returned as undefined:
 // the default is never stored). A command is argv (no shell), an absolute
-// cwd (or one under $SILOS_AGENT_STATE), a bounded timeout and what to do
+// cwd (or one under $SILOS_AGENT_STATE), its time limit (or the place's) and what to do
 // on failure.
 export const ARGV_MAX_ITEMS = 64
 export const ARGV_MAX_LENGTH = 4096
@@ -274,9 +274,11 @@ export function validateRun(v: unknown): AutomationRun | undefined {
     if (!rooted || (o.cwd as string).includes('\0') || (o.cwd as string).length > ARGV_MAX_LENGTH) throw new Error('run.cwd must be an absolute path')
     out.cwd = o.cwd as string
   }
+  // absent / null: follow the place; "none": no limit here; a number: no
+  // ceiling (defaults, never ceilings)
   if (o.timeoutMs !== undefined && o.timeoutMs !== null) {
-    if (typeof o.timeoutMs !== 'number' || !Number.isInteger(o.timeoutMs) || o.timeoutMs < 1000 || o.timeoutMs > COMMAND_TIMEOUT_MAX_MS) {
-      throw new Error(`run.timeoutMs must be between 1000 and ${COMMAND_TIMEOUT_MAX_MS} (60 min)`)
+    if (o.timeoutMs !== 'none' && (typeof o.timeoutMs !== 'number' || !Number.isSafeInteger(o.timeoutMs) || o.timeoutMs < COMMAND_TIMEOUT_MIN_MS)) {
+      throw new Error(`run.timeoutMs must be a whole number of ms (${COMMAND_TIMEOUT_MIN_MS} or more) or "none" — null follows the place`)
     }
     out.timeoutMs = o.timeoutMs
   }

@@ -145,6 +145,19 @@ export interface ChatDeps {
   // opens one at its chat-init and closes it when its send ends. Absent:
   // nothing recorded (tests).
   usage?: TurnWindows
+  // How long a background command of the launch may run (limits-store.ts
+  // shellMinutes) over its chain — task / automation › agent › project ›
+  // global: minutes, "none", or null (no value: the engine's own). Each
+  // engine's harness turns it into its own launch setting. Absent: null.
+  shellMinutes?: (q: ShellMinutesQuery) => number | 'none' | null
+}
+
+/** The chain a launch's shellMinutes is read over. */
+export interface ShellMinutesQuery {
+  agentId: string
+  folder: string | null
+  task?: string | null
+  automation?: string | null
 }
 
 /** What ChatService tells Usage about each turn (usage-ledger.ts). */

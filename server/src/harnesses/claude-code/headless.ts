@@ -7,7 +7,7 @@ import type { ChatEvent } from '../../chat-types.js'
 import type { ChatDeps, ChatSendInput } from '../../chat-service.js'
 import type { SdkQueryHandle, SdkMessage } from './sdk-types.js'
 import type { Agent } from '../../types.js'
-import { envForProvider } from './env.js'
+import { envForProvider, shellTimeoutEnv } from './env.js'
 import { ensureRolePluginManifest, rolePluginFor } from '../../role-plugin.js'
 import { agentAutoMemoryDir } from '../../memory-service.js'
 import { gatewayModelFor } from '../../provider-models.js'
@@ -81,7 +81,19 @@ export function unattendedSdkOptions(input: Pick<ChatSendInput, 'unattended' | '
 
 export type ClaudeHeadlessDeps = Pick<
   ChatDeps,
-  'native' | 'queryFn' | 'lineage' | 'convPrefs' | 'catalog' | 'territory' | 'vault' | 'registry' | 'messageReads' | 'loadsCarried' | 'loginDirs' | 'dataDir'
+  | 'native'
+  | 'queryFn'
+  | 'lineage'
+  | 'convPrefs'
+  | 'catalog'
+  | 'territory'
+  | 'vault'
+  | 'registry'
+  | 'messageReads'
+  | 'loadsCarried'
+  | 'loginDirs'
+  | 'dataDir'
+  | 'shellMinutes'
 > & {
   agentStateEnv(agentId: string): Record<string, string>
   /** agent-env.ts agentProcessEnv over these deps: Vault → state → SILOS_API → SILOS_SESSION_ID → SILOS_TURN. */
@@ -281,8 +293,18 @@ export class ClaudeHeadless {
         // (live-turns.ts) its bearer writes name themselves with.
         // and SILOS_BRIEFING when the append carries the briefing: the
         // SessionStart hook then sends only what is dynamic (session-start.sh)
+        // The owner's shellMinutes (env.ts shellTimeoutEnv) right after the
+        // provider: nothing when unset; a Vault entry of the same name wins.
         env: {
           ...envForProvider(effective.provider),
+          ...shellTimeoutEnv(
+            this.deps.shellMinutes?.({
+              agentId: agent.id,
+              folder: agent.folder,
+              task: input.turn?.taskKey ?? null,
+              automation: input.turn?.automationId ?? null,
+            }) ?? null,
+          ),
           ...this.deps.processEnv(agent, cwd, sessionIdForTurn, input.turnToken),
           ...(briefed.briefed ? BRIEFED_ENV : {}),
         },
@@ -351,8 +373,10 @@ export class ClaudeHeadless {
         })
         for await (const m of handle as AsyncIterable<SdkMessage>) {
           status.see(m)
-          // the turn's answer: no more input — the process ends with it, so a
-          // turn stays one turn (a push after this is refused and queued)
+          // the turn's answer: no more input (a push after this is refused
+          // and queued). Not one turn for sure: a push that landed with no
+          // step left is answered as a second engine turn, with its own
+          // `result`, before the process ends (input-channel.ts, t61 F3)
           if (m.type === 'result') channel?.close()
           const ev = this.toEvent(m, input, agent, folder)
           if (ev) {

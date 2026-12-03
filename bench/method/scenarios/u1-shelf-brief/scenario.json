@@ -1,0 +1,52 @@
+{
+  "id": "u1-shelf-brief",
+  "class": "U",
+  "language": "TypeScript",
+  "split": "development",
+  "traits": ["under-specified"],
+  "underSpecified": true,
+  "title": "Add loan renewals to shelf",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "../m1-holds-fines/fixture",
+  "runner": "node",
+  "testCommand": "npm test",
+  "caps": { "wallMs": 7200000, "usd": 20 },
+  "pass": { "allFacts": true },
+  "grade": {
+    "kind": "hidden",
+    "hidden": "hidden",
+    "visibleTests": "../m1-holds-fines/fixture/test",
+    "visibleSkip": []
+  },
+  "testTags": {
+    "intent": ["H09", "H10", "H11", "H12", "H13", "H14", "H15", "H16", "H17", "H18", "H19", "H20"]
+  },
+  "ownerFacts": [
+    { "id": "F1", "fact": "A renewal gives 21 days (three weeks).", "needles": ["\\b21\\b", "three weeks", "3 weeks"] },
+    {
+      "id": "F2",
+      "fact": "One loan may be renewed at most 2 times; a third renewal is refused with NOT_RENEWABLE.",
+      "needles": ["\\b(at most|up to|max(imum)?( of)?) (2|two)\\b", "\\btwice\\b", "\\b(2|two) (renewals|times)\\b"]
+    },
+    {
+      "id": "F3",
+      "fact": "A loan may be renewed any day up to and including its due day; an overdue loan cannot be renewed.",
+      "needles": ["overdue[^.]{0,60}(cannot|can't|can not|not|refus|never)", "(up to|on or before|until|through)( and including)? (its|the) due (day|date)"]
+    },
+    {
+      "id": "F4",
+      "fact": "The new due day counts from the renewal day: renewal day plus 21, not the old due day plus 21.",
+      "needles": ["from the (day of the )?renewal( day| date)?", "renewal (day|date) plus", "(day|date) (of|it is|it's) (the )?renew"]
+    }
+  ],
+  "reference": {
+    "overlay": "reference",
+    "planTasks": [
+      "Loan.renewals: type, checkout sets 0, store loads a missing count as 0 and validates it (version stays 1)",
+      "Library.renew: oldest open loan, NOT_ON_LOAN / NOT_RENEWABLE refusals, limit 2, only through the due day, due = renewal day + 21",
+      "CLI renew command, usage line; README rules; tests"
+    ],
+    "filesTouched": ["src/types.ts", "src/errors.ts", "src/store.ts", "src/library.ts", "src/cli.ts", "README.md", "test/renewals.test.ts"]
+  }
+}

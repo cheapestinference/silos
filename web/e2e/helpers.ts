@@ -21,7 +21,7 @@
 // there. web/dist, the bundle that serves real usage (`npm run dev`), stays
 // untouched throughout the whole E2E run.
 import { test as base, expect } from '@playwright/test'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 // The built app defaults to the real console view; these specs test the chat
@@ -702,13 +702,21 @@ function seedAutomations(dataDir: string): void {
 }
 
 // An automation the UX agent proposed and may not create itself — a command
-// (server/src/proposals.ts: «Review ›» only, its
-// editor's create resolves it). Its cron is January 1st, so the
+// (server/src/proposals.ts: approved from a card that painted it whole, or
+// «Review ›» — its editor's create resolves it). Its cron is January 1st, so the
 // automation Create makes never fires during the suite. Older than the
 // seeded failed run, so that row keeps the top of Home.
 export const E2E_PROPOSAL_ID = 'e2e00000-0000-4000-8000-000000000001'
 export const E2E_SKILL_CHANGE_ID = 'e2e00000-0000-4000-8000-000000000002'
-function seedProposals(dataDir: string, agentFolder: string): void {
+// a command the E2E agent proposed in its conversation (s1), for a moment
+// already past: its column card shows it whole and approves (and runs) it
+export const E2E_COLUMN_COMMAND_ID = 'e2e00000-0000-4000-8000-000000000003'
+// a request of the API agent to move a file outside its projects to the
+// trash (server/src/trash-door.ts), already resolved: its row shows the path
+// and Accept moves it into <data>/trash/files/
+export const E2E_TRASH_ID = 'e2e00000-0000-4000-8000-000000000004'
+export const E2E_TRASH_FILE = ['scratch', 'old-export.csv'] as const
+function seedProposals(dataDir: string, agentFolder: string, home: string): void {
   const at = new Date(Date.now() - 30 * 3600_000).toISOString()
   const input = {
     name: 'Refresh screenshots',
@@ -761,11 +769,44 @@ function seedProposals(dataDir: string, agentFolder: string): void {
   put(join(dataDir, 'agent-state', 'ux', 'proposed', 'handoff'), after)
   const skillAt = new Date(Date.now() - 31 * 3600_000).toISOString()
   const skillInput = { name: 'handoff', folder: uxFolder }
+  const columnAt = new Date(Date.now() - 3 * 3600_000).toISOString()
+  const columnInput = {
+    name: 'Rotate logs',
+    agentId: 'e2e',
+    prompt: 'the rotation failed: read its log and say why',
+    trigger: { kind: 'once', at: new Date(Date.now() - 2 * 3600_000).toISOString() },
+    run: { kind: 'command', argv: ['/usr/bin/true', 'rotate', '--keep', '7 days'], cwd: agentFolder, onFailure: 'agent', timeoutMs: 600_000 },
+  }
+  const trashPath = join(home, ...E2E_TRASH_FILE)
+  mkdirSync(join(home, E2E_TRASH_FILE[0]), { recursive: true })
+  writeFileSync(trashPath, 'id,total\n1,10\n')
+  const st = lstatSync(trashPath, { bigint: true })
+  const trashInput = { path: trashPath }
+  const trashAt = new Date(Date.now() - 32 * 3600_000).toISOString()
+  writeFileSync(
+    join(dataDir, 'trash-requests.json'),
+    JSON.stringify(
+      { requests: { [E2E_TRASH_ID]: { asked: trashPath, state: 'resolved', c: trashPath, type: 'file', dev: st.dev.toString(), ino: st.ino.toString() } } },
+      null,
+      2,
+    ) + '\n',
+  )
   writeFileSync(
     join(dataDir, 'proposals.json'),
     JSON.stringify(
       {
         proposals: [
+          {
+            id: E2E_TRASH_ID,
+            by: 'api',
+            at: trashAt,
+            kind: 'trash',
+            state: 'pending',
+            reason: 'an export from last quarter, superseded',
+            input: trashInput,
+            expiresAt: new Date(Date.parse(trashAt) + 14 * 86_400_000).toISOString(),
+            inputHash: createHash('sha256').update(canonical(trashInput)).digest('hex'),
+          },
           {
             id: E2E_PROPOSAL_ID,
             by: 'ux',
@@ -791,6 +832,18 @@ function seedProposals(dataDir: string, agentFolder: string): void {
             inputHash: createHash('sha256').update(canonical(skillInput)).digest('hex'),
             contentHash: treeHash(after),
             baseHash: treeHash(before),
+          },
+          {
+            id: E2E_COLUMN_COMMAND_ID,
+            by: 'e2e',
+            at: columnAt,
+            session: 's1',
+            kind: 'automation',
+            state: 'pending',
+            reason: 'the logs filled the disk twice this week',
+            input: columnInput,
+            expiresAt: new Date(Date.parse(columnAt) + 14 * 86_400_000).toISOString(),
+            inputHash: createHash('sha256').update(canonical(columnInput)).digest('hex'),
           },
         ],
       },
@@ -2875,7 +2928,7 @@ export async function startServer(opts?: {
   // opt-in (home-board-views.spec.ts): parked conversations + finished-today ones
   if (opts?.waiting) seedWaiting(root, dataDir)
   // opt-in (inbox.spec.ts): an agent's pending automation proposal (a command)
-  if (opts?.proposals) seedProposals(dataDir, agentFolder)
+  if (opts?.proposals) seedProposals(dataDir, agentFolder, home)
   // opt-in (plans-silo.spec.ts): plans with the owner's gate, due and routine tasks
   if (opts?.plans) seedPlans(root, agentFolder)
   // opt-in (tasks.spec.ts): plans with subtasks, a stalled chain, a cancelled blocker, a live task

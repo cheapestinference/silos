@@ -91,7 +91,7 @@ describe('recipes: the /clear hook emits the release recipe from its file', () =
       child.stdin!.end(JSON.stringify({ session_id: 'n', cwd: '/p/x', source: 'clear', hook_event_name: 'SessionStart' }))
     })
     const says = (title: string, ref: string, slug: string, id: string) =>
-      `This console was working on «${title}» (${ref}). Continue it — or, if you are switching to something else, release it (it goes back to pending; add "state" to say done/blocked/in_review — in_review only with waitingOn naming who reviews it):\n\`\`\`\n${recipeText('release', { slug, id })}\n\`\`\``
+      `This console was working on «${title}» (${ref}). Continue it — or, if you are switching to something else, release it (it goes back to pending; add "state" to say done (with "evidence"), blocked or in_review — in_review only with waitingOn naming who reviews it):\n\`\`\`\n${recipeText('release', { slug, id })}\n\`\`\``
     expect(ctx).toContain(says('Ship & tell | now', 'x#t3', 'tasks', 't3'))
     expect(ctx).toContain(says('Close', 'month-end#t1', 'month-end', 't1'))
     expect(ctx).toContain(says('Other', 'other#t2', 'other', 't2'))

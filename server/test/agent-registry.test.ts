@@ -6,7 +6,7 @@ import { birthFolder } from '../src/birth-project.js'
 import { SILOS_CHECKOUT } from '../src/territory.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentRegistry, mungePath, MASTER_ID } from '../src/agent-registry.js'
+import { AgentRegistry, folderKeyWithin, mungePath, MASTER_ID } from '../src/agent-registry.js'
 
 let reg: AgentRegistry
 let file: string
@@ -16,10 +16,29 @@ beforeEach(() => {
   reg.load()
 })
 
+// the engine turns every character outside [A-Za-z0-9] into '-' and, past
+// 200 characters, keeps 200 plus '-' and a base-36 hash of the path
+const LONG = '/home/user/' + 'deep_folder name/'.repeat(12) + 'acme'
+const LONG_KEY = '-home-user-' + 'deep-folder-name-'.repeat(11) + 'de-xv8q2l'
+
 describe('mungePath', () => {
   it('mirrors the naming of ~/.claude/projects', () => {
     expect(mungePath('/home/user/acme')).toBe('-home-user-acme')
     expect(mungePath('/home/u/x/.claude/worktrees/t')).toBe('-home-u-x--claude-worktrees-t')
+  })
+  it('munges `_`, spaces and any other character, and truncates a long path with its hash', () => {
+    expect(mungePath('/home/user/my_app')).toBe('-home-user-my-app')
+    expect(mungePath('/home/user/my app+1')).toBe('-home-user-my-app-1')
+    expect(mungePath(LONG)).toBe(LONG_KEY)
+    expect(mungePath(`${LONG}/.claude/worktrees/t1`)).toBe(`${LONG_KEY.slice(0, 200)}-hbr9z7`)
+  })
+  it("folderKeyWithin: a folder's own key and its subpaths', long or short, and nothing beside it", () => {
+    expect(folderKeyWithin('-home-user-acme', '/home/user/acme')).toBe(true)
+    expect(folderKeyWithin('-home-user-acme--claude-worktrees-t', '/home/user/acme')).toBe(true)
+    expect(folderKeyWithin('-home-user-acmex', '/home/user/acme')).toBe(false)
+    expect(folderKeyWithin(LONG_KEY, LONG)).toBe(true)
+    expect(folderKeyWithin(mungePath(`${LONG}/.claude/worktrees/t1`), `${LONG}/.claude/worktrees`)).toBe(true)
+    expect(folderKeyWithin(mungePath(`${LONG}/.claude/worktrees/t1`), '/home/user/other')).toBe(false)
   })
 })
 
@@ -200,6 +219,10 @@ describe('classify', () => {
   it('a worktree under the project falls into the project', () => expect(reg.classify(m('/home/u/ci/.claude/worktrees/t', ['builder-x'])).id).toBe('builder'))
   it('cwd with no project -> master', () => expect(reg.classify(m('/tmp/other-thing')).id).toBe(MASTER_ID))
   it('with no cwd, uses an exact munged match', () => expect(reg.classify(m(null, [], '-home-u-ci')).id).toBe('writer'))
+  it("with no cwd, a long folder with `_` and spaces matches by the engine's truncated name", () => {
+    reg.create({ id: 'deep', name: 'Deep', folder: LONG })
+    expect(reg.classify(m(null, [], LONG_KEY)).id).toBe('deep')
+  })
   it('an archived agent does not classify', () => {
     reg.archive('silos')
     expect(reg.classify(m('/home/u/ci/dashboard/x')).id).toBe('writer')

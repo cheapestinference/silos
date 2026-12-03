@@ -447,7 +447,7 @@ describe('PATCH /api/agents/:id — proactive', () => {
   })
   it('its 400s in their words; its defaults (5 a day, with its tools)', async () => {
     expect((await patch('/api/agents/x', { heartbeat: short, proactive: { perDay: 0 } })).json().error).toBe(
-      'proactive.perDay must be a whole number from 1 to 50 — or leave it out for the default (5)',
+      'proactive.perDay must be a whole number (1 or more) — or leave it out for the default (5)',
     )
     expect((await patch('/api/agents/x', { heartbeat: short, proactive: { perDay: 2.5 } })).statusCode).toBe(400)
     expect((await patch('/api/agents/x', { heartbeat: short, proactive: { tools: 'yes' } })).json().error).toBe('proactive.tools must be true or false')
@@ -532,5 +532,113 @@ describe('PATCH /api/agents/:id — proactive', () => {
   it('a rename of a proactive agent is no proactive transition (nothing re-judged)', async () => {
     await patch('/api/agents/x', { heartbeat: short, proactive: {} })
     expect((await patch('/api/agents/x', { name: 'Xavier' })).statusCode).toBe(200)
+  })
+})
+
+describe("GET/PATCH /api/limits: the owner's, by place", () => {
+  it('the owner sets a place and reads the cascade with where each value comes from; null follows again; a bearer hears 403', async () => {
+    const folder = mkFolder('books')
+    registry.create({ id: 'builder', name: 'Builder', folder })
+    const task = `folder:${folder}/launch/tasks/t1`
+    expect((await patch('/api/limits', { place: { kind: 'project', folder }, set: { turnMinutesOwn: 60 } })).statusCode).toBe(200)
+    const set = await patch('/api/limits', { place: { kind: 'task', task }, set: { turnMinutes: 15 } })
+    expect(set.json().here).toEqual({ place: { kind: 'task', task }, values: { turnMinutes: 15 } })
+    const read = await app.inject({ method: 'GET', url: `/api/limits?agent=builder&task=${encodeURIComponent(task)}` })
+    expect(read.json().resolved).toMatchObject({
+      turnMinutesAsked: { value: 15, from: 'task' },
+      turnMinutesOwn: { value: 15, from: 'task' },
+      ownTurnsPerDay: { value: 10, from: 'default' },
+    })
+    await patch('/api/limits', { place: { kind: 'task', task }, set: { turnMinutes: null } })
+    const after = await app.inject({ method: 'GET', url: `/api/limits?agent=builder&task=${encodeURIComponent(task)}` })
+    // the task's project is read from its key
+    expect(after.json().resolved).toMatchObject({ turnMinutesOwn: { value: 60, from: 'project' }, turnMinutesAsked: { value: 'none', from: 'default' } })
+    const bad = await patch('/api/limits', { place: { kind: 'task', task }, set: { ownTurnsPerDay: 3 } })
+    expect(bad.statusCode).toBe(400)
+    expect(bad.json().error).toBe("a task takes only turnMinutes and shellMinutes: a day's count is its agent's")
+    for (const r of [
+      await app.inject({ method: 'GET', url: '/api/limits?agent=builder', headers: bearer('builder') }),
+      await app.inject({
+        method: 'PATCH',
+        url: '/api/limits',
+        payload: { place: { kind: 'agent', agent: 'builder' }, set: { turnMinutesOwn: 'none' } },
+        headers: bearer('builder'),
+      }),
+    ]) {
+      expect(r.statusCode).toBe(403)
+      expect(r.json().error).toBe("the limits are the owner's")
+    }
+  })
+
+  it('each read says what clearing the narrowest place returns to (wider), and a PATCH resolves over the chain its query completes', async () => {
+    const folder = mkFolder('books')
+    registry.create({ id: 'builder', name: 'Builder', folder })
+    const task = `folder:${folder}/launch/tasks/t1`
+    await patch('/api/limits', { place: { kind: 'global' }, set: { turnMinutesOwn: 45 } })
+    await patch('/api/limits', { place: { kind: 'agent', agent: 'builder' }, set: { turnMinutesAsked: 120 } })
+    await patch('/api/limits', { place: { kind: 'task', task }, set: { turnMinutes: 'none' } })
+    const read = (await app.inject({ method: 'GET', url: `/api/limits?agent=builder&task=${encodeURIComponent(task)}` })).json()
+    expect(read.resolved).toMatchObject({ turnMinutesAsked: { value: 'none', from: 'task' }, turnMinutesOwn: { value: 'none', from: 'task' } })
+    expect(read.wider).toMatchObject({ turnMinutesAsked: { value: 120, from: 'agent' }, turnMinutesOwn: { value: 45, from: 'global' } })
+    // the agent's place: its wider is its project › global
+    const ag = (await app.inject({ method: 'GET', url: '/api/limits?agent=builder' })).json()
+    expect(ag.wider.turnMinutesAsked).toEqual({ value: 'none', from: 'default' })
+    // global's wider is the defaults
+    const gl = (await app.inject({ method: 'GET', url: '/api/limits' })).json()
+    expect(gl.wider.turnMinutesOwn).toEqual({ value: 30, from: 'default' })
+    expect(gl.class).toBeNull()
+    // a task's PATCH with ?agent= resolves over task › agent › project › global
+    const cleared = (
+      await app.inject({ method: 'PATCH', url: '/api/limits?agent=builder', payload: { place: { kind: 'task', task }, set: { turnMinutes: null } } })
+    ).json()
+    expect(cleared.resolved.turnMinutesAsked).toEqual({ value: 120, from: 'agent' })
+  })
+
+  it("an automation's read completes its agent from the automation and names its turn's class", async () => {
+    const folder = mkFolder('books')
+    registry.create({ id: 'builder', name: 'Builder', folder })
+    automations.create({
+      id: 'nightly',
+      name: 'Nightly',
+      agentId: 'builder',
+      prompt: 'p',
+      trigger: { kind: 'cron', expr: '0 3 * * *' },
+      thread: { mode: 'new' },
+      approval: false,
+      keepAlive: false,
+      paused: false,
+    } as never)
+    automations.create({
+      id: 'mine',
+      name: 'Mine',
+      agentId: 'builder',
+      origin: 'self',
+      prompt: 'p',
+      trigger: { kind: 'cron', expr: '0 4 * * *' },
+      thread: { mode: 'new' },
+      approval: false,
+      keepAlive: false,
+      paused: false,
+    } as never)
+    await patch('/api/limits', { place: { kind: 'project', folder }, set: { turnMinutesAsked: 90 } })
+    const set = (await patch('/api/limits', { place: { kind: 'automation', automation: 'nightly' }, set: { turnMinutes: 20 } })).json()
+    expect(set.wider.turnMinutesAsked).toEqual({ value: 90, from: 'project' })
+    const read = (await app.inject({ method: 'GET', url: '/api/limits?automation=nightly' })).json()
+    expect(read.here).toEqual({ place: { kind: 'automation', automation: 'nightly' }, values: { turnMinutes: 20 } })
+    expect(read.class).toBe('asked')
+    expect(read.wider.turnMinutesAsked).toEqual({ value: 90, from: 'project' })
+    expect((await app.inject({ method: 'GET', url: '/api/limits?automation=mine' })).json().class).toBe('own')
+    const denied = await app.inject({ method: 'GET', url: '/api/limits?automation=nightly', headers: bearer('builder') })
+    expect(denied.statusCode).toBe(403)
+  })
+
+  it("the agent page's two knobs live at the agent's place: PATCH /api/agents writes there, the roster reads them back", async () => {
+    registry.create({ id: 'builder', name: 'Builder', folder: mkFolder('builder') })
+    expect((await patch('/api/agents/builder', { ownTurnsPerDay: 4, unattendedSpendPerDay: 7 })).statusCode).toBe(200)
+    const lim = await app.inject({ method: 'GET', url: '/api/limits?agent=builder' })
+    expect(lim.json().here.values).toEqual({ ownTurnsPerDay: 4, ownSpendPerDay: 7 })
+    expect(registry.get('builder')).not.toHaveProperty('ownTurnsPerDay')
+    const roster = (await app.inject({ method: 'GET', url: '/api/agents' })).json().agents.find((a: { id: string }) => a.id === 'builder')
+    expect(roster).toMatchObject({ ownTurnsPerDay: 4, unattendedSpendPerDay: 7 })
   })
 })

@@ -3,11 +3,15 @@
 // /usage reads (GET api.anthropic.com/api/oauth/usage, beta oauth-2025-04-20).
 //
 // Read-only on the account: the access token is READ from the account's
-// .credentials.json and never refreshed nor written (refresh tokens rotate —
+// .credentials.json — on macOS, where Claude Code keeps the login in the
+// login Keychain instead, from its Keychain item through /usr/bin/security
+// (keychainService below) — and never refreshed nor written (refresh tokens rotate —
 // Silos refreshing would race the CLI and could log the owner out). An
 // expired token = the last good reading, marked stale; the next claude that
 // runs on the account refreshes it. Undocumented endpoint: parsing is
 // tolerant, an unknown shape reads as "unavailable", never a guess.
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -97,15 +101,34 @@ interface Credentials {
   expiresAt: number | null
 }
 
-function readCredentials(configDir: string): Credentials | null {
+function parseCredentials(text: string): Credentials | null {
   try {
-    const raw = JSON.parse(readFileSync(join(configDir, '.credentials.json'), 'utf8')) as { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } }
+    const raw = JSON.parse(text) as { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } }
     const token = raw.claudeAiOauth?.accessToken
     if (typeof token !== 'string' || token === '') return null
     return { token, expiresAt: num(raw.claudeAiOauth?.expiresAt) }
   } catch {
     return null
   }
+}
+
+/** The Keychain item Claude Code keeps an account's login in on macOS:
+ *  `Claude Code-credentials` for the machine's own (no CLAUDE_CONFIG_DIR),
+ *  suffixed with the first 8 hex of the config dir's SHA-256 for an account
+ *  of its own dir. Read off the engine's items; a name that finds nothing
+ *  reads as "unavailable", never as signed out. */
+export function keychainService(configDir: string, isDefault: boolean): string {
+  return isDefault ? 'Claude Code-credentials' : `Claude Code-credentials-${createHash('sha256').update(configDir).digest('hex').slice(0, 8)}`
+}
+
+/** `security find-generic-password -s <service> -w`: the item's secret, or
+ *  null (no item, no `security`, a timeout). Never logged. */
+export function readKeychain(service: string): Promise<string | null> {
+  return new Promise((done) => {
+    execFile('/usr/bin/security', ['find-generic-password', '-s', service, '-w'], { timeout: 5_000, killSignal: 'SIGKILL' }, (err, stdout) =>
+      done(err ? null : String(stdout).trim() || null),
+    )
+  })
 }
 
 export interface PlanUsageDeps {
@@ -119,6 +142,10 @@ export interface PlanUsageDeps {
   // bars at all — a failure is meant to show the last good one, stale.
   // Absent (tests): memory only, as before.
   cacheFile?: string
+  // where a login lives that is no file (macOS: the Keychain). Defaults:
+  // process.platform and readKeychain; tests inject both.
+  platform?: NodeJS.Platform
+  keychain?: (service: string) => Promise<string | null>
 }
 
 interface Entry {
@@ -177,7 +204,7 @@ export class PlanUsageService {
     if (e.reading && this.now() < e.until) return e.reading
     if (e.inflight) return e.inflight
     const entry = e
-    entry.inflight = this.read(dir, entry).finally(() => {
+    entry.inflight = this.read(dir, providerId === 'default', entry).finally(() => {
       entry.inflight = null
     })
     return entry.inflight
@@ -195,13 +222,29 @@ export class PlanUsageService {
     return e.good ? { ...e.good, stale: true } : { ok: false, at: this.now(), reason, ...(detail ? { detail } : {}) }
   }
 
-  private async read(dir: string, e: Entry): Promise<PlanUsage> {
+  // the account's login: its .credentials.json, else (macOS) its Keychain
+  // item. `inKeychain`: the file is absent on a machine that keeps logins
+  // in the Keychain — nothing found there is no proof of a signed-out account.
+  private async credentials(dir: string, isDefault: boolean): Promise<{ creds: Credentials | null; inKeychain: boolean }> {
+    let text: string | null = null
+    try {
+      text = readFileSync(join(dir, '.credentials.json'), 'utf8')
+    } catch {
+      /* no file */
+    }
+    if (text !== null) return { creds: parseCredentials(text), inKeychain: false }
+    if ((this.deps.platform ?? process.platform) !== 'darwin') return { creds: null, inKeychain: false }
+    const secret = await (this.deps.keychain ?? readKeychain)(keychainService(dir, isDefault))
+    return { creds: secret === null ? null : parseCredentials(secret), inKeychain: true }
+  }
+
+  private async read(dir: string, isDefault: boolean, e: Entry): Promise<PlanUsage> {
+    const { creds, inKeychain } = await this.credentials(dir, isDefault)
     const now = this.now()
-    const creds = readCredentials(dir)
     let out: PlanUsage
     let ttl = FRESH_MS
     if (!creds) {
-      out = { ok: false, at: now, reason: 'not-logged-in' }
+      out = inKeychain ? this.fallback(e, 'unavailable', 'no Keychain login found for this account') : { ok: false, at: now, reason: 'not-logged-in' }
     } else if (creds.expiresAt !== null && creds.expiresAt <= now) {
       out = this.fallback(e, 'token-expired')
       ttl = 30_000 // re-read the file soon: a running claude refreshes it

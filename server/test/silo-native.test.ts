@@ -414,7 +414,7 @@ describe('builtin — comes with Silos', () => {
     expect(installer.installBuiltins().find((o) => o.id === 'plans')).toMatchObject({
       id: 'plans',
       outcome: 'installed',
-      says: expect.stringMatching(/^Silos installed Plans 0\.8\.2 — comes with Silos · .*off: pulse$/),
+      says: expect.stringMatching(/^Silos installed Plans 0\.8\.4 — comes with Silos · .*off: pulse$/),
     })
     expect(operator.get('plans')).toMatchObject({ decision: 'approved', provenance: 'builtin', slotsOff: ['pulse'] })
     expect(registry.get('plans')!.status).toMatchObject({ state: 'active', slots: { off: ['pulse'] } })
@@ -454,7 +454,7 @@ describe('builtin — comes with Silos', () => {
       conventions: [],
     })
     const out = installer.installBuiltins().find((o) => o.id === 'plans')!
-    expect(readFileSync(join(base, 'data/silos/registry/plans/silo.json'), 'utf8')).toContain('"version": "0.8.2"')
+    expect(readFileSync(join(base, 'data/silos/registry/plans/silo.json'), 'utf8')).toContain('"version": "0.8.4"')
     expect(readFileSync(join(base, 'data/silos/conventions/project%3Aplans/journal.jsonl'), 'utf8').startsWith(old)).toBe(true)
     expect(out).toMatchObject({
       outcome: 'installed',

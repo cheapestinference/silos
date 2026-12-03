@@ -2,9 +2,21 @@
 // owner can still write into while the turn runs (the SDK's streaming input:
 // prompt: AsyncIterable<SDKUserMessage>). The first message is the turn's
 // text; a later push is delivered at the turn's next step (priority 'next'),
-// as a console delivers what is typed while it works. The stream ends when
-// the turn does (close): the process then sees its input end and exits, so
-// a turn stays one turn. A push after close is refused — the caller queues it.
+// as a console delivers what is typed while it works. The stream ends at the
+// turn's first `result` (close); a push after close is refused — the caller
+// queues it. That is not a guarantee of one engine turn: a push that lands
+// when the turn has no step left is answered by the engine as a second turn
+// of its own, with a second `result`, before the process exits (measured on
+// Claude Code 2.1.332 and 2.1.333 — t61, F3).
+//
+// Whose words (t61, R1): this channel carries only what the owner sent by
+// their own gesture — typed words, or a pick Silos put into words — never
+// text Silos or an agent originates. Every message it yields is exactly
+// {type, message:{role, content}, parent_tool_use_id} plus priority 'next' on
+// a push: no isSynthetic, no origin, no shouldQuery. A relay of someone
+// else's text into a running turn is a verb of its own that always marks
+// isSynthetic — never this push with an option (the rules: docs/architecture.md,
+// «Steering a chat turn»).
 
 export interface StreamedUserMessage {
   type: 'user'

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { SessionMeta, TranscriptTurn, SessionContext, DiskSubagent } from './types.js'
+import type { SessionMeta, TranscriptTurn, SessionContext, DiskSubagent, ServedAtStart } from './types.js'
 import { isFileBacked, type HarnessReader, type SessionToolCalls, type UsageRecord } from './harnesses/contract.js'
 
 // The one index the server talks to: a neutral merger of harness readers.
@@ -151,6 +151,28 @@ export class SessionIndex extends EventEmitter {
 
   getMeta(folder: string, id: string): SessionMeta | null {
     return this.readerFor(id).getMeta(folder, id)
+  }
+
+  // One conversation's served skills (HarnessReader.servedOf) — cheap, no
+  // copy of the whole context. null: none recorded, or an engine with none.
+  servedOf(folder: string, id: string): ServedAtStart | null {
+    const r = this.readerFor(id)
+    return r.servedOf ? r.servedOf(folder, id) : null
+  }
+
+  // Every name any conversation ever listed as served by an MCP server, over
+  // every reader that answers (HarnessReader.servedSkillNames), kept until
+  // one of their revisions moves (the key fallbackRows() computes).
+  private served: { key: string; names: ReadonlySet<string> } | null = null
+  servedSkillNames(): ReadonlySet<string> {
+    const rev = this.fallback.revision?.()
+    const versioned = this.readers.map((r) => r.revision?.())
+    const key = rev === undefined || versioned.some((v) => v === undefined) ? null : `${rev}|${this.readers.length}|${versioned.join(',')}`
+    if (key !== null && this.served?.key === key) return this.served.names
+    const names = new Set<string>()
+    for (const r of [this.fallback, ...this.readers]) for (const n of r.servedSkillNames?.() ?? []) names.add(n)
+    if (key !== null) this.served = { key, names }
+    return names
   }
 
   // Conversation context — always cheap: state the reader already

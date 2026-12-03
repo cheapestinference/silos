@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeTrim, NO_TRIM } from '../src/lib/active-trim'
+import { activeTrim, NO_TRIM, steeredStillPending } from '../src/lib/active-trim'
 import type { Turn } from '../src/lib/types'
 
 function turn(partial: Partial<Turn> & Pick<Turn, 'index' | 'role' | 'text'>): Turn {
@@ -72,5 +72,41 @@ describe('activeTrim (a live transcript with no echo)', () => {
       turn({ index: 2, role: 'assistant', text: 'Continuing.' }),
     ]
     expect(activeTrim(turns, 'hello', 'Continuing. and more').chars).toBe('Continuing.'.length)
+  })
+})
+
+// t61: the owner's messages absorbed mid-turn come back as interjection turns
+describe('interjections in a live turn', () => {
+  const live = [
+    turn({ index: 0, role: 'user', text: 'hello' }),
+    turn({ index: 1, role: 'assistant', text: 'First.' }),
+    turn({ index: 2, role: 'user', text: 'also the tests', interjection: true }),
+    turn({ index: 3, role: 'assistant', text: '', tools: ['Bash'] }),
+    turn({ index: 4, role: 'assistant', text: 'Second.' }),
+  ]
+
+  it('activeTrim finds the echo past an interjection and trims as without it', () => {
+    expect(activeTrim(live, 'hello', 'First.\n\nSecond. and more')).toEqual({ chars: 'First.\n\nSecond.'.length, tools: 1, echoed: true })
+  })
+
+  it('a steered message is hidden once its interjection is in the turns (delta or full load alike)', () => {
+    expect(steeredStillPending(live, 'hello', ['also the tests'])).toEqual([])
+    expect(steeredStillPending(live, 'hello', ['also the tests  \n'])).toEqual([]) // the web keeps it as typed, the server trims
+  })
+
+  it('a different text, or the same text steered twice with one turn, stays', () => {
+    expect(steeredStillPending(live, 'hello', ['something else'])).toEqual(['something else'])
+    expect(steeredStillPending(live, 'hello', ['also the tests', 'also the tests'])).toEqual(['also the tests'])
+  })
+
+  it("an interjection before the echo (an earlier turn's) hides nothing; no echo hides nothing", () => {
+    const earlier = [
+      turn({ index: 0, role: 'user', text: 'old ask' }),
+      turn({ index: 1, role: 'user', text: 'also the tests', interjection: true }),
+      turn({ index: 2, role: 'assistant', text: 'ok' }),
+      turn({ index: 3, role: 'user', text: 'hello' }),
+    ]
+    expect(steeredStillPending(earlier, 'hello', ['also the tests'])).toEqual(['also the tests'])
+    expect(steeredStillPending(live, 'not the echo', ['also the tests'])).toEqual(['also the tests'])
   })
 })

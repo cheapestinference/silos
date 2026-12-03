@@ -36,4 +36,15 @@ describe('Silos never types into a console', () => {
       .sort()
     expect(naming).toEqual(ALLOWED)
   })
+
+  // t61: the same rule for a running chat turn. `steer` pushes user-role text
+  // into it, read by the engine as the owner's own words — only the owner's
+  // gesture may reach it (input-channel.ts). A new caller is a new decision.
+  it('only the chat route, the chat service, the engine contract and the Claude Code headless name steer', () => {
+    const naming = files(SRC)
+      .filter((f) => codeWords(readFileSync(f, 'utf8'), f).includes('steer'))
+      .map((f) => relative(SRC, f))
+      .sort()
+    expect(naming).toEqual(['chat-service.ts', 'harnesses/claude-code/headless.ts', 'harnesses/contract.ts', 'routes/chat.ts'])
+  })
 })

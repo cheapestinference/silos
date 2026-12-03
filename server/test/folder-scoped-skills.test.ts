@@ -16,7 +16,8 @@ import { SessionStore } from '../src/session-store.js'
 import { NativeStore } from '../src/native-store.js'
 import { ChatService } from '../src/chat-service.js'
 import { ExecService } from '../src/exec-service.js'
-import { CompleteService } from '../src/complete-service.js'
+import { CompleteService, servedSkillsOf } from '../src/complete-service.js'
+import type { ServedSeam } from '../src/folder-loads.js'
 import { PrefsStore } from '../src/prefs-store.js'
 import { MemoryService } from '../src/memory-service.js'
 import { ContextService } from '../src/context-service.js'
@@ -151,6 +152,142 @@ describe('folder-scoped skills — the project page asks about the folder itself
     expect((await get(`/api/folders/${enc(F)}/skills-catalog`, bearer)).statusCode).toBe(403)
     expect((await post(`/api/folders/${enc(F)}/skills/f-skill/hold`, bearer)).statusCode).toBe(403)
     expect(existsSync(join(F, '.claude', 'skills', 'f-skill'))).toBe(true)
+  })
+})
+
+describe('skills MCP servers serve, through the routes (t62)', () => {
+  it('T13 both catalogs carry them; Started with and ?served=0 never ask; a switch clears the cache; position refuses', async () => {
+    const data = join(base, 'data-served')
+    const home = join(base, 'home')
+    mkdirSync(join(home, '.claude'), { recursive: true })
+    mkdirSync(join(data, 'trash'), { recursive: true })
+    const S = join(base, 'served-proj')
+    mkdirSync(S, { recursive: true })
+    writeFileSync(join(S, '.mcp.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs-mcp' } } }))
+    const folderDir = join(root, mungePath(S))
+    mkdirSync(folderDir, { recursive: true })
+    const head = 'Skills:\n\n- local-one: A local skill.'
+    writeFileSync(
+      join(folderDir, 'c1.jsonl'),
+      [
+        {
+          type: 'attachment',
+          timestamp: '2026-11-30T10:00:00.000Z',
+          entrypoint: 'cli',
+          cwd: S,
+          attachment: {
+            type: 'skill_listing',
+            isInitial: true,
+            contentWithoutServedSkills: head,
+            content: `${head}\n- docs:pdf: Read PDFs.`,
+            names: ['local-one', 'docs:pdf'],
+          },
+        },
+        { type: 'user', timestamp: '2026-11-30T10:00:01.000Z', cwd: S, message: { role: 'user', content: 'hello' } },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join('\n') + '\n',
+    )
+    const index = claudeSessionIndex(root, join(data, 'cache.json'))
+    await index.init()
+    const reg = new AgentRegistry(join(data, 'agents.json'))
+    reg.load()
+    reg.create({ id: 'reader', name: 'Reader', folder: S })
+    const seam: ServedSeam = {}
+    let catalogAsks = 0
+    const complete = new CompleteService(
+      reg,
+      index,
+      join(home, '.claude', 'skills'),
+      (f) => heldSkills(data, f),
+      () => ({ claudePlugins: false }),
+      plugin,
+      undefined,
+      undefined,
+      undefined,
+      (a, c) => {
+        catalogAsks++
+        return servedSkillsOf(seam, index, a, c)
+      },
+    )
+    const srv = buildServer({
+      index,
+      registry: reg,
+      native: new NativeStore(join(data, 'native.json')),
+      chat: new ChatService({
+        registry: reg,
+        native: new NativeStore(join(data, 'native2.json')),
+        queryFn: () => {
+          throw new Error('no sdk')
+        },
+      }),
+      store: new SessionStore(root, data),
+      exec: new ExecService(reg),
+      complete,
+      servedSeam: seam,
+      prefs: new PrefsStore(data),
+      memory: new MemoryService(root, data, reg),
+      context: new ContextService(),
+      token: 't0k',
+      liveMs: 120_000,
+      agentTokens: new AgentTokens(data),
+      pluginSkillsDir: plugin,
+      dataDir: data,
+      home,
+    })
+    asOwner(srv, 't0k')
+    try {
+      const fill = seam.loads!
+      let seamAsks = 0
+      seam.loads = (f) => {
+        seamAsks++
+        return fill(f)
+      }
+      const served = (r: { json(): unknown }): string[] =>
+        (r.json() as { skills: (Entry & { source?: string })[] }).skills.filter((e) => e.source === 'mcp').map((e) => e.name)
+      const page = () => srv.inject({ method: 'GET', url: `/api/folders/${enc(S)}/skills-catalog`, headers: LOCAL })
+      expect(served(await page())).toEqual(['docs:pdf'])
+      expect(served(await srv.inject({ method: 'GET', url: '/api/agents/reader/skills-catalog', headers: LOCAL }))).toEqual(['docs:pdf'])
+      // Settings › Skills: ?served=0 — no entry, the seam never asked
+      seamAsks = 0
+      expect(served(await srv.inject({ method: 'GET', url: '/api/agents/reader/skills-catalog?served=0', headers: LOCAL }))).toEqual([])
+      expect(seamAsks).toBe(0)
+      // Started with's own catalog read does not ask for served entries
+      catalogAsks = 0
+      await srv.inject({ method: 'GET', url: `/api/sessions/${mungePath(S)}/c1/started-with`, headers: LOCAL })
+      expect(catalogAsks).toBe(0)
+      // position: refused, nothing written
+      const pos = await srv.inject({
+        method: 'POST',
+        url: `/api/folders/${enc(S)}/skills/docs:pdf/position`,
+        headers: LOCAL,
+        payload: { to: 'off', from: 'personal' },
+      })
+      expect(pos.statusCode).toBe(400)
+      expect(existsSync(join(S, '.claude', 'settings.local.json'))).toBe(false)
+      // the switch turns the server off: the next catalog has no entry (the cache was cleared)
+      const off = await srv.inject({
+        method: 'POST',
+        url: `/api/folders/${enc(S)}/loads/switch`,
+        headers: LOCAL,
+        payload: { key: 'mcp:project:docs', to: 'off' },
+      })
+      expect(off.statusCode).toBe(200)
+      expect(served(await page())).toEqual([])
+      // back on by hand (no route): the cache still says off; a machine switch clears it
+      writeFileSync(join(S, '.claude', 'settings.local.json'), '{}')
+      expect(served(await page())).toEqual([])
+      const machine = await srv.inject({
+        method: 'POST',
+        url: '/api/loads/machine',
+        headers: LOCAL,
+        payload: { engine: 'claude-code', origin: 'plugins', to: 'on' },
+      })
+      expect(machine.statusCode).toBe(200)
+      expect(served(await page())).toEqual(['docs:pdf'])
+    } finally {
+      await srv.close()
+    }
   })
 })
 

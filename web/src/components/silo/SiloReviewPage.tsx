@@ -41,8 +41,16 @@ import {
 import { relTime } from '../../lib/rel-time'
 import type { SiloConsequences } from '../../lib/types'
 import { LookPair } from './SiloLook'
+import { ConductUnits } from './SiloConduct'
 
 const sentence = (x: string): string => x.charAt(0).toUpperCase() + x.slice(1)
+
+// the owner's pick for each conduct slot another silo fills — «keep» unless
+// changed; nothing is sent when nothing clashes
+function conductPicks(c: SiloConsequences, picks: Record<string, 'use' | 'keep'>): { conduct?: Record<string, 'use' | 'keep'> } {
+  const clashing = (c.derived.conduct ?? []).filter((u) => u.clash)
+  return clashing.length > 0 ? { conduct: Object.fromEntries(clashing.map((u) => [u.slot, picks[u.slot] ?? u.clash!.default])) } : {}
+}
 
 function SectionLabel({ children }: { children: string }) {
   return (
@@ -176,6 +184,8 @@ export function SiloReviewPage({ siloId }: { siloId: string }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [rejected, setRejected] = useState<{ name: string; reason: string | null; told: string | null } | null>(null)
+  // the owner's pick per conduct slot another silo fills («keep» unless chosen)
+  const [picks, setPicks] = useState<Record<string, 'use' | 'keep'>>({})
   const seq = useRef(0)
 
   // the consequences for a binding (null = Silos' own proposal). Answers
@@ -223,6 +233,7 @@ export function SiloReviewPage({ siloId }: { siloId: string }) {
         producers: chosen,
         automation: automation && c.derived.proposedAutomation !== null,
         slotsOff: c.derived.slots.filter((s) => s.off === true).map((s) => s.slot),
+        ...conductPicks(c, picks),
       })
       await loadSilos()
       // the dialog is done: back to the silo's page if that is where it was
@@ -383,6 +394,24 @@ export function SiloReviewPage({ siloId }: { siloId: string }) {
                       <LookPair siloId={c.id} decl={{ name: c.derived.look.name, light: c.derived.look.light, dark: c.derived.look.dark }} values />
                     </div>
                   ) : null}
+                </section>
+              ) : null}
+
+              {/* what it tells your agents (spec.conduct): who reads it,
+                  the full words, what they replace, their size — and the
+                  owner's pick when another silo already says it */}
+              {c.derived.conduct && c.derived.conduct.length > 0 ? (
+                <section className="mt-7" aria-label="What it tells your agents" data-testid="silo-review-conduct">
+                  <SectionLabel>What it tells your agents</SectionLabel>
+                  <div className="mt-3 max-w-[62ch]">
+                    <ConductUnits
+                      units={c.derived.conduct}
+                      mode="review"
+                      nameOf={(id) => agents.find((a) => a.id === id)?.name ?? id}
+                      picks={picks}
+                      onPick={(slot, v) => setPicks((p) => ({ ...p, [slot]: v }))}
+                    />
+                  </div>
                 </section>
               ) : null}
 

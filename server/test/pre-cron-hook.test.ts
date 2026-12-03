@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -131,6 +131,26 @@ describe('pre-cron.sh — python3 is missing: allow, one line on stderr', () => 
     expect(r.decision).toBe('allow')
     expect(r.stderr.trim().split('\n')).toHaveLength(1)
     expect(r.stderr).toMatch(/python3 is not installed/)
+  })
+  // macOS without the Command Line Tools: /usr/bin/python3 is a stub that
+  // opens an install dialog — the hook must not run it
+  function macPath(toolsInstalled: boolean): string {
+    const bin = mkdtempSync(join(tmpdir(), 'deck-mac-'))
+    writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 })
+    writeFileSync(join(bin, 'xcode-select'), `#!/bin/sh\nexit ${toolsInstalled ? 0 : 2}\n`, { mode: 0o755 })
+    return `${bin}:/usr/bin:/bin`
+  }
+  it.skipIf(!existsSync('/usr/bin/python3'))(
+    'macOS: the /usr/bin/python3 stub without the Command Line Tools counts as no python3, and is never run',
+    async () => {
+      const r = await run(call({ recurring: true }), { ...AGENT, PATH: macPath(false) })
+      expect(r.decision).toBe('allow')
+      expect(r.stderr).toMatch(/python3 is not installed/)
+    },
+  )
+  it.skipIf(!existsSync('/usr/bin/python3'))('macOS: with the Command Line Tools /usr/bin/python3 is the real one and the gate works', async () => {
+    const r = await run(call({ recurring: true }), { ...AGENT, PATH: macPath(true) })
+    expect(r.decision).toBe('deny')
   })
   it("curl is not needed: the probe for a Silos is Python's", async () => {
     const r = await run(call({ durable: true }), { SILOS_API: NOWHERE, PATH: pathWith(['cat', 'grep', 'dirname', 'python3']) })

@@ -20,6 +20,7 @@ import { MASTER_ID } from '../lib/constants'
 import { automationsPageView } from '../lib/automations-signal'
 import { agentInPlay, openCheckIn, PAUSED_BEAT_WORDS } from '../lib/beat-home'
 import { isBeatAutomation } from '../lib/automations-signal'
+import { isEnded } from '../lib/automations'
 import { openAgentControl } from './agent/doors'
 import { AutomationsList } from './AutomationsList'
 import { FacetBar } from './FacetBar'
@@ -268,8 +269,12 @@ function AutomationsFacts({ agentId }: { agentId: string | undefined }) {
   const all = useStore((s) => s.automations)
   const agents = useStore((s) => s.agents)
   const view = useMemo(() => automationsPageView(all, agentId, (id) => agentInPlay(agents, id)), [all, agentId, agents])
+  const nowTick = useStore((s) => s.nowTick)
+  const liveIds = useStore((s) => s.automationsLive)
   const listed = view.listed
-  const paused = listed.filter((a) => a.paused).length
+  // an ended once is neither armed nor paused: counted on its own
+  const ended = listed.filter((a) => isEnded(a, nowTick, liveIds[a.id] !== undefined)).length
+  const paused = listed.filter((a) => a.paused).length - ended
   const month = listedMonthTokens(listed)
   if (listed.length === 0) return <span>{view.beatAgentIds.length > 0 || view.pausedBeatAgentIds.length > 0 ? 'Only heartbeats' : 'No automations yet'}</span>
   return (
@@ -280,13 +285,21 @@ function AutomationsFacts({ agentId }: { agentId: string | undefined }) {
       <span aria-hidden="true" className="text-ink-3">
         ·
       </span>
-      <span className="shrink-0">{listed.length - paused} armed</span>
+      <span className="shrink-0">{listed.length - paused - ended} armed</span>
       {paused > 0 ? (
         <>
           <span aria-hidden="true" className="text-ink-3">
             ·
           </span>
           <span className="shrink-0">{paused} paused</span>
+        </>
+      ) : null}
+      {ended > 0 ? (
+        <>
+          <span aria-hidden="true" className="text-ink-3">
+            ·
+          </span>
+          <span className="shrink-0">{ended} ended</span>
         </>
       ) : null}
       {/* what the rows below spent this month, summed (the owner's read) */}

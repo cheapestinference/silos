@@ -69,7 +69,16 @@ function mergeParts(parts: StartedWithPart[]): StartedWithPart[] {
     const plugin = p.kind === 'mcp' ? p.group : undefined
     const k = `${p.owner}|${p.kind}|${p.kind === 'skills' || p.kind === 'agents' || p.kind === 'deferred' ? (p.group ?? '') : (plugin ?? p.label)}`
     const prev = out.get(k)
-    if (prev) out.set(k, { ...prev, chars: prev.chars + p.chars, tokens: prev.tokens + p.tokens, ref: prev.ref ?? p.ref, n: (prev.n ?? 1) + 1 })
+    const silos = [...(prev?.silos ?? []), ...(p.silos ?? [])].filter((x, i, all) => all.findIndex((y) => y.id === x.id) === i)
+    if (prev)
+      out.set(k, {
+        ...prev,
+        chars: prev.chars + p.chars,
+        tokens: prev.tokens + p.tokens,
+        ref: prev.ref ?? p.ref,
+        n: (prev.n ?? 1) + 1,
+        ...(silos.length > 0 ? { silos } : {}),
+      })
     else out.set(k, { ...p, n: 1 })
   }
   return [...out.values()].map(({ n, ...p }) =>
@@ -415,6 +424,24 @@ export function StartedWithBlock({
                         </span>
                         <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-ink-3">{short(p.tokens)}</span>
                       </button>
+                      {/* the silo behind its words: a door to its page, no switch here */}
+                      {p.silos && p.silos.length > 0 ? (
+                        <p className="pl-3.5 pr-1 text-[11px] text-ink-3" data-testid="started-with-silos">
+                          from{' '}
+                          {p.silos.map((x, j) => (
+                            <span key={x.id}>
+                              {j > 0 ? ' and ' : null}
+                              <button
+                                type="button"
+                                onClick={() => useStore.getState().changePage({ kind: 'silo', id: x.id })}
+                                className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+                              >
+                                {x.name} ›
+                              </button>
+                            </span>
+                          ))}
+                        </p>
+                      ) : null}
                     </li>
                   ))}
                 {o === 'conversation' && since > 0 ? (

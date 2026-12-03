@@ -7,7 +7,10 @@ import { LoadsSwitchError } from '../harnesses/contract.js'
 import type { HarnessService } from '../harness.js'
 import { managedFolderOf as managedFolder } from '../managed-folder.js'
 import {
+  cachedFolderLoads,
   folderLoads,
+  forgetAllFolderLoads,
+  forgetFolderLoads,
   machineReach,
   projectFolderLoad,
   switchFolderLoad,
@@ -16,6 +19,7 @@ import {
   switchMachineHeadOf,
   type FolderConversation,
   type FolderLoadsDeps,
+  type ServedSeam,
 } from '../folder-loads.js'
 import type { ResolvedProvider } from '../providers-store.js'
 import { folderPersonal, switchFolderPersonal } from '../folder-personal.js'
@@ -42,6 +46,9 @@ export interface WorkspaceRoutesCtx {
   /** (D6) filled here: a project's birth with what you set up on this
    *  machine off — the agents' routes call it (starting-set.ts machineOff) */
   births?: { machineOff?: (folder: string, engine: string) => void }
+  /** (t62) filled here: a folder's served inventory, read through the 20 s
+   *  cache the switches below clear — the catalog's served skills */
+  served?: ServedSeam
   registry: AgentRegistry
   index: SessionIndex
   prefs: PrefsStore
@@ -83,6 +90,10 @@ export interface WorkspaceRoutesCtx {
   // the three positions the switch and the roster's marker show:
   // told · own · proactive — derived
   positionOf?: (agentId: string) => 'told' | 'own' | 'proactive'
+  // the agent's two day knobs as its own place in the limits store holds
+  // them (limits-store.ts — ownTurnsPerDay, ownSpendPerDay as
+  // unattendedSpendPerDay): the agent page's limits row reads them here
+  agentKnobs?: (agentId: string) => { ownTurnsPerDay?: number; unattendedSpendPerDay?: number }
 }
 
 export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): void {
@@ -96,7 +107,8 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
   // knobs). `?all=1` (archived too) is the owner's. The owner and the
   // owner's desk (master) read the whole install.
   app.get<{ Querystring: { all?: string } }>('/api/agents', async (req) => {
-    const full = (a: Agent) => (controlOf ? { ...a, controlNow: controlOf(a.id), ...(positionOf ? { positionNow: positionOf(a.id) } : {}) } : a)
+    const knobs = (a: Agent) => (ctx.agentKnobs ? { ...a, ...ctx.agentKnobs(a.id) } : a)
+    const full = (a: Agent) => (controlOf ? { ...knobs(a), controlNow: controlOf(a.id), ...(positionOf ? { positionNow: positionOf(a.id) } : {}) } : knobs(a))
     if (!seesAll(req.agentId)) {
       const me = registry.get(req.agentId!)
       const rows = me
@@ -177,11 +189,9 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
       setup === undefined &&
       uses === undefined
     ) {
-      return reply
-        .code(400)
-        .send({
-          error: `${['projects', 'contextOpen', 'notifications', 'consoleTheme', 'terminal', 'collapsedAgents', 'collapsedAutomations', 'contextScope', 'agentOrder', 'conversationOrder', 'conversationSlots', 'detachedChains', 'setup'].join(', ')}, or uses required`,
-        })
+      return reply.code(400).send({
+        error: `${['projects', 'contextOpen', 'notifications', 'consoleTheme', 'terminal', 'collapsedAgents', 'collapsedAutomations', 'contextScope', 'agentOrder', 'conversationOrder', 'conversationSlots', 'detachedChains', 'setup'].join(', ')}, or uses required`,
+      })
     }
     try {
       // Fields can arrive in the same PATCH or separately — each patch*
@@ -239,7 +249,17 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
       engineVersion,
       folderLogins,
     })
-    if (ctx.births) ctx.births.machineOff = (folder, engine) => machineOffAtBirth(loadsDeps(), folder, engine)
+    if (ctx.births)
+      ctx.births.machineOff = (folder, engine) => {
+        const deps = loadsDeps()
+        machineOffAtBirth(deps, folder, engine)
+        forgetFolderLoads(deps, folder)
+      }
+    // the served skills' inventory (spec t62 R6): the one builder Tools
+    // uses, with the ledger's readings, without the logins an async read
+    // would give; cleared by every writer below so a server turned off stops
+    // listing its skills at once
+    if (ctx.served) ctx.served.loads = (folder) => cachedFolderLoads(loadsDeps(), folder)
     // a session the web names → ITS conversation in this folder (the thread
     // the server resolves); null: none — the caller answers 404. A session
     // of another folder, or one the index does not know, is no conversation
@@ -468,6 +488,8 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
             to,
             scope === 'agent' ? { scope: 'agent', agent: agentId as string } : conv ? { scope: 'conversation', conversation: conv } : undefined,
           )
+        if (scope === 'machine') forgetAllFolderLoads(deps)
+        else forgetFolderLoads(deps, folder)
       } catch (err) {
         if (err instanceof LoadsSwitchError) return reply.code(err.status).send({ error: err.message })
         return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
@@ -580,6 +602,10 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
           place,
           { group, apply: b.preview !== true },
         )
+        if (b.preview !== true) {
+          if (place.scope === 'machine') forgetAllFolderLoads(deps)
+          else forgetFolderLoads(deps, folder)
+        }
         if (b.preview === true) return { folder, preview: answer }
         return { folder, ok: true, done: answer, ...(place.scope === 'machine' ? { logins: followed() } : {}) }
       } catch (err) {
@@ -600,7 +626,10 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
         const place = placeOf(folder, req.body)
         if (typeof place === 'string') return reply.code(place.startsWith('no conversation') ? 404 : 400).send({ error: place })
         try {
-          undoFolderBulk(loadsDeps(await loginsOf(folder)), folder, place, group)
+          const deps = loadsDeps(await loginsOf(folder))
+          undoFolderBulk(deps, folder, place, group)
+          if (place.scope === 'machine') forgetAllFolderLoads(deps)
+          else forgetFolderLoads(deps, folder)
         } catch (err) {
           if (err instanceof LoadsSwitchError) return reply.code(err.status).send({ error: err.message })
           return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
@@ -628,7 +657,9 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
           /* not read: no gate */
         }
         try {
-          const plan = onlyAgentLoad(loadsDeps(await loginsOf(folder)), folder, key, agent, { apply: preview !== true })
+          const deps = loadsDeps(await loginsOf(folder))
+          const plan = onlyAgentLoad(deps, folder, key, agent, { apply: preview !== true })
+          if (preview !== true) forgetFolderLoads(deps, folder)
           return preview === true ? { folder, preview: plan } : { folder, ok: true, done: plan }
         } catch (err) {
           if (err instanceof LoadsSwitchError) return reply.code(err.status).send({ error: err.message })
@@ -664,7 +695,9 @@ export function workspaceRoutes(app: FastifyInstance, ctx: WorkspaceRoutesCtx): 
         /* not read: no gate */
       }
       try {
-        switchMachineHeadOf(loadsDeps(), engine, origin, to, confirmed === true)
+        const deps = loadsDeps()
+        switchMachineHeadOf(deps, engine, origin, to, confirmed === true)
+        forgetAllFolderLoads(deps)
       } catch (err) {
         if (err instanceof LoadsSwitchError) return reply.code(err.status).send({ error: err.message })
         return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })

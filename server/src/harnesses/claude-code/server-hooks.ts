@@ -12,7 +12,7 @@ import { mkdirSync } from 'node:fs'
 import type { HarnessServerHooks, RouteResult, ServerHookContext } from '../contract.js'
 import { mungePath } from '../../agent-registry.js'
 import { ConsoleDialogError } from '../../console-dialog.js'
-import { consoleEnvForProvider } from './env.js'
+import { consoleEnvForProvider, shellTimeoutEnv } from './env.js'
 import { sdkTurnSkills } from './headless.js'
 import { carriedSkillKeys } from './loads/skills.js'
 import { loginDirsNow } from './loads/launch-entries.js'
@@ -34,6 +34,13 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
     return c.length > 0 ? { carried: c, ...loginDirsNow(ctx.deps.accounts ? () => ctx.deps.accounts!.configDirs().map((a) => a.configDir) : undefined) } : {}
   }
   const { terminals, freshConsoles, consoleKeyFor, classifyAgentId } = ctx.helpers
+  // the owner's shellMinutes over the agent's chain (agent › its project ›
+  // global; a console names no task) as the engine's env (env.ts): nothing
+  // when unset, and nothing for a session of nobody
+  const shellEnvOf = (agentId: string): Record<string, string> => {
+    const a = registry.get(agentId)
+    return a ? shellTimeoutEnv(ctx.deps.limits?.shellMinutes({ agent: a.id, folder: a.folder ?? null }) ?? null) : {}
+  }
 
   // the role's own skills (role-plugin.ts) as the console's --plugin-dir —
   // the same resolver the SDK turn and OpenCode use; present only when the
@@ -101,6 +108,7 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
       // plugin/hooks/birth.py).
       const consoleEnv = {
         ...consoleEnvForProvider(provider),
+        ...shellEnvOf(cid),
         ...agentProcessEnv({ vault, agentState: registry.get(cid) ? agentState : undefined, silosApi }, { id: cid }, meta.cwd, key),
         ...briefedEnv,
       }
@@ -160,7 +168,12 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
       const has = consoleSkills(agent.folder, provider, carriedOf(agentId, agent.folder).carried)
       const { append, briefedEnv } = consoleAppend(chat.systemAppendFor?.(agentId, has, { sessionId: key, cwd: agent.folder }) ?? null, has)
       const contextQueue = chat.contextQueueFor?.(key) ?? null
-      const consoleEnv = { ...consoleEnvForProvider(provider), ...agentProcessEnv({ vault, agentState, silosApi }, agent, agent.folder, key), ...briefedEnv }
+      const consoleEnv = {
+        ...consoleEnvForProvider(provider),
+        ...shellEnvOf(agentId),
+        ...agentProcessEnv({ vault, agentState, silosApi }, agent, agent.folder, key),
+        ...briefedEnv,
+      }
       const permissionMode = chat.consolePermissionMode?.(agent.folder)
       // the picks were just pinned under `key` (pinPicks): the cascade reads them
       const consoleModel = chat.consoleModel?.(agentId, agent.folder, key)

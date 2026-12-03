@@ -50,6 +50,7 @@ import {
 import type { OwnerNoteCheck } from './owner-notes.js'
 import { SILOS_AUTHOR } from '../system-author.js'
 import { workBriefing, wakeBriefing } from './briefing.js'
+import type { TurnConduct } from '../conduct/resolve.js'
 import { releasesOf } from '../task-threads.js'
 import { blockedReadsPending } from '../silos/task-flow.js'
 import { taskRefOf } from '../silos/task-ref.js'
@@ -61,6 +62,7 @@ import { ownCapHold, type OwnCapHit, type OwnTurnsToday, type WakesToday } from 
 import type { TurnDeclaration } from '../live-turns.js'
 import { TRANSCRIPT_UNREADABLE, type RunAudit } from '../heartbeat-audit.js'
 import { endPass } from '../pass.js'
+import type { WorkClass } from '../limits-store.js'
 
 export const TASK_MODE_SILO = 'task-mode'
 // a queued wake whose task Silos does not find:
@@ -142,6 +144,14 @@ export interface TaskModeDeps {
   stalled?(now: number): ReadonlyMap<string, TaskFlowSnap>
   // the agents bound to Task mode, in play (empty: the silo is not active)
   bound(): ReadonlySet<string>
+  // the method words this agent reads in a turn about one task — the unit in
+  // force (conduct/resolve.ts turnConduct: task-turn when bound, tasks
+  // otherwise). Absent: Silos' own (briefing.ts builtinTurn)
+  conduct?(agentId: string, bound: boolean): TurnConduct
+  // the wall cap of a wake turn, in ms — null: none — resolved by its class
+  // and its places (limits-store.ts, the same resolver the turn itself is cut
+  // by): the wake's text says it. Absent: the text says no cut
+  turnCapMs?: (q: { cls: 'asked' | 'own'; agentId: string; task: string; folder: string | null }) => number | null
   // (R3) the task's owner is an agent in play that does not work in the
   // task's project (project-scope.ts ownerOutside): the snapshots carry it,
   // and Task mode never moves such a task for that agent. Absent: none is
@@ -171,6 +181,9 @@ export interface TaskModeDeps {
   // `onStarted` hears the turn's first output (the moment it is charged)
   // `origin` (a wake turn): the task it works — its new conversation's birth
   // `turn`: the class its token carries (live-turns.ts) — a task's turn is a wake
+  // `workClass`: asked or own (spec A.2) — its wall cap is resolved by it,
+  // over the task (`folder`: its project); `what` and `slot`: the quiet-turn
+  // watch's (it gives the slot back when the turn goes quiet)
   send(input: {
     agentId: string
     text: string
@@ -180,6 +193,10 @@ export interface TaskModeDeps {
     onAudit?(audit: RunAudit, at: { sessionId: string }): void
     origin?: { task: string; ref: string }
     turn: TurnDeclaration
+    workClass?: WorkClass
+    folder?: string | null
+    what?: string
+    slot?: { release: () => void } | null
   }): { turnId: string; done: Promise<void | TaskTurnEnd> }
   // which of a task's notes
   // signed "owner" Silos recorded the OWNER writing, one event per note, and
@@ -200,6 +217,12 @@ export interface TaskModeDeps {
   // the agent's day on its own — its ceiling (R7) or its
   // spend cap — said with its count; null: nothing. Absent: nothing holds.
   ownToday?(agentId: string, now: number): OwnTurnsToday
+  // (spec A.2) the class of a task's work: `asked` — the owner asked for it
+  // (its origin is the owner's, blessed, or it descends from such a task) —
+  // or `own`, the agent's initiative. A wake carries it from where it is
+  // enqueued; an owner's gesture is always asked. Absent: every wake that is
+  // not a gesture is own
+  classOf?(taskKey: string): WorkClass
   // the live caps shared with the resident's runs (turn-slots.ts): absent,
   // OWN_TURNS_LIVE per agent is checked here alone
   slots?: TurnSlots
@@ -220,6 +243,12 @@ export interface TaskModeDeps {
   // history, never send a turn
   deliveryOff?: boolean
   now?: () => number
+}
+
+/** Whether a wake is work the owner asked for (spec A.2): its class, or —
+ *  a wake stored before classes — its gesture. */
+export function wakeAsked(w: Pick<Wake, 'class' | 'gesture'>): boolean {
+  return w.class === 'asked' || w.gesture === true
 }
 
 export function localDay(ms: number): string {
@@ -448,10 +477,16 @@ export interface TaskWakesToday {
 
 export class TaskModeEngine {
   private now: () => number
+  // every write prunes by age (WAKE_KEEP_MS) — on the engine's clock, never
+  // the store's default Date.now(): a clock apart from the wall's (tests,
+  // a replay) read its own delivered wakes as expired and dropped them
+  private update(fn: Parameters<TaskModeStore['update']>[0], now = this.now()): void {
+    this.d.store.update(fn, now)
+  }
   // task turns in flight: turnId → whose, for which task
   // `charged`: false for a wake turn not charged yet (the ceiling counts it
   // as spent until it says otherwise); talk turns carry none
-  private live = new Map<string, { agent: string; task: string; sessionId: string | null; charged?: boolean; gesture?: boolean }>()
+  private live = new Map<string, { agent: string; task: string; sessionId: string | null; charged?: boolean; gesture?: boolean; asked?: boolean }>()
   // the plan keys unreadable at the last reading, with why
   private unreadable = new Map<string, string>()
   // wake ids being handed to a turn right now (inside start(), before its
@@ -469,6 +504,10 @@ export class TaskModeEngine {
 
   isBound(agentId: string): boolean {
     return this.d.bound().has(agentId)
+  }
+  // the method words of a turn about one task for this agent (claim, work)
+  conductOf(agentId: string, bound: boolean): TurnConduct | undefined {
+    return this.d.conduct?.(agentId, bound)
   }
   // the wakes still queued, as the store keeps them — Needs you's idle-console
   // row reads their hold (A2.8), never asks a console itself
@@ -587,7 +626,7 @@ export class TaskModeEngine {
       if (bound.size === 0 && Object.keys(this.d.store.observations()).length === 0 && this.d.store.queued().length === 0) return
       const ev = evaluateTaskWakes({ tasks, bound, prev: this.d.store.observations(), now, ...(this.d.nameOf ? { nameOf: this.d.nameOf } : {}) })
       const iso = new Date(now).toISOString()
-      this.d.store.update((s) => {
+      this.update((s) => {
         // seenAt moves at every look: it alone is no change worth a write
         // (state.json + the kernel's refresh every 30 s otherwise) — kept in
         // memory, written with the next real change or once it is stale
@@ -626,8 +665,19 @@ export class TaskModeEngine {
   }
 
   // An owner's note is the owner's gesture (R1: Write wakes `own`, past the
-  // throttle and the ceiling); `assigned` is one only when the owner assigned
+  // throttle and the ceiling); `assigned` is one only when the owner assigned.
+  // Its CLASS (spec A.2) is fixed here, where it is enqueued: a gesture is
+  // asked; any other wake takes its task's class (classOf)
   private queuedWake(w: NewWake, at: string, gesture = w.reason === 'owner-note'): Wake {
+    let cls: WorkClass = 'own'
+    if (gesture) cls = 'asked'
+    else {
+      try {
+        cls = this.d.classOf?.(w.task) ?? 'own'
+      } catch {
+        cls = 'own'
+      }
+    }
     return {
       id: this.d.store.nextId(w.agent, w.ref, w.reason),
       agent: w.agent,
@@ -641,6 +691,7 @@ export class TaskModeEngine {
       notes: w.notes,
       bypassThrottle: w.bypassThrottle,
       key: w.key,
+      class: cls,
       ...(gesture ? { gesture: true } : {}),
     }
   }
@@ -650,7 +701,7 @@ export class TaskModeEngine {
    *  hours later against R2. Returns how many. */
   supersedeAgent(agentId: string, why: string, now = this.now()): number {
     let n = 0
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) {
         if (w.agent !== agentId || w.state !== 'queued') continue
         w.state = 'superseded'
@@ -671,7 +722,7 @@ export class TaskModeEngine {
    *  agent whose wakes and turns are left alone — the owner Silos restored. */
   stopTask(key: string, why: string, opts: { keep?: string } = {}, now = this.now()): string[] {
     const keep = opts.keep !== undefined && opts.keep !== '' ? opts.keep : null
-    this.d.store.update((s) => {
+    this.update((s) => {
       let n = 0
       for (const w of s.wakes) {
         if (w.task !== key || w.state !== 'queued' || w.agent === keep) continue
@@ -710,7 +761,7 @@ export class TaskModeEngine {
     const mine = this.d.store.wakes().filter((w) => w.turnId === turnId && w.state === 'delivered' && w.via === 'wake')
     if (mine.length === 0) return 'skip'
     if (!mine.some((w) => w.costUsd === null || w.costUsd === undefined)) return 'skip'
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) {
         if (w.turnId !== turnId || (w.costUsd !== null && w.costUsd !== undefined)) continue
         w.costUsd = cost.costUsd
@@ -722,14 +773,15 @@ export class TaskModeEngine {
   }
 
   /** The agent's wakes of a local day that count ON ITS OWN (own-turns.ts):
-   *  charged and not an owner's gesture — with what they cost. */
+   *  charged and of class own (never work the owner asked for — spec A.2)
+   *  — with what they cost. */
   wakesToday(agentId: string, day: string): WakesToday {
     const turns = new Map<string, number | null | undefined>()
     const models = new Map<string, string>()
     // turns on a plan (priced false): charged, but no money the cap brakes
     const plan = new Set<string>()
     for (const w of this.d.store.wakes()) {
-      if (w.agent !== agentId || w.state !== 'delivered' || w.via !== 'wake' || !w.startedAt || !w.turnId || w.gesture) continue
+      if (w.agent !== agentId || w.state !== 'delivered' || w.via !== 'wake' || !w.startedAt || !w.turnId || wakeAsked(w)) continue
       if (localDay(Date.parse(w.startedAt)) !== day) continue
       if (!turns.has(w.turnId) || turns.get(w.turnId) === undefined) turns.set(w.turnId, w.costUsd)
       if (w.model) models.set(w.turnId, w.model)
@@ -777,7 +829,7 @@ export class TaskModeEngine {
     const liveOf = (agent: string): number => [...this.live.values()].filter((l) => l.agent === agent).length
     // wake turns on their way that have not been charged yet: the ceiling
     // counts them as spent until they say otherwise
-    const unchargedOf = (agent: string): number => [...this.live.values()].filter((l) => l.agent === agent && l.charged === false && !l.gesture).length
+    const unchargedOf = (agent: string): number => [...this.live.values()].filter((l) => l.agent === agent && l.charged === false && !l.asked).length
     const planned = new Map<string, number>()
     const slots = new Map<string, { release: () => void }>()
     for (let group of ordered) {
@@ -955,7 +1007,9 @@ export class TaskModeEngine {
         hold('throttle', `started ${th.streak} times with no visible change — it waits a little`, th.until)
         continue
       }
-      if (!gesture) {
+      // the day's caps look at the CLASS, never the gesture (spec B.3 piece
+      // 8): work the owner asked for is neither held nor counted by them
+      if (!group.some(wakeAsked)) {
         // the agent's day on its own: its ceiling, then its spend cap
         // — counting the turns already handed out and the ones this pass plans
         const own = this.d.ownToday?.(w0.agent, now)
@@ -1004,7 +1058,7 @@ export class TaskModeEngine {
           ...(conv ? { session: conv.sessionId } : {}),
         })
     }
-    this.d.store.update((s) => {
+    this.update((s) => {
       let changed = false
       // the hold's fields: a decision that leaves one out (or undefined) clears it
       const HOLD_FIELDS = ['held', 'holdClass', 'until', 'missingSince', 'heldSince', 'holdSession', 'engineUnreadSince'] as const
@@ -1037,7 +1091,7 @@ export class TaskModeEngine {
     const iso = new Date(now).toISOString()
     const mark = (notes: TaskNote[], tools: string[]): TaskNote[] =>
       tools.length === 0 ? notes : notes.map((n) => ({ ...n, readOutside: [...new Set([...(n.readOutside ?? []), ...tools])] }))
-    this.d.store.update((s) => {
+    this.update((s) => {
       let changed = false
       for (const w of s.wakes) {
         if (w.state !== 'queued' || !w.answeredIn) continue
@@ -1086,7 +1140,7 @@ export class TaskModeEngine {
       .filter((w) => w.state === 'delivered' && w.starting && !this.handing.has(w.id) && !(w.turnId && this.live.has(w.turnId)))
     if (orphans.length === 0) return
     const ids = new Set(orphans.map((w) => w.id))
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) if (ids.has(w.id)) this.backToQueue(w, 'turn', 'its turn ended before it started — it goes again', null)
     }, now)
   }
@@ -1106,7 +1160,7 @@ export class TaskModeEngine {
       !this.live.has(w.turnId) &&
       !this.handing.has(w.id)
     if (!this.d.store.wakes().some(ended)) return
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) if (ended(w)) w.costUsd = null
     }, now)
   }
@@ -1135,11 +1189,15 @@ export class TaskModeEngine {
   ): void {
     const agent = group[0]!.agent
     const gesture = group.some((w) => w.gesture === true)
+    const asked = group.some(wakeAsked)
+    // a wake is unattended: its text says the cap resolved for THIS turn
+    const capMs = this.d.turnCapMs ? this.d.turnCapMs({ cls: asked ? 'asked' : 'own', agentId: agent, task: t.key, folder: t.folder }) : null
     const text = wakeBriefing(
       t,
       group,
       group.flatMap((w) => w.notes),
       (id) => this.d.nameOf?.(id) ?? id,
+      { unattended: { capMinutes: capMs === null ? null : Math.round(capMs / 60_000) }, ...(this.d.conduct ? { conduct: this.d.conduct(agent, true) } : {}) },
     )
     const ids = new Set(group.map((w) => w.id))
     let turnId = ''
@@ -1154,7 +1212,7 @@ export class TaskModeEngine {
       if (l) l.charged = true
       const at = this.now()
       const iso = new Date(at).toISOString()
-      this.d.store.update((s) => {
+      this.update((s) => {
         let mine = false
         for (const w of s.wakes)
           if (ids.has(w.id) && w.starting) {
@@ -1165,8 +1223,9 @@ export class TaskModeEngine {
           }
         if (!mine) return false
         s.throttle[`${agent}|${t.key}`] = { lastFp: fp, streak, lastAt: iso }
-        // an owner's gesture is never charged to the agent's day (R1)
-        if (gesture) return
+        // work the owner asked for is never charged to the agent's day
+        // (R1, spec A.2 — its class, not only the gesture)
+        if (asked) return
         const day = localDay(at)
         const b = s.budget[agent]
         s.budget[agent] = b && b.day === day ? { day, used: b.used + 1 } : { day, used: 1 }
@@ -1180,6 +1239,10 @@ export class TaskModeEngine {
         resume: resume?.sessionId ?? null,
         origin: { task: t.key, ref: t.ref },
         turn: { class: 'wake', taskKey: t.key },
+        workClass: asked ? 'asked' : 'own',
+        folder: t.folder,
+        what: t.title,
+        slot,
         onStarted: () => {
           try {
             charge()
@@ -1194,17 +1257,17 @@ export class TaskModeEngine {
           // a new conversation for the task: it joins conversations[] at once
           if (!resume) {
             this.d.appendConversation(t.key, sessionId)
-            this.d.store.update((s) => {
+            this.update((s) => {
               for (const w of s.wakes) if (ids.has(w.id)) w.session = sessionId
             })
           }
         },
       })
       turnId = turn.turnId
-      this.live.set(turnId, { agent, task: t.key, sessionId: resume?.sessionId ?? null, charged, gesture })
+      this.live.set(turnId, { agent, task: t.key, sessionId: resume?.sessionId ?? null, charged, gesture, asked })
       endPass() // its turn is on the way now (wakeOnTheWay): read the flows again
       const tid = turnId
-      this.d.store.update((s) => {
+      this.update((s) => {
         for (const w of s.wakes) if (ids.has(w.id)) w.turnId = tid
       })
       for (const id of ids) this.handing.delete(id)
@@ -1227,7 +1290,7 @@ export class TaskModeEngine {
             // an engine that says nothing of its start ran: charged at its end
             charge()
             const cost = typeof end.costUsd === 'number' && Number.isFinite(end.costUsd) ? end.costUsd : null
-            this.d.store.update((s) => {
+            this.update((s) => {
               for (const w of s.wakes)
                 if (ids.has(w.id)) {
                   w.costUsd = cost
@@ -1262,7 +1325,7 @@ export class TaskModeEngine {
   // subject of the escalation (cannotStart): said once, up the chain.
   private notStarted(ids: ReadonlySet<string>, end: TaskTurnEnd): void {
     const now = this.now()
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) {
         if (!ids.has(w.id)) continue
         if (end.refused !== undefined) {
@@ -1313,7 +1376,7 @@ export class TaskModeEngine {
   // ones handed over and not started yet (they leave the count again when
   // they never start — a usage limit, an engine failure)
   private usedNow(agentId: string, day: string): number {
-    return this.d.store.usedToday(agentId, day) + [...this.live.values()].filter((l) => l.agent === agentId && l.charged === false && !l.gesture).length
+    return this.d.store.usedToday(agentId, day) + [...this.live.values()].filter((l) => l.agent === agentId && l.charged === false && !l.asked).length
   }
 
   // A wake on its way for this task (G1/G2): one QUEUED for its owner, of any
@@ -1400,7 +1463,7 @@ export class TaskModeEngine {
     }
     const baseline = evaluateTaskWakes({ tasks: siblings, bound: new Set([t.owner]), prev: {}, now }).observations[key]
     let id = ''
-    this.d.store.update((s) => {
+    this.update((s) => {
       const w = this.queuedWake(wake, iso, gesture)
       id = w.id
       s.wakes.push(w)
@@ -1468,11 +1531,11 @@ export class TaskModeEngine {
       if (!base) continue
       // the turns handed out and not started yet count as spent (as deliver
       // counts them) — task starts, in the breakdown too
-      const handed = [...this.live.values()].filter((l) => l.agent === agent && l.charged === false && !l.gesture).length
+      const handed = [...this.live.values()].filter((l) => l.agent === agent && l.charged === false && !l.asked).length
       const own = { ...base, used: base.used + handed }
       const cap = ownCapHold(own)
       if (!cap) continue
-      const waiting = this.d.store.queued().filter((w) => w.agent === agent && !w.gesture).length
+      const waiting = this.d.store.queued().filter((w) => w.agent === agent && !wakeAsked(w)).length
       out.push({
         agent,
         used: own.used,
@@ -1500,7 +1563,10 @@ export class TaskModeEngine {
     if (!t) return null
     const moves = movesFor(t, this.d.bound())
     const waiting = moves ? this.d.store.queued().filter((w) => w.task === key && w.agent === t.owner) : []
-    const briefing = workBriefing(t, waiting, (id) => this.d.nameOf?.(id) ?? id, { bound: moves })
+    const briefing = workBriefing(t, waiting, (id) => this.d.nameOf?.(id) ?? id, {
+      bound: moves,
+      ...(this.d.conduct ? { conduct: this.d.conduct(t.owner, moves) } : {}),
+    })
     return { task: t, briefing, folded: waiting.map((w) => w.id) }
   }
 
@@ -1522,7 +1588,7 @@ export class TaskModeEngine {
     if (ids.length === 0) return
     const set = new Set(ids)
     const iso = new Date(now).toISOString()
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes)
         if (set.has(w.id) && w.state === 'queued') {
           w.state = 'delivered'
@@ -1616,7 +1682,10 @@ export class TaskModeEngine {
     if (t.ownerOutside === true) return { ok: false, code: 409, reason: outsideWords(this.d.nameOf?.(t.owner) ?? t.owner) }
     const bound = this.d.bound().has(t.owner)
     const waiting = bound ? this.d.store.queued().filter((w) => w.task === key && w.agent === t.owner) : []
-    const briefing = workBriefing(t, waiting, (id) => this.d.nameOf?.(id) ?? id, { bound })
+    const briefing = workBriefing(t, waiting, (id) => this.d.nameOf?.(id) ?? id, {
+      bound,
+      ...(this.d.conduct ? { conduct: this.d.conduct(t.owner, bound) } : {}),
+    })
     const conv = this.d.conversationOf(t.owner, t.current)
     const busy = this.busyOf(t.owner, t, conv)?.why ?? null
     if (busy) return { ok: false, code: 409, reason: `${busy} — open it instead; your words land there` }
@@ -1671,7 +1740,7 @@ export class TaskModeEngine {
   // `transcript unreadable` and its Needs you row hangs from the task
   private recordAudit(t: TaskSnap, agent: string, wakeIds: ReadonlySet<string>, turnId: string, audit: RunAudit, session: string): void {
     const at = this.now()
-    this.d.store.update((s) => {
+    this.update((s) => {
       for (const w of s.wakes) if (wakeIds.has(w.id)) w.audit = audit
       s.audits = { ...(s.audits ?? {}), [t.key]: { agent, ref: t.ref, title: t.title, session, turnId, at: new Date(at).toISOString(), audit } }
     }, at)

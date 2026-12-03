@@ -2,7 +2,7 @@
 
 The closed vocabularies a manifest chooses from: slots, relations, derived
 surfaces, icons, theme tokens, archetypes, actions, field types, envelope roles,
-the kernel-kinds catalog, urgencies and schema field classes. They are derived from the reference
+the kernel-kinds catalog, conduct slots, urgencies and schema field classes. They are derived from the reference
 manifests (`reference/`).
 
 **Evolution rule:** entries are **only added**; renaming or retiring one is a major
@@ -557,6 +557,56 @@ what of each is not in its default branch, and the conversation that made it*.
 | `removedAt` | timestamp, optional | when it was removed (or found gone) |
 | `removedBy` | string, optional | `owner` · `silos`; absent: removed outside Silos |
 | `trash` | string, optional | the trash folder its leftovers and its branch's bundle went to |
+
+## Conduct slots
+
+`spec.conduct[]`: `{slot, texts: {<point>: "…"}, measured?}` — METHOD text a silo
+supplies where the kernel already composes what an agent reads: how to behave,
+never how the API works. The kernel keeps the frame (a wake's first line, «This
+turn is unattended…», the briefing's heading, the decisions note), every fact and
+recipe of its API, the heartbeat prompt and everything enforced by a refusal —
+that floor is not replaceable. A silo with only `producer.role` and `conduct` is
+valid.
+
+| Slot | In plain words | Carrier points (cap, characters) | Reaches | Comes with |
+|---|---|---|---|---|
+| `task-turn` | what an agent is told when a turn is about one task | `wake` — after the kernel's «This turn is unattended…» (800) · `disposition` — the turn's last line (300) · the silo's own `producer.instructions`, its protocol (2,200, measured as the brief renders it: summary, «Protocol:», one «- » line per rule) | the agents Silos wakes on their tasks | Task mode |
+| `tasks` | how an agent not woken by Silos leaves a task | `disposition` (300) · `reference`, a file read on demand (2,000) | every agent of a project with Plans | Plans |
+| `review` | what a reviewer is told with a review ask | `ask-row` — the review ask in its inbox (200) | the agent asked to review | Plans |
+
+- **A unit replaces its slot whole.** No per-sentence overrides, no `overrides`
+  field and no `type` field: the slot is the type. A silo that fills `task-turn`
+  is what this standard calls a *mode*.
+- **One unit per slot and agent.** The operator keeps an order per slot (its
+  `operator.json`, beside `slotsOff`) and a `conductOff` list per silo. The unit in
+  force for an agent is the first silo in that order that is active, has the slot
+  on and counts the agent among its producers (the binding; `any-agent` counts
+  every agent in play; an archived agent reads none). A builtin has no rank of its
+  own: it is first only because nothing was approved ahead of it.
+- **A clash is the owner's pick, at approval**: when another active silo fills the
+  slot, the approval says «use these» or «keep the one in force» (the default
+  shown is keep); without the pick it answers 409. Nothing is last-wins.
+  Uninstalling gives the slot back to the next silo in the order.
+- **Kept to judgment**: no URL, no `$VARIABLE`, no fenced command (conformance
+  §13).
+- **`measured`** is the author's record of how the words were compared, bound to
+  them by `texts`: `sha256:` + the hex digest of the JSON array of `[point, text]`
+  pairs in point-name order. A record of other words does not validate; the
+  dialog shows it as the author's claim, or «not measured». It holds what the
+  words were compared `against`, the `cell`, the `model`, a `source` in words
+  and `scenarios` (`{id, n, control, treatment}`, `controlN` when the control
+  side ran a different number) — or, with no scenarios, `unmeasured`: why they
+  never were. A `task-turn` unit may add `protocol`, the same record for its
+  `producer.instructions` as the brief renders them (hashed as the one point
+  `protocol`). Silos' own units always carry one (a test holds it; `unmeasured`
+  only for words that predate the rule).
+- **Words Silos reads**: `task-turn` texts (with the protocol) that never name
+  `asked` or `evidence`, and `tasks` texts that never name `evidence`, leave that
+  part of the product empty — the approval says what stops showing.
+
+Skills are not a carrier: a silo never ships, installs or switches a skill; text
+that should load on demand is a `reference` point. Slots no shipped manifest uses
+(`planning`, `code`, `heartbeat`) are proposed in the annex.
 
 ## Urgencies
 

@@ -57,15 +57,33 @@
 // restore nor held. One row per file per day, folded per folder; a diff that
 // only touches engine keys (permissions.allow) is a page line, never Needs you.
 // Under ~/.claude/plugins/ only what the engine's plugin record
-// (installed_plugins.json) names loads, so only three things are rows: the
-// record gains or loses a plugin («X was installed in / removed from the
-// engine outside Silos»), a file edited, added or deleted inside a version
-// directory the record named at Silos' last read and still names, and the
-// record turning unreadable (or readable again). A plugin moving to another
-// version is the engine's routine — a page line; the catalog, caches, store,
-// synced state and a version directory fetched before the record names it
-// are the engine's storage — nothing. The last read of the record is
-// persisted (seals.json) so a boot after an update diffs against it.
+// (installed_plugins.json) names loads (spec t64). Every entry's path of
+// every key is read, and each is SPELLED (R0–R1): `//`, `.` and a trailing
+// `/` collapsed, nothing resolved; a relative path or one with `..` is
+// unwatchable; a verified alias of the root (a link the engine harness
+// names — an extra account's plugins/ — whose dev+ino is the root's) is
+// replaced by the root; and only the engine's version-folder layout
+// root/cache/<m>/<p>/<v> is watchable. KEPT = the current watchable paths
+// plus the RETIRED ones (named before, not now) of keys still recorded,
+// while they exist (R4: live sessions run them until a reload). Rows: the
+// record gains or loses a plugin; a file edited, added or deleted inside a
+// kept folder (a deletion inside a retired one is the engine's prune —
+// nothing); a path that turns unwatchable (R2); a link on a kept path, once
+// per component (R5); a kept path the walk never reaches although it holds
+// files, once (R6); the record turning unreadable (or readable again). A
+// move to another folder (R3: a new raw path whose spelling is new) is
+// judged by WHO moved it (R8): the engine harness says whether that
+// marketplace updates by itself (MarketplaceJudge) — if so, a page line
+// «— from its marketplace X», one per marketplace per pass (R7); if not, or
+// if it can't tell, a question row «Was it you?» with one door, Keep. The
+// same holds for a dependency the pass installed and a plugin its
+// marketplace delisted. Every walked tree lists links as entries (hashed
+// `link:<target>`). A pass without the aliases, or with an incomplete
+// judge and a marketplace event to judge, writes nothing of the record (the
+// next full pass diffs against the last judged one); deferral is bounded.
+// The catalog, caches, store, synced state and a version folder fetched
+// before the record names it are the engine's storage — nothing. The
+// judged record is persisted (seals.json) so a boot diffs against it.
 import { createHash, randomBytes } from 'node:crypto'
 import {
   createReadStream,
@@ -84,6 +102,7 @@ import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { declarationOf, DATA_DIR_REGIMES, type RegimeDecl } from './seal-regimes.js'
 import { setSealHooks } from './seal-hooks.js'
+import type { MarketplaceJudge, MarketplaceJudgeSource } from './harnesses/contract.js'
 
 export const SEALS_FILE = 'seals.json'
 export const SEALS_DIR = 'seals'
@@ -104,7 +123,7 @@ export const CLAUDE_HOME_LAYER = ['commands', 'agents', 'plugins', 'output-style
  *  engine loads, and it changes every time a session starts or ends: never
  *  read-hashed, never a row (a «changed» row a day that
  *  nobody could review). Tight on purpose: a pid-named file, two exact names. */
-export const ENGINE_BOOKKEEPING = /(^|\/)(\.in_use\/\d+|\.last_inuse_sweep|\.orphaned_at)$/
+export const ENGINE_BOOKKEEPING = /(^|\/)(\.in_use\/\d+(\.tmp\.[0-9a-f]+)?|\.last_inuse_sweep|\.orphaned_at)$/
 export const isEngineBookkeeping = (file: string): boolean => ENGINE_BOOKKEEPING.test(file)
 
 /** Claude Code's record of the plugins it has installed, inside the home
@@ -114,14 +133,38 @@ export const isEngineBookkeeping = (file: string): boolean => ENGINE_BOOKKEEPING
  *  record names it) is the engine's own storage, not what it loads. */
 export const ENGINE_PLUGIN_RECORD = 'plugins/installed_plugins.json'
 
-export type PluginRecordEntry = { version: string | null; installPath: string | null }
-/** The record as Silos last read it; `readable: false` = it did not parse
- *  (then `plugins` is the last record that did). */
-export type PluginRecordRead = { readable: boolean; plugins: Record<string, PluginRecordEntry> }
+/** One path of the record as the seal judged it (R1): the raw path, its
+ *  spelled form, and whether that form is a watchable version folder. */
+export type SpelledPath = { raw: string; spelled: string; watchable: boolean }
 
-/** installed_plugins.json → plugin key → {version, installPath} (the first
- *  entry of each key — the shape the engine writes). A missing file is an
- *  empty record; bytes that are not that shape are unreadable (null). */
+/** One key of the record: the first entry's version and installPath (the
+ *  words), every entry's raw path (`paths`), `auto` = the engine installed
+ *  it as a dependency, and — once judged — the spelled set (`spelled`). */
+export type PluginRecordEntry = { version: string | null; installPath: string | null; paths?: string[]; auto?: true; spelled?: SpelledPath[] }
+/** The record as Silos last JUDGED it; `readable: false` = it did not parse
+ *  (then `plugins` is the last record that did). The rest is the judgement:
+ *  `retired` (R4: spelled folders a key named before and not now), `kept`
+ *  (what a file change inside is a row of), `linkedComponents` (R5) and
+ *  `unwalked` (R6), machine-wide and spelled; `autoUpdate` (R8: each
+ *  recorded marketplace's verdict at the last judged pass, those in
+ *  `autoUpdateIncomplete` stored by a bounded settle and read as absent);
+ *  `deferred` (passes deferred by an incomplete judge, and since when). */
+export type PluginRecordRead = {
+  readable: boolean
+  plugins: Record<string, PluginRecordEntry>
+  retired?: Record<string, string[]>
+  kept?: string[]
+  linkedComponents?: string[]
+  unwalked?: string[]
+  autoUpdate?: Record<string, boolean | null>
+  autoUpdateIncomplete?: string[]
+  deferred?: { passes: number; since: string }
+}
+
+/** installed_plugins.json → plugin key → {version, installPath} of its first
+ *  entry (the words), every entry's raw path, and whether the engine
+ *  installed it as a dependency. A missing file is an empty record; bytes
+ *  that are not that shape are unreadable (null). */
 export function parsePluginRecord(bytes: Buffer | null): Record<string, PluginRecordEntry> | null {
   if (bytes === null) return {}
   let raw: unknown
@@ -135,15 +178,76 @@ export function parsePluginRecord(bytes: Buffer | null): Record<string, PluginRe
   const out: Record<string, PluginRecordEntry> = {}
   for (const key of Object.keys(plugins).sort()) {
     const recs = (plugins as Record<string, unknown>)[key]
-    const first = Array.isArray(recs) ? (recs[0] as { version?: unknown; installPath?: unknown } | undefined) : undefined
+    const all = (Array.isArray(recs) ? recs : []) as Array<{ version?: unknown; installPath?: unknown; auto?: unknown } | null>
+    const first = all[0] ?? undefined
     const ip = typeof first?.installPath === 'string' && first.installPath !== '' ? first.installPath.replace(/\/+$/, '') : null
-    out[key] = { version: typeof first?.version === 'string' ? first.version : null, installPath: ip }
+    const paths = [...new Set(all.flatMap((e) => (typeof e?.installPath === 'string' && e.installPath !== '' ? [e.installPath] : [])))]
+    out[key] = {
+      version: typeof first?.version === 'string' ? first.version : null,
+      installPath: ip,
+      paths,
+      ...(all.some((e) => e?.auto === true) ? { auto: true as const } : {}),
+    }
   }
   return out
 }
 
+/** R0 + R1: a record path's spelled form and whether it is watchable.
+ *  `//`, `.` segments and a trailing `/` collapse — nothing else; a
+ *  relative path or one with a `..` segment is unwatchable (the kernel
+ *  resolves a link before `..`). Under `root`, or under one of the VERIFIED
+ *  `aliases` on a segment boundary (the alias replaced by the root, the rest
+ *  verbatim — nothing is resolved), the path is watchable only in the
+ *  engine's version-folder layout root/cache/<m>/<p>/<v> (deeper is that
+ *  folder's own content). */
+export function respell(raw: string, root: string, aliases: readonly string[]): { spelled: string; watchable: boolean } {
+  if (!raw.startsWith('/')) return { spelled: raw, watchable: false }
+  const segs = raw.split('/').filter((s) => s !== '' && s !== '.')
+  const flat = '/' + segs.join('/')
+  if (segs.includes('..')) return { spelled: flat, watchable: false }
+  const restOf = (p: string): string | null => (flat === p ? '' : flat.startsWith(`${p}/`) ? flat.slice(p.length) : null)
+  let rest = restOf(root)
+  for (const a of aliases) {
+    if (rest !== null) break
+    rest = restOf(a)
+  }
+  if (rest === null) return { spelled: flat, watchable: false }
+  const parts = rest.split('/').filter(Boolean)
+  return { spelled: root + rest, watchable: parts.length >= 4 && parts[0] === 'cache' }
+}
+
+/** agents.json bytes → the folder of each agent in play that runs on the
+ *  engine `runsHere` accepts (by its `framework`, null = none set): a pure
+ *  parse of `folder`, `archived` and `framework` (the seal's boot pass runs
+ *  before the registry exists). null bytes (no file) = no agent; bytes that
+ *  do not parse = null. */
+export function agentFoldersOf(bytes: Buffer | null, runsHere: (framework: string | null) => boolean = () => true): Array<{ folder: string | null }> | null {
+  if (bytes === null) return []
+  let raw: unknown
+  try {
+    raw = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    return null
+  }
+  const agents = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as { agents?: unknown }).agents : undefined
+  if (!Array.isArray(agents)) return null
+  return (agents as Array<Record<string, unknown> | null>).flatMap((a) => {
+    if (typeof a !== 'object' || a === null || a.archived === true) return []
+    if (!runsHere(typeof a.framework === 'string' && a.framework !== '' ? a.framework : null)) return []
+    return [{ folder: typeof a.folder === 'string' && a.folder !== '' ? a.folder : null }]
+  })
+}
+
 const installPathsOf = (plugins: Record<string, PluginRecordEntry> | undefined): Set<string> =>
   new Set(Object.values(plugins ?? {}).flatMap((e) => (e.installPath ? [e.installPath] : [])))
+const marketplaceOf = (key: string): string | null => {
+  const i = key.lastIndexOf('@')
+  return i < 0 ? null : key.slice(i + 1)
+}
+const nameOfKey = (key: string): string => {
+  const i = key.lastIndexOf('@')
+  return i < 0 ? key : key.slice(0, i)
+}
 const underAny = (file: string, paths: ReadonlySet<string>): boolean => {
   for (const p of paths) if (file.startsWith(`${p}/`)) return true
   return false
@@ -160,7 +264,20 @@ function namesList(names: readonly string[]): string {
  *  or a plugin the engine moved to another version of itself. */
 export type PageLine =
   | { kind: 'engineKeys'; at: string; file: string; folder: string; agentIds: string[]; keys: string[] }
-  | { kind: 'pluginVersion'; at: string; plugin: string; from: string; to: string; text: string }
+  // `plugins`: every key of the line (R7 folds a marketplace's moves of one
+  // pass); `event`: a dependency installed, a delisted plugin removed, or a
+  // marketplace that now updates by itself (from/to empty for those)
+  | {
+      kind: 'pluginVersion'
+      at: string
+      plugin: string
+      from: string
+      to: string
+      text: string
+      plugins?: string[]
+      marketplace?: string
+      event?: 'dependency' | 'delisted' | 'selfUpdating'
+    }
 
 /** A bound on how many files one read-hash walk visits (the ~/.claude/plugins
  *  cache can be large); past it the walk stops and logs once. */
@@ -244,10 +361,26 @@ export type SealRow = { id: string; at: string } &
     // `folder` null = the ~/.claude home layer (every agent on Claude Code)
     // `record`: the engine's plugin record became unreadable (or readable
     // again) — a row of its own on that one file, never folded with others
-    | { kind: 'configChanged'; folder: string | null; agentIds: string[]; files: string[]; day: string; record?: true }
+    // `retired`: files of a previous version folder only conversations
+    // already running still use (R4) — folded apart from current ones
+    | { kind: 'configChanged'; folder: string | null; agentIds: string[]; files: string[]; day: string; record?: true; retired?: true }
     // the engine's plugin record gained (installed) or lost (removed) plugins
-    // versus Silos' last read of it — one row per change per day, folded
-    | { kind: 'enginePlugins'; change: 'installed' | 'removed'; plugins: string[]; day: string }
+    // versus Silos' last judged read of it — one row per change per day,
+    // folded. With a `cause` it is a QUESTION (R8): a move, a dependency or a
+    // delisting in a marketplace that does not update by itself
+    // (`selfUpdating` false) or may not (null) — its one door is Keep.
+    // `unwatchable`: a new key at a path the seal cannot watch (Q3)
+    | {
+        kind: 'enginePlugins'
+        change: 'installed' | 'removed' | 'moved'
+        plugins: string[]
+        day: string
+        cause?: 'dependency' | 'delisted' | 'version'
+        marketplace?: string
+        selfUpdating?: false | null
+        moves?: Array<{ plugin: string; from: string; to: string }>
+        unwatchable?: true
+      }
   )
 
 export type SealRowKind = SealRow['kind']
@@ -293,17 +426,53 @@ export function sealRowWords(row: SealRow, nameOf: (agentId: string) => string):
             ? `${nameOf(row.agentIds[0]!)}'s`
             : `${row.agentIds.map(nameOf).join(', ')}'s`
       const what = row.files.length === 1 ? row.files[0]! : `${row.files[0]!} and ${row.files.length - 1} more`
+      // a new conversation loads the CURRENT version: only running ones use a retired folder
+      if (row.retired) return { text: `${what} changed — conversations already running still use it`, doors: ['Review ›'] }
       return { text: `${what} changed — ${who} engine loads it on its next conversation`, doors: ['Review ›'] }
     }
     case 'enginePlugins': {
+      if (row.cause) return { text: questionWords(row), doors: ['Keep'] }
       const one = row.plugins.length === 1
+      const from = row.unwatchable ? ' — from a path Silos cannot watch' : ''
       const text =
         row.change === 'installed'
-          ? `${namesList(row.plugins)} ${one ? 'was' : 'were'} installed in the engine outside Silos — every agent's engine loads ${one ? 'it' : 'them'} on its next conversation`
+          ? `${namesList(row.plugins)} ${one ? 'was' : 'were'} installed in the engine outside Silos${from} — every agent's engine loads ${one ? 'it' : 'them'} on its next conversation`
           : `${namesList(row.plugins)} ${one ? 'was' : 'were'} removed from the engine outside Silos — every agent's engine stops loading ${one ? 'it' : 'them'} on its next conversation`
       return { text, doors: ['Review ›'] }
     }
   }
+}
+
+// where «no» is acted on: Keep only accepts (spec t64 §5)
+const IF_NOT = ' If not, roll it back or uninstall it with /plugin in a console; Settings › Engines lists what changed.'
+
+// «1.2 → 1.3», or «1.0.0 now loads from another folder» (same version)
+const moveWords = (from: string, to: string): string =>
+  from !== '' && to !== '' && from !== to ? `${from} → ${to}` : `${to || from}${to || from ? ' ' : ''}now loads from another folder`
+
+/** The question a marketplace event asks when its marketplace does not
+ *  update by itself, or Silos can't tell (R8). */
+function questionWords(row: Extract<SealRow, { kind: 'enginePlugins' }>): string {
+  const m = row.marketplace
+  const names = row.plugins.map(nameOfKey)
+  const one = names.length === 1
+  const doesNot = (who: string): string =>
+    row.selfUpdating === false ? `${who} does not update by itself` : `Silos can't tell whether ${who} updates by itself`
+  const tail = m === undefined ? 'it names no marketplace' : doesNot(`its marketplace ${m}`)
+  let head: string
+  if (row.cause === 'version') {
+    const moves = row.moves ?? []
+    head =
+      moves.length === 1
+        ? `${nameOfKey(moves[0]!.plugin)} ${moveWords(moves[0]!.from, moves[0]!.to)}`
+        : `${namesList(moves.map((x) => nameOfKey(x.plugin)))} moved to new versions`
+  } else if (row.cause === 'dependency') {
+    head = `${namesList(names)} ${one ? 'was installed as a dependency' : 'were installed as dependencies'}`
+  } else {
+    const what = `${namesList(names)} ${one ? 'was' : 'were'} removed because its marketplace ${m ?? ''} delisted ${one ? 'it' : 'them'}`
+    return `${what} — ${m === undefined ? 'it names no marketplace' : doesNot(m)}. Was it you?${IF_NOT}`
+  }
+  return `${head} — ${tail}. Was it you?${IF_NOT}`
 }
 
 // ---------------------------------------------------------------------------
@@ -331,8 +500,8 @@ export function validateJsonObject(bytes: Buffer): string | null {
 }
 
 // agents.json — the reconcile's rules, applied to the raw file (the
-// typed fields Agent.control/ownTurnsPerDay/unattendedSpendPerDay/
-// ownExemptDay arrive with t3; the rules read the raw JSON so they hold
+// typed fields Agent.control/ownExemptDay arrive with t3 — the day knobs
+// live in limits.json now, sealed on their own; the rules read the raw JSON so they hold
 // whatever the type says today).
 const inRange = (v: unknown, lo: number, hi: number): boolean => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 
@@ -366,8 +535,6 @@ export function degradeAgentsJson(bytes: Buffer): Buffer {
   for (const a of raw.agents as Array<Record<string, unknown>>) {
     if (typeof a !== 'object' || a === null) continue
     if (a.control === 'own') a.control = 'told'
-    if ('ownTurnsPerDay' in a && !(a.ownTurnsPerDay === null || inRange(a.ownTurnsPerDay, 1, 200))) delete a.ownTurnsPerDay
-    if ('unattendedSpendPerDay' in a && !(a.unattendedSpendPerDay === null || inRange(a.unattendedSpendPerDay, 1, 1000))) delete a.unattendedSpendPerDay
     if ('taskWakesPerDay' in a && !(a.taskWakesPerDay === null || inRange(a.taskWakesPerDay, 1, 500))) delete a.taskWakesPerDay
     delete a.ownExemptDay
   }
@@ -397,7 +564,24 @@ export interface SealsOpts {
   agents?: () => SealAgent[]
   /** the union of every registered engine's configFiles(folder, home) */
   configFilesOf?: (folder: string, home: string) => string[]
+  /** the union of every registered engine's pluginRootAliases (R1). Absent
+   *  = the hook is not wired: a pass writes NOTHING of the plugin record
+   *  (the boot guard) — given at construction, so the boot pass has it */
+  pluginRootAliases?: () => string[]
+  /** the engine's verdict on its marketplaces (R8). Absent = every verdict
+   *  null: a marketplace event is always a question, never quiet */
+  marketplaceJudge?: MarketplaceJudgeSource
 }
+
+/** Deferral of an incomplete judge is bounded (R8): after this many
+ *  consecutive deferred passes, or DEFER_MAX_MS since the first, the record
+ *  is settled with null verdicts. */
+export const DEFER_MAX_PASSES = 3
+export const DEFER_MAX_MS = 24 * 3600 * 1000
+
+// no harness judge: every verdict undeterminable, nothing delisted, no
+// dependency proven — every marketplace event asks
+const NO_JUDGE: MarketplaceJudge = { complete: true, autoUpdates: () => null, delisted: () => false, dependencyOf: () => false }
 
 interface Cache {
   v: 1
@@ -411,6 +595,10 @@ interface Cache {
   // directories watched by read hash whose files were walked before: a file
   // first seen inside one APPEARED (a planted user subagent, G2-r7)
   dirs: string[]
+  // those trees walked since links became entries (R5): a link first seen
+  // in a tree NOT in it is sealed silently (it predates the deploy) — a
+  // cache written before reads as none
+  linksWalkedDirs?: string[]
   // the engine's plugin record as Silos last read it (ENGINE_PLUGIN_RECORD);
   // absent = never read: the first read is the seal
   pluginRecord?: PluginRecordRead
@@ -425,11 +613,33 @@ export const PAGE_LINES_MAX = 50
 
 const emptyCache = (): Cache => ({ v: 1, files: {}, reads: {}, plugins: {}, rows: [], seen: [], degraded: [], dirs: [], pageLines: [] })
 
-// the plugin record during one read-hash pass: `prev` = Silos' last read,
-// `cur` = the disk now, `kept` = the version directories both name
-type RecordPass = { prev: PluginRecordRead | undefined; cur: PluginRecordRead; kept: ReadonlySet<string> }
+// the plugin record during one read-hash pass: `prev` = the last judged
+// record, `cur` = the disk now, `kept` = the spelled folders a file change
+// inside is a row of THIS pass (kept at the last judgement and still kept
+// now), `retired` = those of them no key names now (R4). `aliases` = the
+// verified aliases (null: the hook is not wired — the boot guard); the
+// diff (`added`, `removed`, `moves`, R2's `unwatchable` rows) is computed
+// before the walk so the async pass can read the judge before settling.
+type RecordPass = {
+  prev: PluginRecordRead | undefined
+  cur: PluginRecordRead
+  kept: ReadonlySet<string>
+  retired: ReadonlySet<string>
+  // the current watchable folders: a file under one is never «retired»,
+  // even inside a retired folder (R4)
+  current: ReadonlySet<string>
+  aliases: string[] | null
+  spelledOf: Map<string, SpelledPath[]>
+  prevSpelledOf: (key: string) => SpelledPath[]
+  added: string[]
+  removed: string[]
+  moves: string[]
+  r2: string[]
+  counts: { n: number; w: number; k: number }
+  judge?: MarketplaceJudge
+}
 
-type ReadHash = { hash: string | null; bytes: Buffer | null; fp: string }
+type ReadHash = { hash: string | null; bytes: Buffer | null; fp: string; link?: true }
 export type WatchedRead = { file: string; folder: string | null; agentIds: string[]; dir?: string }
 // one step of the read-hash plan: a named file, or a tree walked (`bookkeeping`
 // false = the engine's bookkeeping files under it are skipped — the home layer)
@@ -483,7 +693,16 @@ export class Seals {
     this.log = opts.log ?? ((l) => console.log(l))
     this.agentsOf = opts.agents ?? (() => [])
     this.configFilesOf = opts.configFilesOf ?? (() => [])
+    this.aliasesOf = opts.pluginRootAliases ?? null
+    this.judgeSource = opts.marketplaceJudge ?? null
   }
+
+  private readonly aliasesOf: (() => string[]) | null
+  private readonly judgeSource: MarketplaceJudgeSource | null
+  // the record pass's counts, logged once per boot pass; the marketplaces
+  // line, once per process after the first pass that stores verdicts
+  private lastCounts: { n: number; w: number; k: number } | null = null
+  private loggedMarketplaces = false
 
   setAgents(fn: () => SealAgent[]): void {
     this.agentsOf = fn
@@ -718,6 +937,17 @@ export class Seals {
     return this.mem.get(rel)?.copy ?? null
   }
 
+  /** The folders of the agents in play on one engine, from the seal's
+   *  VERIFIED agents.json (agentFoldersOf); [] when there is no such file,
+   *  null when it does not parse — or when it is on disk but the seal holds
+   *  no verified copy of it (set aside, not yet booted): unknown, never «no
+   *  agents». */
+  agentFolders(runsHere: (framework: string | null) => boolean): Array<{ folder: string | null }> | null {
+    const bytes = this.served('agents.json')
+    if (bytes === null && readOrNull(this.abs('agents.json')) !== null) return null
+    return agentFoldersOf(bytes, runsHere)
+  }
+
   /** The file was loaded DEGRADED at boot (double mismatch) and the owner has
    *  not reviewed it yet. The registry reads this to keep own → told. */
   degraded(rel: string): boolean {
@@ -795,6 +1025,8 @@ export class Seals {
     this.reconcilePlugins()
     this.reconcileReads()
     this.saveCache()
+    // counts only, never a path: the check that the alias hook is wired
+    if (this.lastCounts) this.log(`seals: ${this.lastCounts.n} plugin paths, ${this.lastCounts.w} watchable, ${this.lastCounts.k} aliases`)
   }
 
   /** Every store has loaded: from now on nothing is «first seen» on disk —
@@ -909,9 +1141,17 @@ export class Seals {
    *  one that lists nothing else is no row. */
   rows(): SealRow[] {
     const root = this.pluginsRoot()
-    const recorded = installPathsOf((this.cache.pluginRecord ?? this.readPluginRecord()).plugins)
+    const rec = this.cache.pluginRecord ?? this.readPluginRecord()
+    // the STORED kept folders; a path the record names itself (R2) and a
+    // component on the way to a kept folder (R5) stay too
+    const kept = this.storedKept()
+    const named = new Set(Object.values(rec.plugins).flatMap((e) => e.paths ?? []))
+    const onTheWay = (f: string): boolean => {
+      for (const k of kept) if (k === f || k.startsWith(`${f}/`)) return true
+      return false
+    }
     const record = this.pluginRecordFile()
-    const keep = (f: string): boolean => !isEngineBookkeeping(f) && f !== record && (!f.startsWith(root) || underAny(f, recorded))
+    const keep = (f: string): boolean => !isEngineBookkeeping(f) && f !== record && (!f.startsWith(root) || underAny(f, kept) || named.has(f) || onTheWay(f))
     return this.cache.rows.flatMap((r): SealRow[] => {
       if (r.kind !== 'configChanged' || r.record) return [r]
       const files = r.files.filter(keep)
@@ -1335,7 +1575,7 @@ export class Seals {
     let budget = READ_WALK_MAX
     for (const st of steps) {
       if (st.kind !== 'tree') continue
-      const files = walkFiles(st.dir, Math.max(0, budget))
+      const files = walkFiles(st.dir, Math.max(0, budget), { links: true })
       walked.set(st.dir, files)
       budget -= files.length
     }
@@ -1352,7 +1592,7 @@ export class Seals {
     let budget = READ_WALK_MAX
     for (const st of steps) {
       if (st.kind !== 'tree') continue
-      const files = await walkFilesAsync(st.dir, Math.max(0, budget))
+      const files = await walkFilesAsync(st.dir, Math.max(0, budget), { links: true })
       walked.set(st.dir, files)
       budget -= files.length
     }
@@ -1384,7 +1624,13 @@ export class Seals {
   private readNow(file: string): ReadHash {
     const fp = this.fingerprint(file)
     const b = readOrNull(file)
-    return { hash: b === null ? null : sha(b), bytes: file.endsWith('.json') && b !== null && b.length < 512 * 1024 ? b : null, fp }
+    const link = lstatOrNull(file)?.isSymbolicLink() === true
+    return {
+      hash: b === null ? null : sha(b),
+      bytes: file.endsWith('.json') && b !== null && b.length < 512 * 1024 && !link ? b : null,
+      fp,
+      ...(link ? { link: true as const } : {}),
+    }
   }
 
   /** Silos is about to edit a watched file: a foreign change is noticed
@@ -1420,51 +1666,423 @@ export class Seals {
     return plugins === null ? { readable: false, plugins: this.cache.pluginRecord?.plugins ?? {} } : { readable: true, plugins }
   }
 
+  private rootPath(): string {
+    return join(this.home, '.claude', 'plugins')
+  }
+
+  /** The kept folders of the last judgement (a record judged before t64:
+   *  the paths it named). */
+  private storedKept(): Set<string> {
+    const r = this.cache.pluginRecord ?? this.readPluginRecord()
+    return new Set(r.kept ?? installPathsOf(r.plugins))
+  }
+
+  // R1: the aliases that are, this pass, a link whose dev+ino is the root's
+  private verifiedAliases(root: string): string[] {
+    let id: string
+    try {
+      const st = statSync(root)
+      id = `${st.dev}:${st.ino}`
+    } catch {
+      return []
+    }
+    const out: string[] = []
+    for (const a of this.aliasesOf?.() ?? []) {
+      const p = a.replace(/\/+$/, '')
+      try {
+        if (!lstatSync(p).isSymbolicLink()) continue
+        const st = statSync(p)
+        if (`${st.dev}:${st.ino}` === id) out.push(p)
+      } catch {
+        /* gone */
+      }
+    }
+    return out
+  }
+
+  /** The record now, spelled, against the last judgement: what this pass
+   *  keeps (for the walk) and what changed (for settlePluginRecord). */
   private recordPassNow(): RecordPass {
     const prev = this.cache.pluginRecord
     const cur = this.readPluginRecord()
-    const now = installPathsOf(cur.plugins)
-    const kept = new Set(prev === undefined ? [] : [...installPathsOf(prev.plugins)].filter((p) => now.has(p)))
-    return { prev, cur, kept }
+    const root = this.rootPath()
+    const aliases = this.aliasesOf ? this.verifiedAliases(root) : null
+    const memo = new Map<string, SpelledPath>()
+    const spell = (raw: string): SpelledPath => {
+      let s = memo.get(raw)
+      if (!s) {
+        s = { raw, ...respell(raw, root, aliases ?? []) }
+        memo.set(raw, s)
+      }
+      return s
+    }
+    const pathsOf = (e: PluginRecordEntry): string[] => e.paths ?? (e.installPath ? [e.installPath] : [])
+    const spelledOf = new Map(Object.entries(cur.plugins).map(([k, e]) => [k, pathsOf(e).map(spell)] as const))
+    // the stored judgement — or, for a record judged before it existed, the
+    // same paths spelled now (migration, §7)
+    const prevSpelledOf = (k: string): SpelledPath[] => {
+      const e = prev?.plugins[k]
+      return e ? (e.spelled ?? pathsOf(e).map(spell)) : []
+    }
+    const all = [...spelledOf.values()].flat()
+    const counts = { n: all.length, w: all.filter((s) => s.watchable).length, k: aliases?.length ?? 0 }
+    const base = {
+      prev,
+      cur,
+      aliases,
+      spelledOf,
+      prevSpelledOf,
+      counts,
+      added: [] as string[],
+      removed: [] as string[],
+      moves: [] as string[],
+      r2: [] as string[],
+    }
+    // the first read is the seal; the guard and an unreadable record judge
+    // nothing: the stored kept stands
+    if (prev === undefined) return { ...base, kept: new Set(), retired: new Set(), current: new Set() }
+    if (aliases === null || !cur.readable) {
+      return {
+        ...base,
+        kept: new Set(prev.kept ?? installPathsOf(prev.plugins)),
+        retired: new Set(Object.values(prev.retired ?? {}).flat()),
+        current: this.storedCurrent(),
+      }
+    }
+    const migrating = prev.kept === undefined
+    const watchable = (ss: SpelledPath[]): string[] => ss.filter((s) => s.watchable).map((s) => s.spelled)
+    const curWatch = new Set(watchable(all))
+    // R4: what a key still recorded named before and does not name now
+    const retired = new Set<string>()
+    if (!migrating) {
+      for (const k of Object.keys(cur.plugins)) {
+        if (!(k in prev.plugins)) continue
+        for (const p of [...(prev.retired?.[k] ?? []), ...watchable(prevSpelledOf(k))]) if (!curWatch.has(p)) retired.add(p)
+      }
+    }
+    const prevKept = migrating ? Object.keys(prev.plugins).flatMap((k) => watchable(prevSpelledOf(k))) : prev.kept!
+    const kept = new Set(prevKept.filter((p) => curWatch.has(p) || retired.has(p)))
+    const added = Object.keys(cur.plugins).filter((k) => !(k in prev.plugins))
+    const removed = Object.keys(prev.plugins).filter((k) => !(k in cur.plugins))
+    const moves: string[] = [],
+      r2: string[] = []
+    for (const [k, now] of spelledOf) {
+      if (!(k in prev.plugins)) continue
+      const before = prevSpelledOf(k)
+      const beforeRaw = new Set(before.map((s) => s.raw)),
+        beforeSpelled = new Set(before.map((s) => s.spelled))
+      let moved = false
+      for (const s of now) {
+        if (beforeRaw.has(s.raw)) continue
+        // R3: a new raw path whose spelling the key did not name — a move
+        if (!beforeSpelled.has(s.spelled)) moved = true
+        // R2: a set all watchable until now gains an unwatchable path
+        if (!s.watchable && before.every((b) => b.watchable)) r2.push(s.raw)
+      }
+      if (moved) moves.push(k)
+      // R2: watchable at the last judgement, the same raw path, unwatchable
+      // now — and still holding something (vanished: an account trashed)
+      for (const b of before) {
+        if (!b.watchable) continue
+        const n = now.find((s) => s.raw === b.raw)
+        if (n && !n.watchable && nonEmptyDir(b.raw)) r2.push(b.raw)
+      }
+    }
+    return { ...base, kept, retired, current: curWatch, added, removed, moves, r2: [...new Set(r2)] }
+  }
+
+  // the current watchable folders of the last judgement (before t64: the
+  // paths the record named)
+  private storedCurrent(): Set<string> {
+    const r = this.cache.pluginRecord
+    if (!r) return new Set()
+    return new Set(
+      Object.values(r.plugins).flatMap((e) => (e.spelled ? e.spelled.filter((s) => s.watchable).map((s) => s.spelled) : e.installPath ? [e.installPath] : [])),
+    )
   }
 
   /** May a change to `file` (under the engine's plugins/ tree) be a row? Only
-   *  inside a version directory the record named at Silos' last read AND
-   *  still names now — an in-place edit of what the engine loads. A file
-   *  under a path the previous record did not name (a version fetched before
-   *  the record is rewritten, the catalog, caches) is the engine's storage.
-   *  The record file itself is judged by its own diff (reconcileReads). */
+   *  inside a folder kept at the last judgement AND still kept now — an
+   *  in-place edit of what the engine loads (or of a previous version live
+   *  sessions still run). A file under a path the record did not name (a
+   *  version fetched before the record is rewritten, the catalog, caches) is
+   *  the engine's storage. The record file itself is judged by its own diff
+   *  (reconcileReads). */
   private pluginFileMayRow(file: string): boolean {
     if (file === this.pluginRecordFile()) return false
-    return underAny(file, (this.recordPass ?? this.recordPassNow()).kept)
+    return underAny(file, this.recordPass?.kept ?? this.storedKept())
   }
 
-  /** The record now vs Silos' last read: a plugin gained or lost is a row
-   *  (installed / removed outside Silos); a plugin moved to another version
-   *  is the engine's routine — a page line; the record turning unreadable,
-   *  or readable again, is the configChanged row on that file. The read is
-   *  persisted (it survives a restart); the first read is the seal. */
-  private settlePluginRecord(pass: RecordPass): void {
+  // under a retired folder and under no current one (a current folder
+  // nested in a retired one is current: its deletions are rows)
+  private inRetired(file: string): boolean {
+    const retired = this.recordPass?.retired ?? new Set(Object.values(this.cache.pluginRecord?.retired ?? {}).flat())
+    if (!underAny(file, retired)) return false
+    return !underAny(file, this.recordPass?.current ?? this.storedCurrent())
+  }
+
+  // the marketplaces the record names now (keys without `@` name none)
+  private static marketplacesOf(rec: PluginRecordRead): string[] {
+    return [
+      ...new Set(
+        Object.keys(rec.plugins).flatMap((k) => {
+          const m = marketplaceOf(k)
+          return m === null ? [] : [m]
+        }),
+      ),
+    ].sort()
+  }
+
+  /** R8 «when the judge is read»: a pass with a marketplace event, or while
+   *  a recorded marketplace has no stored verdict, or the last store was a
+   *  bounded (incomplete) one. A quiet pass after that reads nothing. */
+  private needsJudge(pass: RecordPass): boolean {
+    if (pass.aliases === null || !pass.cur.readable) return false
+    if (pass.added.length + pass.removed.length + pass.moves.length > 0) return true
+    const prev = pass.prev
+    if ((prev?.autoUpdateIncomplete?.length ?? 0) > 0) return true
+    const stored = prev?.autoUpdate ?? {}
+    return Seals.marketplacesOf(pass.cur).some((m) => !Object.prototype.hasOwnProperty.call(stored, m))
+  }
+
+  /** The record now vs the last judgement (R2–R8). A plugin gained or lost
+   *  is a row; a plugin moved by a marketplace that updates by itself (at
+   *  both ends) is a page line, else a question; R2/R5/R6 are alert rows.
+   *  Without the aliases (the guard) nothing of the record is written; an
+   *  incomplete judge with an event to judge defers (bounded). The first
+   *  read is the seal; the judgement is persisted (it survives a restart). */
+  private settlePluginRecord(pass: RecordPass, walk: { files: ReadonlySet<string>; truncated: boolean }): void {
     const { prev, cur } = pass
-    this.cache.pluginRecord = cur
-    if (prev === undefined) return
+    this.lastCounts = pass.counts
+    if (pass.aliases === null) return
+    if (prev !== undefined && prev.readable !== cur.readable) this.raiseConfigRow(this.pluginRecordFile(), null, [], null, null, { record: true })
+    if (!cur.readable) {
+      this.cache.pluginRecord = prev === undefined ? cur : { ...prev, readable: false }
+      return
+    }
+    const judge = this.needsJudge(pass) ? (pass.judge ?? this.judgeSource?.now() ?? NO_JUDGE) : null
+    const event = pass.added.length + pass.removed.length + pass.moves.length > 0
     const at = new Date(this.now()).toISOString()
-    if (prev.readable !== cur.readable) this.raiseConfigRow(this.pluginRecordFile(), null, [], null, null, { record: true })
-    if (!cur.readable) return
-    const added = Object.keys(cur.plugins).filter((k) => !(k in prev.plugins))
-    const removed = Object.keys(prev.plugins).filter((k) => !(k in cur.plugins))
-    if (added.length > 0) this.raisePluginsRow('installed', added)
-    if (removed.length > 0) this.raisePluginsRow('removed', removed)
-    for (const [k, was] of Object.entries(prev.plugins)) {
-      const is = cur.plugins[k]
-      if (!is || (is.version === was.version && is.installPath === was.installPath)) continue
-      // the version words when both name one and they differ, else the
-      // version directory's name (a re-fetch under the same version)
-      const byVersion = was.version !== null && is.version !== null && was.version !== is.version
-      const label = (e: PluginRecordEntry): string => (byVersion ? e.version! : (e.installPath?.split('/').pop() ?? '?'))
-      const from = label(was),
-        to = label(is)
-      this.addPageLine({ kind: 'pluginVersion', at, plugin: k, from, to, text: `${k.split('@')[0]!} ${from} → ${to}` })
+    let deferred = prev?.deferred
+    let bounded = false
+    if (judge !== null && !judge.complete && event && prev !== undefined) {
+      // nothing of the record is written: the first complete pass judges the
+      // change — within DEFER_MAX_PASSES passes or DEFER_MAX_MS. The boot
+      // pass is always incomplete (the consoles' env is read after it): it
+      // starts the clock but never counts, or restarts would reach the bound
+      const d = { passes: (deferred?.passes ?? 0) + (this.bootPhase ? 0 : 1), since: deferred?.since ?? at }
+      if (d.passes < DEFER_MAX_PASSES && this.now() - Date.parse(d.since) < DEFER_MAX_MS) {
+        this.cache.pluginRecord = { ...prev, deferred: d }
+        return
+      }
+      deferred = d
+      bounded = true
+    }
+    // a pass with nothing left to defer ends a deferral (unless it read an
+    // incomplete judge — that keeps the count, §8 12a): no stale `since`
+    if (!event && (judge === null || judge.complete)) deferred = undefined
+    const j = judge ?? NO_JUDGE
+    // R8, the verdict across passes: ON only when the stored verdict and the
+    // current one are ON; OFF when either is; else null. A stored verdict a
+    // bounded settle wrote counts as absent: the current one alone applies
+    const stored = prev?.autoUpdate ?? {}
+    const storedIncomplete = new Set(prev?.autoUpdateIncomplete ?? [])
+    const storedOf = (m: string): boolean | null | undefined =>
+      Object.prototype.hasOwnProperty.call(stored, m) && !storedIncomplete.has(m) ? stored[m] : undefined
+    const applied = (key: string): boolean | null => {
+      const m = marketplaceOf(key)
+      if (m === null) return null
+      const c = j.autoUpdates(m)
+      const s = storedOf(m)
+      if (s === undefined) return c
+      return s === true && c === true ? true : s === false || c === false ? false : null
+    }
+    const mktOf = (key: string): { marketplace?: string } => {
+      const m = marketplaceOf(key)
+      return m === null ? {} : { marketplace: m }
+    }
+    const verdictOf = (key: string): false | null => (applied(key) === false ? false : null)
+    // the page lines of this pass, one per event × marketplace (R7)
+    const lines = new Map<string, { event: 'move' | 'dependency' | 'delisted'; marketplace: string; keys: string[] }>()
+    const line = (event: 'move' | 'dependency' | 'delisted', key: string): void => {
+      const marketplace = marketplaceOf(key)!
+      const id = `${event}|${marketplace}`
+      const l = lines.get(id) ?? { event, marketplace, keys: [] }
+      l.keys.push(key)
+      lines.set(id, l)
+    }
+    const moveOf = (key: string): { plugin: string; from: string; to: string } => {
+      const was = prev?.plugins[key],
+        is = cur.plugins[key]
+      return { plugin: key, from: was?.version ?? '', to: is?.version ?? '' }
+    }
+    if (prev !== undefined) {
+      // removed: delisted by its marketplace, or the ordinary row
+      const removed: string[] = []
+      for (const k of pass.removed) {
+        if (!j.delisted(k)) {
+          removed.push(k)
+          continue
+        }
+        if (applied(k) === true) line('delisted', k)
+        else this.raisePluginsRow({ change: 'removed', cause: 'delisted', ...mktOf(k), selfUpdating: verdictOf(k) }, [k])
+      }
+      if (removed.length > 0) this.raisePluginsRow({ change: 'removed' }, removed)
+      // added: a dependency its marketplace's pass installed (a qualified
+      // parent lists it, every link ON), a path Silos can't watch, or the
+      // ordinary row
+      const unwatchableKey = (k: string): boolean => (pass.spelledOf.get(k) ?? []).some((s) => !s.watchable)
+      const pathOf = (k: string): { installPath: string | null } => ({ installPath: (cur.plugins[k]?.paths ?? [])[0] ?? cur.plugins[k]?.installPath ?? null })
+      const added = new Set(pass.added)
+      const parents = Object.keys(cur.plugins).filter((k) => !added.has(k) && applied(k) === true)
+      const candidates = pass.added.filter((k) => cur.plugins[k]!.auto && !unwatchableKey(k) && applied(k) === true)
+      const qualified = Object.fromEntries([...parents, ...candidates].map((k) => [k, pathOf(k)]))
+      const everyone = Object.fromEntries(Object.keys(cur.plugins).map((k) => [k, pathOf(k)]))
+      const installed: string[] = [],
+        unwatchable: string[] = []
+      for (const k of pass.added) {
+        if (unwatchableKey(k)) {
+          unwatchable.push(k)
+          continue
+        }
+        if (!cur.plugins[k]!.auto) {
+          installed.push(k)
+          continue
+        }
+        if (applied(k) === true && j.dependencyOf(k, candidates, qualified)) line('dependency', k)
+        else if (applied(k) !== true && j.dependencyOf(k, [k], everyone))
+          this.raisePluginsRow({ change: 'installed', cause: 'dependency', ...mktOf(k), selfUpdating: verdictOf(k) }, [k])
+        else installed.push(k)
+      }
+      if (installed.length > 0) this.raisePluginsRow({ change: 'installed' }, installed)
+      if (unwatchable.length > 0) this.raisePluginsRow({ change: 'installed', unwatchable: true }, unwatchable)
+      // moves (R3): a line from a marketplace that moves by itself, else a
+      // question — one row per marketplace × verdict × day
+      for (const k of pass.moves) {
+        if (applied(k) === true) line('move', k)
+        else this.raisePluginsRow({ change: 'moved', cause: 'version', ...mktOf(k), selfUpdating: verdictOf(k) }, [k], [moveOf(k)])
+      }
+      // R2: a path that turned unwatchable — always an alert
+      for (const p of pass.r2) this.raiseConfigRow(p, null, [], null, null)
+    }
+    for (const l of lines.values())
+      this.addPageLine(
+        pluginLine(
+          at,
+          l.event,
+          l.marketplace,
+          l.keys.map((k) => moveOf(k)),
+        ),
+      )
+    // the verdicts: stored by a pass that read a complete judge (or a
+    // bounded settle, marked incomplete); a flip OFF/null → ON is a line
+    const markets = Seals.marketplacesOf(cur)
+    let autoUpdate = prev?.autoUpdate
+    let autoUpdateIncomplete = prev?.autoUpdateIncomplete
+    if (judge !== null && (judge.complete || bounded)) {
+      if (judge.complete) {
+        for (const m of markets) {
+          const s = storedOf(m)
+          if (s !== undefined && s !== true && judge.autoUpdates(m) === true) {
+            this.addPageLine({
+              kind: 'pluginVersion',
+              at,
+              plugin: '',
+              from: '',
+              to: '',
+              marketplace: m,
+              event: 'selfUpdating',
+              text: `${m} now updates by itself`,
+            })
+          }
+        }
+        deferred = undefined
+      }
+      if (judge.complete) {
+        autoUpdate = Object.fromEntries(markets.map((m) => [m, judge.autoUpdates(m)]))
+        autoUpdateIncomplete = undefined
+      } else {
+        // a bounded settle keeps each complete verdict it had; only the
+        // marketplaces without one get null, marked incomplete
+        const missing = markets.filter((m) => storedOf(m) === undefined)
+        autoUpdate = Object.fromEntries(markets.map((m) => [m, storedOf(m) ?? null]))
+        autoUpdateIncomplete = missing
+      }
+    }
+    // R4: the folders a key still recorded named before and not now, while
+    // they exist; KEPT = the current watchable paths plus those
+    const watchable = (ss: SpelledPath[]): string[] => ss.filter((s) => s.watchable).map((s) => s.spelled)
+    const curWatch = new Set(watchable([...pass.spelledOf.values()].flat()))
+    const retired: Record<string, string[]> = {}
+    if (prev !== undefined && prev.kept !== undefined) {
+      for (const k of Object.keys(cur.plugins)) {
+        if (!(k in prev.plugins)) continue
+        const was = [...new Set([...(prev.retired?.[k] ?? []), ...watchable(pass.prevSpelledOf(k))])].filter((p) => !curWatch.has(p) && existsSync(p))
+        if (was.length > 0) retired[k] = was.sort()
+      }
+    }
+    const kept = [...new Set([...curWatch, ...Object.values(retired).flat()])].sort()
+    // R5: every component of a kept path below the root that is a link —
+    // a new one is a row, once (seeded silently the first time)
+    const root = this.rootPath()
+    const componentsOf = (p: string): string[] => {
+      const parts = p.slice(root.length).split('/').filter(Boolean)
+      return parts.map((_, i) => `${root}/${parts.slice(0, i + 1).join('/')}`)
+    }
+    const isLink = new Map<string, boolean>()
+    const linked = (c: string): boolean => {
+      let v = isLink.get(c)
+      if (v === undefined) {
+        v = lstatOrNull(c)?.isSymbolicLink() ?? false
+        isLink.set(c, v)
+      }
+      return v
+    }
+    const linkedNow = new Set(kept.flatMap((p) => componentsOf(p).filter(linked)))
+    const seedLinks = prev?.linkedComponents === undefined
+    const prevLinked = new Set(prev?.linkedComponents ?? [])
+    for (const c of linkedNow) if (!seedLinks && !prevLinked.has(c)) this.raiseConfigRow(c, null, [], null, null)
+    // R6: a kept path R5 does not explain, with nothing walked under it but
+    // files on disk — a row when it ENTERS the table (skipped on a cut walk)
+    const prevUnwalked = prev?.unwalked
+    let unwalked: string[]
+    if (walk.truncated) unwalked = (prevUnwalked ?? []).filter((p) => kept.includes(p))
+    else {
+      const walkedDirs = new Set<string>()
+      for (const f of walk.files) {
+        if (!f.startsWith(`${root}/`)) continue
+        for (let d = dirname(f); d.length > root.length && !walkedDirs.has(d); d = dirname(d)) walkedDirs.add(d)
+      }
+      const rawOf = new Map(
+        [...pass.spelledOf.values()]
+          .flat()
+          .filter((s) => s.watchable)
+          .map((s) => [s.spelled, s.raw] as const),
+      )
+      unwalked = kept.filter((p) => !componentsOf(p).some((c) => linkedNow.has(c)) && !walkedDirs.has(p) && holdsFiles(rawOf.get(p) ?? p))
+      const before = new Set(prevUnwalked ?? [])
+      if (prevUnwalked !== undefined) for (const p of unwalked) if (!before.has(p)) this.raiseConfigRow(p, null, [], null, null)
+    }
+    const plugins = Object.fromEntries(Object.entries(cur.plugins).map(([k, e]) => [k, { ...e, spelled: pass.spelledOf.get(k) ?? [] }]))
+    this.cache.pluginRecord = {
+      readable: true,
+      plugins,
+      retired,
+      kept,
+      linkedComponents: [...linkedNow].sort(),
+      unwalked,
+      ...(autoUpdate ? { autoUpdate } : {}),
+      ...(autoUpdateIncomplete && autoUpdateIncomplete.length > 0 ? { autoUpdateIncomplete } : {}),
+      ...(deferred ? { deferred } : {}),
+    }
+    // counts only, from the STORED verdicts (never a judge call): once per
+    // process, after the first pass that holds complete ones
+    if (!this.loggedMarketplaces && autoUpdate && !(autoUpdateIncomplete && autoUpdateIncomplete.length > 0)) {
+      this.loggedMarketplaces = true
+      const v = Object.values(autoUpdate)
+      this.log(
+        `seals: ${v.length} marketplaces (on ${v.filter((x) => x === true).length}, off ${v.filter((x) => x === false).length}, undeterminable ${v.filter((x) => x === null).length})`,
+      )
     }
   }
 
@@ -1477,18 +2095,40 @@ export class Seals {
     if (this.recordPass === null) this.saveCache()
   }
 
-  private raisePluginsRow(change: 'installed' | 'removed', plugins: string[]): void {
+  // one open row per change × cause × marketplace × verdict × watchability × day
+  private raisePluginsRow(
+    shape: {
+      change: 'installed' | 'removed' | 'moved'
+      cause?: 'dependency' | 'delisted' | 'version'
+      marketplace?: string
+      selfUpdating?: false | null
+      unwatchable?: true
+    },
+    plugins: string[],
+    moves?: Array<{ plugin: string; from: string; to: string }>,
+  ): void {
     const day = dayOf(this.now())
     const open = this.cache.rows.find(
-      (r): r is Extract<SealRow, { kind: 'enginePlugins' }> => r.kind === 'enginePlugins' && r.change === change && r.day === day,
+      (r): r is Extract<SealRow, { kind: 'enginePlugins' }> =>
+        r.kind === 'enginePlugins' &&
+        r.change === shape.change &&
+        r.day === day &&
+        r.cause === shape.cause &&
+        r.marketplace === shape.marketplace &&
+        r.selfUpdating === shape.selfUpdating &&
+        r.unwatchable === shape.unwatchable,
     )
     if (open) {
       for (const p of plugins) if (!open.plugins.includes(p)) open.plugins.push(p)
+      for (const m of moves ?? []) {
+        open.moves ??= []
+        if (!open.moves.some((x) => x.plugin === m.plugin && x.from === m.from && x.to === m.to)) open.moves.push(m)
+      }
       open.at = new Date(this.now()).toISOString()
       this.saveCache()
       return
     }
-    this.addRow({ kind: 'enginePlugins', change, plugins: [...plugins], day })
+    this.addRow({ kind: 'enginePlugins', ...shape, plugins: [...plugins], day, ...(moves ? { moves: [...moves] } : {}) })
   }
 
   private observeRead(file: string, folder: string | null, agentIds: string[], dir?: string): void {
@@ -1510,15 +2150,20 @@ export class Seals {
     if (n.hash === null) delete this.cache.reads[file]
     else this.cache.reads[file] = n.hash
     // under the engine's plugins/ tree only what the record names loads
-    if (file.startsWith(this.pluginsRoot()) && !this.pluginFileMayRow(file)) return
+    const plugin = file.startsWith(this.pluginsRoot())
+    if (plugin && !this.pluginFileMayRow(file)) return
+    // a previous version folder: only running conversations use it (R4)
+    const opts = plugin && this.inRetired(file) ? { retired: true as const } : {}
     // first sight (a folder newly watched, the first boot): the read is the
-    // seal — unless it sits in a directory already walked: it APPEARED
+    // seal — unless it sits in a directory already walked: it APPEARED. A
+    // link in a tree never walked with links predates them (R5): sealed
     if (known === undefined) {
-      if (n.hash !== null && dir !== undefined && this.cache.dirs.includes(dir)) this.raiseConfigRow(file, folder, agentIds, null, n.bytes)
+      if (n.hash !== null && dir !== undefined && this.cache.dirs.includes(dir) && !(n.link && !(this.cache.linksWalkedDirs ?? []).includes(dir)))
+        this.raiseConfigRow(file, folder, agentIds, null, n.bytes, opts)
       return
     }
     if (known === n.hash) return
-    this.raiseConfigRow(file, folder, agentIds, prev?.bytes ?? null, n.bytes)
+    this.raiseConfigRow(file, folder, agentIds, prev?.bytes ?? null, n.bytes, opts)
   }
 
   private raiseConfigRow(
@@ -1527,7 +2172,7 @@ export class Seals {
     agentIds: string[],
     before: Buffer | null,
     after: Buffer | null,
-    opts: { record?: true } = {},
+    opts: { record?: true; retired?: true } = {},
   ): void {
     const day = dayOf(this.now())
     const engineOnly = /\/\.claude\/settings[^/]*\.json$/.test(file) && before !== null && after !== null ? onlyEngineKeys(before, after) : null
@@ -1537,7 +2182,8 @@ export class Seals {
     }
     if (isEngineBookkeeping(file) || this.cache.seen.includes(`config|${file}|${day}`)) return
     const open = this.cache.rows.find(
-      (r): r is Extract<SealRow, { kind: 'configChanged' }> => r.kind === 'configChanged' && r.folder === folder && r.day === day && r.record === opts.record,
+      (r): r is Extract<SealRow, { kind: 'configChanged' }> =>
+        r.kind === 'configChanged' && r.folder === folder && r.day === day && r.record === opts.record && r.retired === opts.retired,
     )
     if (open) {
       if (!open.files.includes(file)) open.files.push(file)
@@ -1545,7 +2191,15 @@ export class Seals {
       this.saveCache()
       return
     }
-    this.addRow({ kind: 'configChanged', folder, agentIds, files: [file], day, ...(opts.record ? { record: true as const } : {}) })
+    this.addRow({
+      kind: 'configChanged',
+      folder,
+      agentIds,
+      files: [file],
+      day,
+      ...(opts.record ? { record: true as const } : {}),
+      ...(opts.retired ? { retired: true as const } : {}),
+    })
   }
 
   reconcileReads(): void {
@@ -1555,13 +2209,30 @@ export class Seals {
     try {
       const watched = this.watchedReads()
       for (const w of watched) this.observeRead(w.file, w.folder, w.agentIds, w.dir)
-      if (!this.walkTruncated) this.sweepGonePluginFiles(new Set(watched.map((w) => w.file)))
-      this.settlePluginRecord(pass)
+      const files = new Set(watched.map((w) => w.file))
+      if (!this.walkTruncated) this.sweepGonePluginFiles(files)
+      this.settlePluginRecord(pass, { files, truncated: this.walkTruncated })
     } finally {
       this.recordPass = null
     }
-    for (const d of this.walkedNow) if (!this.cache.dirs.includes(d)) this.cache.dirs.push(d)
+    this.noteWalkedDirs()
     this.saveCache()
+  }
+
+  // the trees walked this pass: walked before (a file first seen there
+  // appeared), and walked with links as entries (R5)
+  private noteWalkedDirs(): void {
+    const links = (this.cache.linksWalkedDirs ??= [])
+    for (const d of this.walkedNow) {
+      if (!this.cache.dirs.includes(d)) {
+        this.cache.dirs.push(d)
+        this.readsDirty = true
+      }
+      if (!links.includes(d)) {
+        links.push(d)
+        this.readsDirty = true
+      }
+    }
   }
 
   /** The read-hash pass of the server's tick: the same rules and results as
@@ -1608,17 +2279,17 @@ export class Seals {
       }
       this.walkedNow.clear()
       this.noteWalk(truncated, dirs)
-      if (!this.walkTruncated) await released(this.sweepGone(new Set(watched.map((w) => w.file))))
-      this.settlePluginRecord(pass)
+      const files = new Set(watched.map((w) => w.file))
+      if (!this.walkTruncated) await released(this.sweepGone(files))
+      // the judge's snapshot is read async, before the shared settle — and
+      // only when the pass needs it (R8)
+      if (this.judgeSource && this.needsJudge(pass)) pass.judge = await this.judgeSource.nowAsync()
+      this.settlePluginRecord(pass, { files, truncated: this.walkTruncated })
     } finally {
       this.recordPass = null
       this.touchedDuringPass = null
     }
-    for (const d of this.walkedNow)
-      if (!this.cache.dirs.includes(d)) {
-        this.cache.dirs.push(d)
-        this.readsDirty = true
-      }
+    this.noteWalkedDirs()
     if (JSON.stringify(this.cache.pluginRecord ?? null) !== recordBefore) this.readsDirty = true
     // rows and their folds saved themselves (addRow / raise*); the rest only if changed
     if (this.readsDirty) this.saveCache()
@@ -1638,11 +2309,13 @@ export class Seals {
     let i = 0
     for (const file of Object.keys(this.cache.reads)) {
       if (++i % SLICE === 0) yield
-      if (!file.startsWith(root) || walked.has(file) || lstatOrNull(file) !== null) continue
+      // missing from a complete walk = gone (a file now behind a link too)
+      if (!file.startsWith(root) || walked.has(file)) continue
       this.readsDirty = true
       delete this.cache.reads[file]
       this.readHashes.delete(file)
-      if (!isEngineBookkeeping(file) && this.pluginFileMayRow(file)) this.raiseConfigRow(file, null, [], null, null)
+      // a deletion in a previous version folder is the engine's prune (R4)
+      if (!isEngineBookkeeping(file) && this.pluginFileMayRow(file) && !this.inRetired(file)) this.raiseConfigRow(file, null, [], null, null)
     }
   }
 
@@ -1734,7 +2407,7 @@ const STREAM_HASH_OVER = 1024 * 1024
 async function readHashAsync(file: string, fp: string): Promise<ReadHash> {
   try {
     const st = await lstat(file)
-    if (st.isSymbolicLink()) return { hash: sha(Buffer.from(`link:${await readlink(file)}`)), bytes: null, fp }
+    if (st.isSymbolicLink()) return { hash: sha(Buffer.from(`link:${await readlink(file)}`)), bytes: null, fp, link: true }
     if (!st.isFile()) return { hash: sha(Buffer.from('not-a-file')), bytes: null, fp }
     if (st.size > STREAM_HASH_OVER) {
       const h = createHash('sha256')
@@ -1745,6 +2418,79 @@ async function readHashAsync(file: string, fp: string): Promise<ReadHash> {
     return { hash: sha(b), bytes: file.endsWith('.json') && b.length < 512 * 1024 ? b : null, fp }
   } catch {
     return { hash: null, bytes: null, fp }
+  }
+}
+
+function nonEmptyDir(p: string): boolean {
+  try {
+    return readdirSync(p).length > 0
+  } catch {
+    return false
+  }
+}
+
+/** R6 «non-empty»: the folder holds a non-directory entry (a file, a
+ *  link…) anywhere below it, the engine's bookkeeping aside. A cleanup that
+ *  stopped halfway, leaving empty subdirectories, holds nothing. */
+function holdsFiles(dir: string): boolean {
+  const stack = [dir]
+  while (stack.length > 0) {
+    const d = stack.pop()!
+    let entries
+    try {
+      entries = readdirSync(d, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      const p = join(d, e.name)
+      if (e.isDirectory()) stack.push(p)
+      else if (!isEngineBookkeeping(p)) return true
+    }
+  }
+  return false
+}
+
+/** One page line of a pass for one marketplace (R7): its moves, the
+ *  dependencies it installed, or the plugins it delisted (§5 words). */
+function pluginLine(
+  at: string,
+  event: 'move' | 'dependency' | 'delisted',
+  marketplace: string,
+  moves: Array<{ plugin: string; from: string; to: string }>,
+): PageLine {
+  const keys = moves.map((x) => x.plugin)
+  const names = keys.map(nameOfKey)
+  const one = keys.length === 1
+  const first = moves[0]!
+  let text: string,
+    from = '',
+    to = ''
+  if (event === 'move') {
+    const same = moves.every((x) => x.from === first.from && x.to === first.to)
+    if (same) {
+      from = first.from
+      to = first.to
+    }
+    if (one) text = `${names[0]!} ${moveWords(first.from, first.to)}`
+    else if (same && first.from !== '' && first.to !== '' && first.from !== first.to) text = `${namesList(names)} ${first.from} → ${first.to}`
+    else if (moves.every((x) => x.from === x.to)) text = `${namesList(names)} now load from another folder`
+    else text = `${namesList(names)} updated`
+  } else if (event === 'dependency') {
+    text = one ? `${names[0]!}${first.to ? ` ${first.to}` : ''} installed as a dependency` : `${namesList(names)} installed as dependencies`
+  } else {
+    text = one ? `${names[0]!} removed — its marketplace delisted it` : `${namesList(names)} removed — their marketplace delisted them`
+  }
+  return {
+    kind: 'pluginVersion',
+    at,
+    plugin: keys[0]!,
+    from,
+    to,
+    plugins: keys,
+    marketplace,
+    text: `${text} — from ${one ? 'its' : 'their'} marketplace ${marketplace}`,
+    ...(event === 'move' ? {} : { event }),
   }
 }
 

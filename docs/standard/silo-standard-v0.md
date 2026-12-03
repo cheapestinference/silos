@@ -253,6 +253,24 @@ the validator enforces (`conformance.md` §8), not a courtesy.
 Full catalogs are in `catalogs.md`; the single grammar of predicates and
 aggregators is in `expressions.md`.
 
+## Conduct
+
+A silo MAY supply **method text** for a conduct slot (`spec.conduct`): how an agent
+behaves at a place where the kernel already composes what it reads — a turn about
+one task (`task-turn`), leaving a task (`tasks`), a review ask (`review`). The
+facts and recipes of the kernel's API, its frames, the lines its code recognises
+and what it enforces by refusal are the kernel's floor and are never replaced.
+
+- A unit replaces its slot **whole**; there is no per-sentence override and no
+  type field — the slot is the type.
+- **One unit per slot and agent**: the first silo in the operator's order for that
+  slot that is active, has the slot on and counts the agent among its producers.
+- A **clash** is decided by the owner at approval («use these» or «keep the one in
+  force»); never last-wins. Uninstalling gives the slot back to the next silo.
+- Each text has a cap; no slot carries text into the start briefing, so a silo
+  never adds always-on text. Rules in `catalogs.md`, «Conduct slots»; checks in
+  `conformance.md` §13.
+
 ## Relations
 
 A silo MAY declare typed relations between existing hubs (`spec.relations[]`,

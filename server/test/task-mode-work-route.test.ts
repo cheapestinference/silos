@@ -114,7 +114,10 @@ async function world(opts: { bound?: string[]; conversations?: string[] } = {}) 
     sources: {},
     lastWrite: null,
   } as unknown as SiloReading
-  const store = new TaskModeStore(join(base, 'data'))
+  // the fixtures are dated 2026-11-03: the world runs on that day's clock,
+  // or a month later its delivered wakes read as expired (WAKE_KEEP_MS)
+  const clock = (): number => Date.parse('2026-11-03T10:00:00Z')
+  const store = new TaskModeStore(join(base, 'data'), undefined, clock)
   const appended: Array<[string, string, unknown]> = []
   // the owner's link (ownerLink): a pending/in_progress task is
   // CLAIMED — linked and in progress in one write (linkAndSet)
@@ -162,6 +165,7 @@ async function world(opts: { bound?: string[]; conversations?: string[] } = {}) 
     send: () => {
       throw new Error('no turns in this test')
     },
+    now: clock,
   })
   app = buildServer({
     index,

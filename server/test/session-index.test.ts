@@ -349,7 +349,7 @@ describe('ephemeral noise (sessions under the OS tmp dir)', () => {
     mkdirSync(join(root, REAL_FOLDER), { recursive: true })
     writeFileSync(join(root, REAL_FOLDER, 'main.jsonl'), REAL_LINE)
 
-    const withEphemeral = claudeSessionIndex(root, cache, [], prefix)
+    const withEphemeral = claudeSessionIndex(root, cache, [], [prefix])
     await withEphemeral.init()
     expect(withEphemeral.getMeta(ephFolder, 'zzz')).toBeNull()
     expect(withEphemeral.getMeta(REAL_FOLDER, 'main')).not.toBeNull()
@@ -361,7 +361,7 @@ describe('ephemeral noise (sessions under the OS tmp dir)', () => {
     mkdirSync(join(root, ephFolder), { recursive: true })
     writeFileSync(join(root, ephFolder, 'zzz.jsonl'), '{"type":"user","cwd":"/tmp/claude-1234/x/scratchpad-r2","message":{"role":"user","content":"smoke"}}\n')
 
-    const withEphemeral = claudeSessionIndex(root, cache, [], prefix)
+    const withEphemeral = claudeSessionIndex(root, cache, [], [prefix])
     await withEphemeral.init()
     const m = await withEphemeral.refresh(ephFolder, 'zzz')
     expect(m).toBeNull()
@@ -384,7 +384,7 @@ describe('ephemeral noise (sessions under the OS tmp dir)', () => {
     mkdirSync(join(root, REAL_FOLDER), { recursive: true })
     writeFileSync(join(root, REAL_FOLDER, 'main.jsonl'), REAL_LINE)
 
-    const merged = claudeSessionIndex(root, cache, ['-muted-observer'], prefix)
+    const merged = claudeSessionIndex(root, cache, ['-muted-observer'], [prefix])
     await merged.init()
     expect(merged.getMeta(ephFolder, 'zzz')).toBeNull()
     expect(merged.getMeta('-muted-observer', 'yyy')).toBeNull()

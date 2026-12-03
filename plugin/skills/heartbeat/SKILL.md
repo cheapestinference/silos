@@ -1,6 +1,6 @@
 ---
 name: heartbeat
-description: Use when your turn opens with «This is your heartbeat» — Silos woke you to decide, not to work. Answer or close your messages, start a pending task someone left you, record each idea you weigh, and sleep when nothing of your mission needs you.
+description: Use when your turn opens with «This is your heartbeat» — Silos woke you to decide, not to work.
 ---
 
 # Heartbeat — you decide here; you do not work here

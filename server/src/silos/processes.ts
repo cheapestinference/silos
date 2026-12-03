@@ -931,7 +931,27 @@ export class ProcessRecords implements KernelRecordSource {
   // `fresh` (a removal's re-check at the gesture) reads the table once more.
   // null: nothing to tell from (no recent scan; no table here) — the caller
   // says it can't tell, and never acts on it.
-  async inside(dirs: readonly string[], o: { fresh?: boolean; maxAgeMs?: number } = {}): Promise<Map<string, { count: number; sessions: string[] }> | null> {
+  //
+  // `requireComplete` (the trash door, t53 R8) gives THREE answers: the map;
+  // null when Silos cannot tell (the table unreadable, or its process list
+  // capped — a capped socket scan alone does not count); 'unsupported' when
+  // the platform has no process table at all (the table's own first test).
+  // It implies `fresh`. Without it: today's two answers.
+  async inside(dirs: readonly string[], o: { fresh?: boolean; maxAgeMs?: number }): Promise<Map<string, { count: number; sessions: string[] }> | null>
+  async inside(dirs: readonly string[], o: { requireComplete: true }): Promise<Map<string, { count: number; sessions: string[] }> | null | 'unsupported'>
+  async inside(dirs: readonly string[]): Promise<Map<string, { count: number; sessions: string[] }> | null>
+  async inside(
+    dirs: readonly string[],
+    o: { fresh?: boolean; maxAgeMs?: number; requireComplete?: true } = {},
+  ): Promise<Map<string, { count: number; sessions: string[] }> | null | 'unsupported'> {
+    if (o.requireComplete) {
+      if (!this.o.table) return null
+      if (this.o.table.supported?.() === false) return 'unsupported'
+      const keys = this.o.sessionKeys()
+      const t = await this.o.table.read(keys)
+      if (!t || (t.procsComplete ?? t.complete) === false) return null
+      return countInside(workingOf(t, keys), dirs)
+    }
     let procs: WorkingProcess[] | null = null
     const maxAge = o.maxAgeMs ?? 2 * PROCESS_TICK_MS
     if (!o.fresh) {
@@ -968,4 +988,27 @@ export function countInside(procs: readonly WorkingProcess[], dirs: readonly str
     }
   }
   return out
+}
+
+// Proof of life of the background commands a conversation awaits (run-once
+// work that outlives a turn is a background shell in the conversation that
+// owns it). `runs`: a process of the conversation's thread runs now — alive
+// AND its conversation runs (a dead engine sends no notification, so its
+// leftovers prove nothing). `awaitsLiveShell`: the thread also awaits a
+// background command (its transcript says so) — what spares its console
+// from sleep (terminal-service.ts); `runs` keeps it «working» past
+// SHELL_MAX_MS (work-live.ts).
+export function shellProof(o: {
+  threadOf: (sessionId: string) => readonly string[]
+  awaitsShell: (sessionId: string) => boolean
+  processes: Pick<ProcessRecords, 'ofSessions'>
+}): { runs: (sessionId: string) => boolean; awaitsLiveShell: (sessionId: string) => boolean } {
+  const runsIn = (ids: readonly string[]): boolean => ids.length > 0 && o.processes.ofSessions(ids).some((v) => v.state === 'running')
+  return {
+    runs: (sessionId) => runsIn(o.threadOf(sessionId)),
+    awaitsLiveShell: (sessionId) => {
+      const ids = o.threadOf(sessionId)
+      return ids.some((id) => o.awaitsShell(id)) && runsIn(ids)
+    },
+  }
 }

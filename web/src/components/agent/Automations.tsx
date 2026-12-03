@@ -7,16 +7,16 @@
 import { useStore } from '../../store'
 import { relTime } from '../../lib/rel-time'
 import type { AgentView, Automation } from '../../lib/types'
-import { isDone, doneLabel, nextRunIn, runStatusLabel, triggerSummary } from '../../lib/automations'
+import { isEnded, endedLabel, nextRunIn, runStatusLabel, triggerSummary } from '../../lib/automations'
 import { isBeatAutomation } from '../../lib/automations-signal'
 
 // the plain word after the name — only when the row is not simply armed
 // (the same vocabulary as AutomationsList). The agent's own heartbeat
 // (heartbeat-*) never lists here: its home is the Heartbeat
 // row above it in the same control block.
-function stateWord(a: Automation, pending: boolean): string | null {
+function stateWord(a: Automation, pending: boolean, ended: boolean): string | null {
   if (pending) return 'needs your approval'
-  if (isDone(a)) return 'done'
+  if (ended) return 'ended'
   if (a.paused) return 'paused'
   if (a.lastRun?.status === 'failed') return 'last run failed'
   if (a.approval) return 'asks first'
@@ -25,8 +25,9 @@ function stateWord(a: Automation, pending: boolean): string | null {
 
 function Row({ automation, pending, nowMs, history = false }: { automation: Automation; pending: boolean; nowMs: number; history?: boolean }) {
   const openAutomation = useStore((s) => s.openAutomation)
-  const done = isDone(automation)
-  const word = stateWord(automation, pending)
+  const live = useStore((s) => s.automationsLive[automation.id] !== undefined)
+  const done = isEnded(automation, nowMs, live)
+  const word = stateWord(automation, pending, done)
   const alert = pending || automation.lastRun?.status === 'failed'
   const next = done || automation.paused || automation.trigger.kind === 'once' ? null : nextRunIn(automation, nowMs)
   const last = automation.lastRun
@@ -41,7 +42,7 @@ function Row({ automation, pending, nowMs, history = false }: { automation: Auto
         {word ? <span className={`shrink-0 text-xs ${alert ? 'text-terracotta' : 'text-ink-2'}`}>{word}</span> : null}
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-2">
           {done
-            ? doneLabel(automation)
+            ? endedLabel(automation)
             : // Now says how it went: its last run first, then the next
               history && last
               ? `last ${runStatusLabel(last.status)} ${relTime(Date.parse(last.at), nowMs)}${next ? ` · next ${next}` : ''}`
@@ -85,7 +86,7 @@ export function AgentAutomations({ agent, history = false, all = false }: { agen
   const add = (): void => useStore.getState().changePage({ kind: 'automation', id: 'new', agent: agent.id })
   // Now is the cover: the ones that need a look first, then the armed, three
   // rows at most — the whole list is one door away
-  const rank = (a: Automation): number => (pendingIds.has(a.id) || a.lastRun?.status === 'failed' ? 0 : isDone(a) ? 3 : a.paused ? 2 : 1)
+  const rank = (a: Automation): number => (pendingIds.has(a.id) || a.lastRun?.status === 'failed' ? 0 : isEnded(a, nowMs) ? 3 : a.paused ? 2 : 1)
   const sorted = [...automations].sort((a, b) => rank(a) - rank(b))
   const shown = all ? sorted : sorted.slice(0, ROWS_ON_NOW)
   const openTab = (): void => {

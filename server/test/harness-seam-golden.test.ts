@@ -342,7 +342,7 @@ describe('routes', () => {
     registry.create({ id: 'builder', name: 'Builder', folder })
     registry.create({ id: 'oc', name: 'Oc', folder, framework: 'opencode' })
     const index = claudeSessionIndex(root, join(dataDir, 'cache.json'))
-    reader = new OpenCodeReader({ dataDir, registry, globalDb: oc.path, muted: [], ephemeralPrefix: null })
+    reader = new OpenCodeReader({ dataDir, registry, globalDb: oc.path, muted: [], ephemeralPrefixes: null })
     index.addReader(reader)
     await index.init()
     index.stopHeartbeat()

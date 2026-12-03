@@ -12,19 +12,54 @@ export const FENCE_REFUSAL_RE =
   /denied by your permission settings|covered by a \w+ deny rule in your permission settings|Permission to (use \w+ with command .*|read .*) has been denied/i
 
 /** A tool_result's text as the harness meant it: the `<tool_use_error>`
- *  wrapper off, whitespace collapsed, trimmed. */
+ *  wrapper (and a typed command's `<local-command-stderr>`) off, whitespace
+ *  collapsed, trimmed. */
 export function normalizeToolError(text: string): string {
   return text
-    .replace(/<\/?tool_use_error>/g, ' ')
+    .replace(/<\/?(?:tool_use_error|local-command-stderr)>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
 
 /** The WHOLE (normalized, is_error) tool_result is one of the pinned refusal
- *  shapes above — never a file or an output that merely quotes them. The
- *  readers record a refused call with this (SessionContext.refused). */
+ *  shapes above — never a file or an output that merely quotes them. Bash
+ *  also answers `<word> from '<path>' was blocked by a deny rule.` (`cd
+ *  <other> && grep …`). The readers record a refused call through
+ *  isFenceRefusal (SessionContext.refused). */
 export const FENCE_REFUSAL_WHOLE_RE =
-  /^(?:File is in a directory that is denied by your permission settings\.?|File is covered by a \w+ deny rule in your permission settings and cannot be written\.?|Permission to use \w+ with command .+ has been denied\.?|Permission to read .+ has been denied\.?)$/i
+  /^(?:File is in a directory that is denied by your permission settings\.?|File is covered by a \w+ deny rule in your permission settings and cannot be written\.?|Permission to use \w+ with command .+ has been denied\.?|Permission to read .+ has been denied\.?|\S+ from '.+' was blocked by a deny rule\.?)$/i
+
+/** Longest normalized text read as a refusal: past it, a miss — never a
+ *  count (a refused skill injection's text is the skill's own content). */
+export const REFUSAL_TEXT_MAX = 8192
+
+const WRAPPED_PREFIX = 'Shell command permission check failed for pattern "'
+const WRAPPED_SUFFIX = /(?:has been denied|was blocked by a deny rule)\.?$/i
+const WRAPPED_START = /": (?:Permission to use \w{1,40} with command \S|\S{1,256} from ')/i
+
+/** The inner refusal of a skill's refused shell injection — `Shell command
+ *  permission check failed for pattern "<pattern>": <inner>` where <inner>
+ *  is a deny refusal — or null. A mode's answer («requires approval», «can't
+ *  be checked», auto mode's) and a command that ran and failed (`Shell
+ *  command failed for pattern …`) are none. Linear on purpose: a literal
+ *  prefix, a literal ending, the first inner start — no pattern with two
+ *  unbounded quantifiers, nothing over REFUSAL_TEXT_MAX. Takes a
+ *  normalized text (normalizeToolError). */
+export function wrappedRefusal(text: string): string | null {
+  if (text.length > REFUSAL_TEXT_MAX || !text.startsWith(WRAPPED_PREFIX) || !WRAPPED_SUFFIX.test(text)) return null
+  const rest = text.slice(WRAPPED_PREFIX.length)
+  const m = WRAPPED_START.exec(rest)
+  return m ? rest.slice(m.index + 3) : null
+}
+
+/** A raw is_error tool_result is a permission rule's refusal: normalized,
+ *  within REFUSAL_TEXT_MAX, one of the whole shapes or a wrapped one. The
+ *  one test the Claude Code reader uses. */
+export function isFenceRefusal(text: string): boolean {
+  const t = normalizeToolError(text)
+  if (t.length > REFUSAL_TEXT_MAX) return false
+  return FENCE_REFUSAL_WHOLE_RE.test(t) || wrappedRefusal(t) !== null
+}
 
 const REFUSED_PATH_MAX = 512
 
@@ -32,25 +67,47 @@ const REFUSED_PATH_MAX = 512
  *  refusal's text does not always name it), nothing else: a file tool's
  *  path, a search's folder, the first absolute path a command names. Never
  *  the command, a pattern, contents or output (they can carry secrets).
- *  null: the call named no absolute path. */
+ *  null: the call named no absolute path. The one exception, a refused
+ *  skill injection, is refusedPathInText. */
 export function refusedPathOf(tool: string, input: Record<string, unknown>): string | null {
   const s = (v: unknown): string | null => (typeof v === 'string' && v.startsWith('/') ? v : null)
   const direct = s(input.file_path) ?? s(input.filePath) ?? s(input.notebook_path) ?? s(input.path)
   let p = direct
-  if (p === null && typeof input.command === 'string' && /^bash$/i.test(tool)) {
-    const m = /(?:^|[\s'"=])(\/[^\s'"`;|&<>()]+)/.exec(input.command)
-    p = m ? m[1]! : null
-  }
+  if (p === null && typeof input.command === 'string' && /^bash$/i.test(tool)) p = firstAbsolutePath(input.command)
+  return cappedPath(p)
+}
+
+function firstAbsolutePath(command: string): string | null {
+  const m = /(?:^|[\s'"=])(\/[^\s'"`;|&<>()]+)/.exec(command)
+  return m ? m[1]! : null
+}
+
+function cappedPath(p: string | null): string | null {
   if (p === null) return null
   const clean = p.replace(/\/+$/, '') || '/'
   return clean.length > REFUSED_PATH_MAX ? null : clean
+}
+
+/** The path a refused skill injection reached for, read from the ENGINE's
+ *  inner refusal (wrappedRefusal) — the one case it is not the call's own
+ *  input: a Skill call's input is a name, an Agent call's a prompt, and a
+ *  typed load has no call. The path quoted in `from '<path>'`, else the
+ *  first absolute path of the command echoed after `with command`. Only
+ *  the path is kept, never the command or the text. null: no absolute path
+ *  (a relative one counts under «elsewhere»), or longer than the cap. */
+export function refusedPathInText(inner: string): string | null {
+  if (inner.length > REFUSAL_TEXT_MAX) return null
+  const from = /^\S{1,256} from '(\/.*)' was blocked by a deny rule\.?$/i.exec(inner)
+  if (from) return cappedPath(from[1]!)
+  const cmd = /^Permission to use \w{1,40} with command (.*) has been denied\.?$/i.exec(inner)
+  return cmd ? cappedPath(firstAbsolutePath(cmd[1]!)) : null
 }
 
 /** How many refused calls one conversation keeps (the newest). */
 export const REFUSED_CAP = 50
 
 export const FENCE_SMOKE_NOTE =
-  'Claude Code 2.1.308, 2026-10-23: Read -> "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"; Bash cat -> "Permission to use Bash with command cat <path> has been denied." Claude Code 2.1.331, 2026-11-24 (territory-smoke-files.mts): Read through a symlink -> "Permission to read <path> has been denied."; Write through a symlink -> "File is covered by a Read deny rule in your permission settings and cannot be written."'
+  'Claude Code 2.1.308, 2026-10-23: Read -> "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"; Bash cat -> "Permission to use Bash with command cat <path> has been denied." Claude Code 2.1.331, 2026-11-24 (territory-smoke-files.mts): Read through a symlink -> "Permission to read <path> has been denied."; Write through a symlink -> "File is covered by a Read deny rule in your permission settings and cannot be written." Claude Code 2.1.333, 2026-12-01 (t63): a skill\'s refused shell injection, typed or through the Skill tool, any mode -> "Shell command permission check failed for pattern "!`cat <path>`": Permission to use Bash with command cat <path> has been denied." (a typed load writes it as a system/local_command record wrapped in <local-command-stderr>); Bash `cd <dir> && grep …` -> "grep from \'<path>\' was blocked by a deny rule."; not the fence, never counted: "… This command requires approval", "Shell command failed for pattern …".'
 
 import { readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -252,16 +309,32 @@ export const TERRITORY_DENIED: readonly { glob: string; edit?: true }[] = [{ glo
  *  open. */
 export const OWN_PLUGIN_DIR = 'plugin'
 
+/** The rule for every per-process path a fence denies: its glob starts in
+ *  the root's first segment, so it names no directory an engine could walk
+ *  to expand it (PROC_ENVIRON_DENIED says why). */
+export const PROC_RULE_ROOT = '/proc*/'
+
 /** Every process's environment: a turn token or bearer read off another
  *  process. File tools and `cat`; an interpreter is not
- *  covered. Both forms: the pid level and the per-thread one. */
-export const PROC_ENVIRON_DENIED = ['/proc/*/environ', '/proc/**/environ'] as const
+ *  covered. Both forms: the pid level and the per-thread one.
+ *
+ *  Written `/proc*` — no literal directory below the root — on purpose
+ *  (PROC_RULE_ROOT): the matcher reads `proc*` as `proc` like any glob,
+ *  while Claude Code's sandbox turns each Read deny rule into one bwrap
+ *  mount PER PATH it matches on disk, walked from the rule's literal
+ *  directory, and skips a rule that has none. A rule rooted at `/proc`
+ *  expanded to every pid and thread of the machine (thousands): a fenced
+ *  agent's sandboxed Bash then failed to start («bwrap accepts at most
+ *  9000 arguments»). Nothing is lost there: the sandbox mounts a fresh
+ *  /proc in its own pid namespace after those mounts, so another process's
+ *  /proc entries are not in it at all. */
+export const PROC_ENVIRON_DENIED = [`${PROC_RULE_ROOT}*/environ`, `${PROC_RULE_ROOT}**/environ`] as const
 
 /** Every process's command line (D8): a launch's argv once carried its
  *  fence — the map of every other project. The fence now rides a 0600 file
  *  named on argv, and command lines stay closed besides: a reduction, not a
  *  wall (an interpreter reads /proc). */
-export const PROC_CMDLINE_DENIED = ['/proc/*/cmdline', '/proc/**/cmdline'] as const
+export const PROC_CMDLINE_DENIED = [`${PROC_RULE_ROOT}*/cmdline`, `${PROC_RULE_ROOT}**/cmdline`] as const
 
 /** A territory-on agent's shell never drives Silos' tmux server — the one
  *  every console runs in, where a `tmux send-keys` types into another
@@ -269,6 +342,18 @@ export const PROC_CMDLINE_DENIED = ['/proc/*/cmdline', '/proc/**/cmdline'] as co
  *  command; OpenCode matches the same `tmux *` pattern. A reduction, not a
  *  wall: `/usr/bin/tmux`, `env tmux` or an interpreter is not matched. */
 export const TMUX_DENIED = ['Bash(tmux)', 'Bash(tmux *)'] as const
+
+/** The login of a Claude account on macOS is no `.credentials.json` (denied
+ *  above) but a login-Keychain item, read by `security` without a prompt —
+ *  a territory-on agent's shell never reads a Keychain secret. Written on
+ *  every machine (there is no `security` elsewhere, the rules cost
+ *  nothing). A reduction, not a wall, as TMUX_DENIED. */
+export const KEYCHAIN_DENIED = [
+  'Bash(security find-generic-password *)',
+  'Bash(security find-internet-password *)',
+  'Bash(security dump-keychain *)',
+  'Bash(security export *)',
+] as const
 
 /** The Silos checkout: the briefing sends every agent to its
  *  plugin/context (harnesses/briefing.ts), so a folder holding it is never
@@ -286,6 +371,26 @@ export interface FenceOverlay {
    *  when there is no other project. Never sent to an engine. */
   projects?: { folders: string[]; rules: string[] }
 }
+
+/** The class of a rule, tagged where fenceRules pushes it (the trash door
+ *  reads the fence through it — one rule, never a second list). `shell`: a
+ *  Bash rule, never read by the door. */
+export type FenceClass = 'projects' | 'above' | 'credentials' | 'silos' | 'engine' | 'agents' | 'conduct' | 'notes' | 'private' | 'shell'
+export interface TaggedRule {
+  rule: string
+  cls: FenceClass
+}
+
+/** The fence with every rule's class (fenceRules). The classes never reach
+ *  an engine: fenceFor drops them. */
+export type ClassedOverlay = FenceOverlay & { classes: TaggedRule[] }
+
+/** The trash and the trash door's two files, relative to the data dir: closed
+ *  (Read and Edit) to every agent with a folder, its territory on or off —
+ *  the trash holds other projects' buried conversations and files, and the
+ *  door's files name other projects' paths (t53 R1). The directory itself
+ *  too: listing it gives the bucket names, which are folder keys. */
+export const TRASH_DENIED = ['trash', 'trash/**', 'trash-files.json', 'trash-files.json.*', 'trash-requests.json', 'trash-requests.json.*'] as const
 
 /** Characters with glob meaning in at least one engine's deny patterns:
  *  Claude Code reads Read/Edit rules gitignore-style (`*`, `?`, `[…]`,
@@ -390,12 +495,37 @@ const expandHome = (p: string, home: string): string => (p === '~' ? home : p.st
  *  agents' state, what engines load, other roles' notes, the private paths
  *  and the tmux server. */
 export function fenceFor(input: FenceInput): FenceOverlay | null {
-  const { agent, agents, home, dataDir, agentStateDir } = input
+  const { agent } = input
   if (agent.id === 'master' || agent.folder == null || agent.archived) return null
+  const { classes: _classes, ...overlay } = fenceRules(input)
+  return overlay
+}
+
+/** The test fenceFor applies to keep a folder OPEN as one of the agent's
+ *  own projects: the same project (project-scope.ts sameProject) as one of
+ *  its territories, by the declared text or by the disk's reading. The trash
+ *  door asks the same test for «another project's» membership. */
+export function ofMineTest(mine: readonly string[], canon?: (p: string) => string): (f: string) => boolean {
+  const mineCanon = canon ? mine.map(canon) : []
+  return (f: string): boolean => mine.some((m) => sameProject(m, f)) || (canon !== undefined && mineCanon.some((m) => sameProject(m, canon(f))))
+}
+
+/** fenceFor's body without its null gate, every rule tagged with its class
+ *  (ClassedOverlay). The trash door calls it with `on: true` for any asker —
+ *  the owner's desk included. */
+export function fenceRules(input: FenceInput): ClassedOverlay {
+  const { agent, agents, home, dataDir, agentStateDir } = input
   const on = input.on !== false
   const deny: string[] = []
-  const both = (p: string): void => {
-    deny.push(`Read(${abs(p)})`, `Edit(${abs(p)})`)
+  const classes: TaggedRule[] = []
+  const push = (cls: FenceClass, ...rules: string[]): void => {
+    for (const rule of rules) {
+      deny.push(rule)
+      classes.push({ rule, cls })
+    }
+  }
+  const both = (cls: FenceClass, p: string): void => {
+    push(cls, `Read(${abs(p)})`, `Edit(${abs(p)})`)
   }
 
   const silosDir = strip(dataDir)
@@ -413,8 +543,7 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
   // (1) Other projects. Membership is the declared text (project-scope.ts);
   // the disk's reading (canonical) only ever leaves a folder open.
   const canon = input.canonical
-  const mineCanon = canon ? mine.map(canon) : []
-  const ofMine = (f: string): boolean => mine.some((m) => sameProject(m, f)) || (canon !== undefined && mineCanon.some((m) => sameProject(m, canon(f))))
+  const ofMine = ofMineTest(mine, canon)
   const mustReach = [...silosMustReach(home, dataDir), ...(input.mustReach ?? [])].map((r) => ({ ...r, path: strip(r.path) }))
   const at = (x: string, y: string): boolean => x === y || y.startsWith(`${x}/`)
   const holds = (f: string): { what: string } | undefined => mustReach.find((r) => at(f, r.path) || (canon !== undefined && at(canon(f), canon(r.path))))
@@ -434,7 +563,7 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
   const closedFolders: string[] = []
   const close = (p: string): void => {
     for (const r of [`Read(${abs(p)})`, `Edit(${abs(p)})`]) {
-      deny.push(r)
+      push('projects', r)
       projectRules.push(r)
     }
   }
@@ -523,7 +652,7 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
           skipped.push({ path: p, reason: CASE_TWIN })
           continue
         }
-        deny.push(`Edit(${abs(p)})`)
+        push('above', `Edit(${abs(p)})`)
       }
     }
   }
@@ -531,11 +660,13 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
   // (2) The credentials Silos keeps, and every process's environment (it
   // carries the tokens) and command line. Every agent's bearer by pattern
   // (AGENTS_DIR): present and future ids, the agent's own included.
-  for (const f of SILOS_CREDENTIALS.files) both(`${silosDir}/${f}`)
-  for (const d of SILOS_CREDENTIALS.dirs) both(`${silosDir}/${d}/**`)
-  both(`${silosDir}/${AGENTS_DIR}/*/token`)
-  for (const p of PROC_ENVIRON_DENIED) deny.push(`Read(${abs(p)})`)
-  for (const p of PROC_CMDLINE_DENIED) deny.push(`Read(${abs(p)})`)
+  for (const f of SILOS_CREDENTIALS.files) both('credentials', `${silosDir}/${f}`)
+  for (const d of SILOS_CREDENTIALS.dirs) both('credentials', `${silosDir}/${d}/**`)
+  both('credentials', `${silosDir}/${AGENTS_DIR}/*/token`)
+  for (const p of PROC_ENVIRON_DENIED) push('credentials', `Read(${abs(p)})`)
+  for (const p of PROC_CMDLINE_DENIED) push('credentials', `Read(${abs(p)})`)
+  // the trash and the door's files (TRASH_DENIED), on or off
+  for (const t of TRASH_DENIED) both('silos', `${silosDir}/${t}`)
 
   if (on) {
     // (a) Silos state — every top-level FILE of the data dir (token,
@@ -543,12 +674,12 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
     // but agent-state — and Claude credentials/settings.
     const fixedFiles = new Set<string>(DATA_DIR_FILES_DENIED)
     for (const f of new Set<string>([...DATA_DIR_FILES_DENIED, ...(input.dataDirEntries?.files ?? [])])) {
-      if (segment(f) && (fixedFiles.has(f) || literal(f, `${silosDir}/${f}`))) both(`${silosDir}/${f}`)
+      if (segment(f) && (fixedFiles.has(f) || literal(f, `${silosDir}/${f}`))) both('silos', `${silosDir}/${f}`)
     }
     const fixedDirs = new Set<string>(DATA_DIR_DENIED)
     for (const d of new Set<string>([...DATA_DIR_DENIED, ...(input.dataDirEntries?.dirs ?? [])])) {
       if (d === CLAUDE_ACCOUNTS_DIR || d === AGENTS_DIR) continue // file by file / per id, below
-      if (segment(d) && (fixedDirs.has(d) || literal(d, `${silosDir}/${d}`))) both(`${silosDir}/${d}/**`)
+      if (segment(d) && (fixedDirs.has(d) || literal(d, `${silosDir}/${d}`))) both('silos', `${silosDir}/${d}/**`)
     }
     // (a') other agents' own dirs (AGENTS_DIR: their memory, their OpenCode
     // store) — live, archived, and any left on disk by an agent no longer in
@@ -558,7 +689,7 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
     const agentDirIds = new Set<string>([...agents.map((a) => a.id), ...(input.agentDirIds ?? [])])
     agentDirIds.delete(agent.id)
     for (const id of agentDirIds) {
-      if (segment(id) && literal(id, `${silosDir}/${AGENTS_DIR}/${id}`)) both(`${silosDir}/${AGENTS_DIR}/${id}/**`)
+      if (segment(id) && literal(id, `${silosDir}/${AGENTS_DIR}/${id}`)) both('agents', `${silosDir}/${AGENTS_DIR}/${id}/**`)
     }
     // Claude Code's config dirs: ~/.claude (its state file sits beside it,
     // ~/.claude.json) and every extra account (its state file inside: an
@@ -566,20 +697,20 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
     // so one created after launch is fenced too
     const configDir = (dir: string): void => {
       for (const { glob, read, edit } of CLAUDE_CONFIG_DENIED) {
-        if (read) deny.push(`Read(${abs(`${dir}/${glob}`)})`)
-        else if (edit) deny.push(`Edit(${abs(`${dir}/${glob}`)})`)
-        else both(`${dir}/${glob}`)
+        if (read) push('engine', `Read(${abs(`${dir}/${glob}`)})`)
+        else if (edit) push('engine', `Edit(${abs(`${dir}/${glob}`)})`)
+        else both('engine', `${dir}/${glob}`)
       }
     }
     configDir(`${strip(home)}/.claude`)
-    both(`${strip(home)}/.claude.json`)
+    both('engine', `${strip(home)}/.claude.json`)
     configDir(`${silosDir}/${CLAUDE_ACCOUNTS_DIR}/*`)
-    both(`${silosDir}/${CLAUDE_ACCOUNTS_DIR}/*/.claude.json`)
+    both('engine', `${silosDir}/${CLAUDE_ACCOUNTS_DIR}/*/.claude.json`)
     // other engines' login secrets (Harness.secretFiles) — same rank as
     // Claude's credentials above, declared by each adapter instead of here.
     for (const raw of input.engineSecretFiles ?? []) {
       const p = strip(raw)
-      if (p.startsWith('/')) both(p)
+      if (p.startsWith('/')) both('engine', p)
     }
 
     // (b) other agents' state dirs — live, archived, master, and any left on
@@ -587,7 +718,7 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
     const stateIds = new Set<string>([...agents.map((a) => a.id), ...(input.stateDirIds ?? [])])
     stateIds.delete(agent.id)
     for (const id of stateIds) {
-      if (segment(id) && literal(id, `${silosDir}/agent-state/${id}`)) both(`${silosDir}/agent-state/${id}/**`)
+      if (segment(id) && literal(id, `${silosDir}/agent-state/${id}`)) both('agents', `${silosDir}/agent-state/${id}/**`)
     }
 
     // (c') each territory's engine settings and skills, and the files every
@@ -602,23 +733,23 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
     for (const a of agents) for (const t of territoriesOf(a)) conductFolders.add(t)
     for (const t of conductFolders) {
       for (const { glob, edit } of TERRITORY_DENIED) {
-        if (edit) deny.push(`Edit(${abs(`${t}/${glob}`)})`)
-        else both(`${t}/${glob}`)
+        if (edit) push('conduct', `Edit(${abs(`${t}/${glob}`)})`)
+        else both('conduct', `${t}/${glob}`)
       }
       for (const raw of input.engineConfigFiles?.(t) ?? []) {
         const p = strip(raw)
-        if (p.startsWith('/')) deny.push(`Edit(${abs(p)})`)
+        if (p.startsWith('/')) push('conduct', `Edit(${abs(p)})`)
       }
     }
     // the agent's own plugin, whole — its state dir stays an additional dir
     // and the deny outranks it
-    if (input.agentStateDir !== '') deny.push(`Edit(${abs(`${input.agentStateDir}/${OWN_PLUGIN_DIR}/**`)})`)
+    if (input.agentStateDir !== '') push('conduct', `Edit(${abs(`${input.agentStateDir}/${OWN_PLUGIN_DIR}/**`)})`)
     // (c) the notes of the agents it knows (project-scope.ts knows), in each
     // of their folders it reaches: readable, never edited
     for (const o of agents) {
       if (o.id === agent.id || !knows(agent, o)) continue
       for (const f of territoriesOf(o)) {
-        if (mine.some((m) => sameProject(m, f))) deny.push(`Edit(${abs(`${f}/context/${o.id}/**`)})`)
+        if (mine.some((m) => sameProject(m, f))) push('notes', `Edit(${abs(`${f}/context/${o.id}/**`)})`)
       }
     }
 
@@ -633,15 +764,17 @@ export function fenceFor(input: FenceInput): FenceOverlay | null {
         continue
       }
       // the path itself too: a private FILE (~/.npmrc) is not matched by `/**`
-      both(p)
-      both(`${p}/**`)
+      both('private', p)
+      both('private', `${p}/**`)
     }
 
-    // (e) Silos' tmux server (D8)
-    deny.push(...TMUX_DENIED)
+    // (e) Silos' tmux server (D8), and the macOS Keychain's logins
+    push('shell', ...TMUX_DENIED)
+    push('shell', ...KEYCHAIN_DENIED)
   }
 
   return {
+    classes,
     permissions: {
       deny: [...new Set(deny)],
       additionalDirectories: [...mine.slice(1), agentStateDir],
@@ -675,6 +808,135 @@ export function gitWorktreesOf(folder: string): string[] {
   return out
 }
 
+// ---- the fence read by the trash door (t53 R2) --------------------------------
+
+/** A rule compiled for the door: its pattern as one regex per spelling, and
+ *  its literal directory part per spelling. */
+export interface CompiledRule {
+  cls: FenceClass
+  res: RegExp[]
+  foldRes: RegExp[]
+  literals: string[]
+}
+
+const GLOB_RE = /[*?[\]{}!\\]/
+
+/** A rule's literal directory part: its leading components up to, not
+ *  including, the first that holds a glob character (the whole path when
+ *  none does). */
+export function literalPart(pattern: string): string {
+  const parts = pattern.split('/')
+  const out: string[] = []
+  for (const c of parts) {
+    if (GLOB_RE.test(c)) break
+    out.push(c)
+  }
+  return strip(out.join('/') || '/')
+}
+
+const foldText = (p: string): string => p.normalize('NFC').toLowerCase()
+
+/** A glob read the widest way either engine reads it: `*` and `**` cross
+ *  `/` (OpenCode), `?` one character, `[…]` a class; the pattern denies the
+ *  path itself and everything below it (a directory's deny covers its
+ *  contents). */
+function globRegex(pattern: string, fold: boolean): RegExp {
+  const pat = fold ? foldText(pattern) : pattern
+  let out = ''
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i]!
+    if (c === '*') {
+      out += '.*'
+      while (pat[i + 1] === '*') i++
+      continue
+    }
+    if (c === '?') {
+      out += '.'
+      continue
+    }
+    if (c === '[') {
+      const end = pat.indexOf(']', i + 1)
+      if (end > i + 1) {
+        out += `[${pat
+          .slice(i + 1, end)
+          .replace(/^!/, '^')
+          .replace(/\\/g, '\\\\')}]`
+        i = end
+        continue
+      }
+    }
+    out += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  }
+  return new RegExp(`^${out}(?:/.*)?$`, 's')
+}
+
+/** The path a `Read(//…)`/`Edit(//…)` rule names; null for any other rule. */
+export function rulePattern(rule: string): string | null {
+  const m = /^(?:Read|Edit)\(\/\/(.*)\)$/.exec(rule)
+  return m ? `/${m[1]!}` : null
+}
+
+/** Compile a rule in its two spellings: as written, and with its literal
+ *  directory part resolved by the disk (canonical). null: not a path rule. */
+export function compileRule(t: TaggedRule, canonical?: (p: string) => string): CompiledRule | null {
+  if (t.cls === 'shell') return null
+  const pattern = rulePattern(t.rule)
+  if (pattern === null) return null
+  const spellings = [pattern]
+  const lit = literalPart(pattern)
+  if (canonical) {
+    const real = canonical(lit)
+    if (real !== lit) spellings.push(`${real}${pattern.slice(lit.length)}`)
+  }
+  return {
+    cls: t.cls,
+    res: spellings.map((s) => globRegex(s, false)),
+    foldRes: spellings.map((s) => globRegex(s, true)),
+    literals: spellings.map(literalPart),
+  }
+}
+
+const atOrBelow = (x: string, y: string): boolean => x === '/' || y === x || y.startsWith(`${x}/`)
+
+/** Whether a rule hits a path, read the widest way (globRegex), letter case
+ *  and Unicode form folded unless `exact`; «or anything below it»: a rule
+ *  whose literal directory part is at or below the path hits too, so a
+ *  directory holding a protected file takes that file's class. Compared by
+ *  component, never as a string prefix. */
+export function ruleHits(rule: CompiledRule, path: string, o: { exact?: boolean; below?: boolean } = {}): boolean {
+  const res = o.exact ? rule.res : rule.foldRes
+  const p = o.exact ? path : foldText(path)
+  if (res.some((re) => re.test(p))) return true
+  if (o.below === false) return false
+  return rule.literals.some((l) => atOrBelow(o.exact ? path : p, o.exact ? l : foldText(l)))
+}
+
+/** What the trash door reads of the fence for one asker: the rules with
+ *  their classes (on: true, the null gate lifted) and the places the fence
+ *  is built from — the SAME registry, stores and worktrees a launch sees. */
+export interface DoorView {
+  agent: Agent
+  /** every agent, archived included */
+  agents: Agent[]
+  rules: TaggedRule[]
+  home: string
+  dataDir: string
+  projectsFolder: string | null
+  /** every MustReach marked own (data dir, the engine's config dir, the checkout) */
+  mustReachOwn: string[]
+  /** every engine store of every known folder, the asker's own included */
+  stores: string[]
+  secretFiles: string[]
+  ownDirs: string[]
+  /** what engines' launches deny on top of the overlay (Harness.extraDenies),
+   *  for every known territory and every folder above one */
+  extraDenies: string[]
+  /** the private paths, absolute */
+  privatePaths: string[]
+  worktreesOf(folder: string): string[]
+  canonical(p: string): string
+}
+
 /** What both engines and the routes ask: an agent's fence, or null. */
 export interface TerritoryAdapter {
   /** The fence its launches carry: the whole fence when its territory is
@@ -687,6 +949,10 @@ export interface TerritoryAdapter {
   /** fenceWhenOn read back as places (fenceScope), against the SAME home and
    *  data dir the fence was built from. null = no fence (master, archived). */
   scopeWhenOn?(agentId: string): FenceScope | null
+  /** The trash door's reading (DoorView): the rules with their classes, on,
+   *  for ANY asker — an agent no longer registered is read as one without a
+   *  folder. */
+  doorView?(asker: string | Agent): DoorView | null
 }
 
 function entriesOf(dir: string): { dirs: string[]; files: string[] } {
@@ -719,6 +985,27 @@ export function makeTerritory(d: {
   /** The Projects folder, read at every call (FenceInput.projectsFolder). */
   projectsFolder?: () => string | null
 }): TerritoryAdapter {
+  const inputOf = (agent: Agent, gated: boolean, stateDir: string | null): FenceInput => ({
+    agent,
+    agents: d.registry.list(true),
+    privatePaths: d.store.privatePaths(),
+    home: d.home,
+    dataDir: d.dataDir,
+    agentStateDir: stateDir ?? '',
+    dataDirEntries: entriesOf(d.dataDir),
+    stateDirIds: entriesOf(join(d.dataDir, 'agent-state')).dirs,
+    agentDirIds: entriesOf(join(d.dataDir, AGENTS_DIR)).dirs,
+    engineSecretFiles: registeredHarnesses().flatMap((h) => h.secretFiles?.(d.home) ?? []),
+    engineConfigFiles: (folder) => registeredHarnesses().flatMap((h) => h.configFiles?.(folder, d.home) ?? []),
+    on: !gated || d.store.isEnabled(agent.id),
+    projectStores: (folder, own) => registeredHarnesses().flatMap((h) => h.projectStores?.(folder, { home: d.home, dataDir: d.dataDir, own }) ?? []),
+    worktreesOf: gitWorktreesOf,
+    sessionCwds: (d.sessionCwds?.() ?? []).filter((c): c is string => typeof c === 'string'),
+    canonical: canonicalFolder,
+    mustReach: machineMustReach(),
+    loadedFromAbove: (dir) => registeredHarnesses().flatMap((h) => h.loadedFromAbove?.(dir, d.home) ?? []),
+    ...(d.projectsFolder?.() ? { projectsFolder: d.projectsFolder()! } : {}),
+  })
   const compute = (agentId: string, gated: boolean): FenceOverlay | null => {
     const agent = d.registry.get(agentId)
     if (!agent) return null
@@ -728,27 +1015,7 @@ export function makeTerritory(d: {
     } catch {
       /* unsafe id: no state dir */
     }
-    const fence = fenceFor({
-      agent,
-      agents: d.registry.list(true),
-      privatePaths: d.store.privatePaths(),
-      home: d.home,
-      dataDir: d.dataDir,
-      agentStateDir: stateDir ?? '',
-      dataDirEntries: entriesOf(d.dataDir),
-      stateDirIds: entriesOf(join(d.dataDir, 'agent-state')).dirs,
-      agentDirIds: entriesOf(join(d.dataDir, AGENTS_DIR)).dirs,
-      engineSecretFiles: registeredHarnesses().flatMap((h) => h.secretFiles?.(d.home) ?? []),
-      engineConfigFiles: (folder) => registeredHarnesses().flatMap((h) => h.configFiles?.(folder, d.home) ?? []),
-      on: !gated || d.store.isEnabled(agentId),
-      projectStores: (folder, own) => registeredHarnesses().flatMap((h) => h.projectStores?.(folder, { home: d.home, dataDir: d.dataDir, own }) ?? []),
-      worktreesOf: gitWorktreesOf,
-      sessionCwds: (d.sessionCwds?.() ?? []).filter((c): c is string => typeof c === 'string'),
-      canonical: canonicalFolder,
-      mustReach: machineMustReach(),
-      loadedFromAbove: (dir) => registeredHarnesses().flatMap((h) => h.loadedFromAbove?.(dir, d.home) ?? []),
-      ...(d.projectsFolder?.() ? { projectsFolder: d.projectsFolder()! } : {}),
-    })
+    const fence = fenceFor(inputOf(agent, gated, stateDir))
     if (fence && stateDir === null) fence.permissions.additionalDirectories = fence.permissions.additionalDirectories.filter((x) => x !== '')
     return fence
   }
@@ -759,6 +1026,50 @@ export function makeTerritory(d: {
       const agent = d.registry.get(agentId)
       const fence = agent ? compute(agentId, false) : null
       return agent && fence ? fenceScope(fence, territoriesOf(agent), { home: d.home, dataDir: d.dataDir }) : null
+    },
+    doorView: (asker) => {
+      const agent: Agent | null = typeof asker === 'string' ? d.registry.get(asker) : asker
+      if (!agent) return null
+      let stateDir: string | null = null
+      try {
+        stateDir = d.agentState.pathFor(agent.id)
+      } catch {
+        /* unsafe id: no state dir */
+      }
+      const input = inputOf(agent, false, stateDir)
+      const agents = input.agents
+      const harnesses = registeredHarnesses()
+      const known = new Set<string>()
+      for (const a of [agent, ...agents]) for (const t of territoriesOf(a)) known.add(t)
+      const stores: string[] = []
+      for (const f of known)
+        for (const h of harnesses) for (const st of h.projectStores?.(f, { home: d.home, dataDir: d.dataDir, own: [] }) ?? []) stores.push(...st.deny)
+      const pf = d.projectsFolder?.() ?? null
+      const extra: string[] = []
+      for (const f of [...known, ...aboveProjectFolders([agent, ...agents], pf ?? undefined)])
+        for (const h of harnesses) extra.push(...(h.extraDenies?.(f, d.home) ?? []))
+      return {
+        agent,
+        agents,
+        rules: fenceRules(input).classes,
+        home: strip(d.home),
+        dataDir: strip(d.dataDir),
+        projectsFolder: pf,
+        mustReachOwn: [...silosMustReach(d.home, d.dataDir), ...machineMustReach()].filter((r) => r.own === true).map((r) => strip(r.path)),
+        stores,
+        secretFiles: harnesses.flatMap((h) => h.secretFiles?.(d.home) ?? []).filter((p) => p.startsWith('/')),
+        ownDirs: harnesses
+          .flatMap((h) => h.ownDirs?.(d.home) ?? [])
+          .filter((p) => p.startsWith('/'))
+          .map(strip),
+        extraDenies: [...new Set(extra)].filter((p) => p.startsWith('/')),
+        privatePaths: d.store
+          .privatePaths()
+          .map((raw) => strip(expandHome(raw, d.home)))
+          .filter((p) => p.startsWith('/')),
+        worktreesOf: gitWorktreesOf,
+        canonical: canonicalFolder,
+      }
     },
   }
 }
@@ -831,7 +1142,7 @@ export function fenceScope(fence: FenceOverlay, territories: string[], o: { home
     else if (path.startsWith(`${data}/${AGENTS_DIR}/`) && !path.slice(data.length + AGENTS_DIR.length + 2).includes('*'))
       groups.agents.push(path.slice(data.length + AGENTS_DIR.length + 2))
     // every process's environment carries Silos' tokens (PROC_ENVIRON_DENIED)
-    else if (path === data || path.startsWith(`${data}/`) || path.startsWith('/proc/')) groups.silos.push(tilde(path))
+    else if (path === data || path.startsWith(`${data}/`) || path.startsWith(PROC_RULE_ROOT)) groups.silos.push(tilde(path))
     else if (path === `${home}/.claude.json` || path.includes('/.claude/')) groups.claude.push(tilde(path))
     else groups.private.push(tilde(path))
   }

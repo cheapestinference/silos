@@ -2,7 +2,7 @@
   "apiVersion": "silo-standard/v0",
   "metadata": {
     "id": "plans",
-    "version": "0.8.2",
+    "version": "0.8.4",
     "name": "Plans",
     "description": "Shared plans that agents and humans carry out together (team-plan): one file per plan, tasks with dependencies, mixed owners, notes and the conversations that work them"
   },
@@ -25,6 +25,22 @@
         ]
       }
     },
+    "conduct": [
+      { "slot": "tasks", "texts": {
+        "disposition": "Leave the task with an explicit disposition: done (finished and verified) · in_review only with a real reviewer · blocked with dependsOn or waitingOn · in_progress only while you keep working here. A `done` says its evidence (\"evidence\" in the release)."
+      },
+        "measured": {
+          "texts": "sha256:406ed84b30193262d7af10d05408ec53dbeed38019bb53959ba9354b2346cb32",
+          "unmeasured": "Predates rule 7. It reaches agents Silos does not wake, and every benchmark Silos arm binds its agent to Task mode: no run ever carried it"
+        } },
+      { "slot": "review", "texts": {
+        "ask-row": "a review: say first whether it does what was asked, then whether it is sound, each finding with a pointer; do not fix it yourself"
+      },
+        "measured": {
+          "texts": "sha256:57f831b5b0289491dd1c1b6324cc6eadda76ca0877b7a44655a853df1e03d47a",
+          "unmeasured": "Predates rule 7. It reaches a reviewer with a review ask, and no benchmark scenario has a review ask between agents"
+        } }
+    ],
     "sources": [
       {
         "id": "plans",

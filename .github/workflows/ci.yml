@@ -18,6 +18,23 @@ jobs:
       # format:check joins here after the one-time release reformat (npm run format)
       - run: npm run typecheck
       - run: npm test
+  # macOS users run Silos too (case-insensitive APFS, /private symlinks, BSD
+  # tools, no /proc, the Keychain): the server suite on a Mac. Reports
+  # without blocking until it is green there for the first time — then drop
+  # continue-on-error.
+  test-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: brew install tmux jq
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
   e2e:
     runs-on: ubuntu-latest
     steps:

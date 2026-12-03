@@ -24,6 +24,7 @@ import { agentAtWork, parkedWords, sessionSignal } from './live'
 import { executionWord } from './execution'
 import { countsOf } from './counts'
 import { territoriesOf } from './territory'
+import { mungeFolder } from './folder-key'
 import { sameProject } from '../../../server/src/project-scope'
 import { baselineWords } from './initiative'
 import { isStandingParent, isTaskRow, taskTitle } from './home-projects'
@@ -669,6 +670,9 @@ function headlineCore(input: {
       case 'consoleIdle':
         head = `${agentName(top.agentId)}'s console is open and idle — ${top.count} ${top.count === 1 ? 'wake waits' : 'wakes wait'} for it${tail}`
         break
+      case 'quietTurn':
+        head = `${top.voice}${tail}`
+        break // the server's sentence, one source
     }
     return head
   }
@@ -754,13 +758,7 @@ export function managesFolder(agents: readonly AgentView[], folder: string): boo
 export function knowsFolder(agents: readonly AgentView[], folder: string): boolean {
   return agents.some((a) => memberOf(a, folder) || a.sessions.some((s) => inFolder(folder, s.cwd)))
 }
-// Claude Code's own name for a folder under ~/.claude/projects: every
-// character outside [A-Za-z0-9] becomes '-' (/home/u/x → -home-u-x).
-// Lossy on purpose — hence the resolver below only ever maps it BACK onto a
-// folder Silos already knows, never invents one.
-export function mungeFolder(path: string): string {
-  return path.replace(/[^A-Za-z0-9]/g, '-')
-}
+export { mungeFolder } from './folder-key'
 // The folder a /project link means. A real path Silos knows is itself; the
 // munged session-folder form (/project/-home-u-acme, the
 // name sessions carry) is an alias of the ONE known folder — an agent's

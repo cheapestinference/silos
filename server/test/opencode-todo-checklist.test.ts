@@ -38,7 +38,7 @@ afterEach(() => {
 async function ctx() {
   const registry = new AgentRegistry(join(dataDir, 'agents.json'))
   registry.load()
-  const r = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefix: ephemeralPrefix() })
+  const r = new OpenCodeReader({ dataDir, registry, globalDb: globalDb.path, muted: [], ephemeralPrefixes: [ephemeralPrefix()] })
   readers.push(r)
   await r.init()
   return r.getContext('-home-u-proj', 'ses_1')!

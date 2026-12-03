@@ -1,0 +1,13 @@
+{
+  "name": "silos-superpowers",
+  "description": "Adapted fork of the superpowers skills library v7.0.2 for Silos task mode: skills prefixed sp-, questions become task waits, rulings become task notes, one plan task per wake. Not the upstream plugin.",
+  "version": "7.0.2-silos.3",
+  "author": {
+    "name": "Jesse Vincent (upstream superpowers); adapted by the Silos benchmark authors",
+    "email": "jesse@fsck.com"
+  },
+  "homepage": "https://github.com/obra/superpowers",
+  "repository": "https://github.com/obra/superpowers",
+  "license": "MIT",
+  "keywords": ["skills", "tdd", "debugging", "silos", "task-mode"]
+}

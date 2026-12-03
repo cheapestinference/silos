@@ -553,6 +553,8 @@ describe('POST /api/tasks/claim — authorship and warnings (R4)', () => {
     const a = await w.session('writer', 1_000)
     const res = await w.claim({ key: w.key('t1'), session: a }, 'writer')
     expect(res.json().briefing.split('\n').at(-1)).toMatch(/^Leave the task with an explicit disposition: done \(finished and verified\)/)
+    // an attended claim: nobody is cut, so no unattended line
+    expect(res.json().briefing).not.toContain('This turn is unattended')
   })
 })
 
@@ -615,6 +617,48 @@ describe('POST /api/tasks/release (R13)', () => {
     expect(w.file().tasks[0].releases).toBeUndefined()
     expect((await w.release({ key: w.key('t1'), session: a }, 'ops')).statusCode).toBe(403)
     expect((await w.release({ key: w.key('t1') })).statusCode).toBe(400)
+  })
+  it("evidence: an agent's done without it → 409, nothing written; with it the note rides the same write", async () => {
+    const w = await world([t('t1')])
+    const a = await w.session('writer', 1_000)
+    await w.claim({ key: w.key('t1'), session: a }, 'writer')
+    const before = readFileSync(w.f, 'utf8')
+    const refused = await w.release({ key: w.key('t1'), session: a, state: 'done' }, 'writer')
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().error).toMatch(/^say what proves it first: send "evidence" with "state":"done"/)
+    expect(readFileSync(w.f, 'utf8')).toBe(before)
+    const res = await w.release({ key: w.key('t1'), session: a, state: 'done', evidence: 'npm test: 12 passed, 0 failed' }, 'writer')
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ written: true, state: 'done', disposed: 'done', noted: true })
+    const t1 = w.file().tasks[0]
+    expect(t1.status).toBe('done')
+    expect(t1.releases).toHaveLength(1)
+    expect(t1.notes.at(-1)).toMatchObject({ by: 'writer', text: 'Done — evidence: npm test: 12 passed, 0 failed' })
+    // a mark already there: evidence or not, nothing more is written
+    const again = await w.release({ key: w.key('t1'), session: a, state: 'done', evidence: 'again' }, 'writer')
+    expect(again.json()).toMatchObject({ written: false, already: 'released' })
+    expect(again.json().noted).toBeUndefined()
+    expect(w.file().tasks[0].notes).toHaveLength(t1.notes.length)
+  })
+  it('evidence: the owner is exempt; another state carries it as «Evidence:»; a bad shape → 400', async () => {
+    const w = await world([t('t1'), t('t2')])
+    const a = await w.session('writer', 1_000)
+    await w.claim({ key: w.key('t1'), session: a })
+    const owner = await w.release({ key: w.key('t1'), session: a, state: 'done' })
+    expect(owner.statusCode).toBe(200)
+    expect(owner.json()).toMatchObject({ state: 'done', disposed: 'done' })
+    expect(owner.json().noted).toBeUndefined()
+    await w.claim({ key: w.key('t2'), session: a }, 'writer')
+    for (const evidence of [42, '', '   ', null, 'x'.repeat(2001)]) {
+      const bad = await w.release({ key: w.key('t2'), session: a, state: 'blocked', evidence }, 'writer')
+      expect(bad.statusCode).toBe(400)
+      expect(bad.json()).toEqual({ error: 'evidence must be text, 1–2000 characters' })
+    }
+    expect(w.file().tasks[1].releases).toBeUndefined()
+    const res = await w.release({ key: w.key('t2'), session: a, state: 'blocked', evidence: 'the export in /home/user/out.csv is short by 3 rows' }, 'writer')
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ state: 'blocked', noted: true })
+    expect(w.file().tasks[1].notes.at(-1)).toMatchObject({ by: 'writer', text: 'Evidence: the export in /home/user/out.csv is short by 3 rows' })
   })
   it('a Plans without the release verb → 501', async () => {
     const old = await world([t('t1', { conversations: ['aaaaaaaa-0001'] })], {

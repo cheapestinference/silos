@@ -3,7 +3,7 @@
 // its own mission. The run is stamped from the turn token, never the body;
 // the pending cap is PROPOSALS_PENDING_MAX; every accept re-verifies the
 // inputHash; a skill is moved to Silos' staging FIRST and validated there.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,7 +25,16 @@ import { AgentStateStore } from '../src/agent-state.js'
 import { ProvidersStore } from '../src/providers-store.js'
 import { TerritoryStore } from '../src/territory-store.js'
 import { PROPOSAL_TTL_MS, PROPOSALS_PENDING_MAX } from '../src/limits.js'
-import { CROSSING_REVIEW_ERROR, ProposalsStore, decidedWords, REVIEW_RESULT } from '../src/proposals.js'
+import {
+  CHANGED_ERROR,
+  COMMAND_REVIEW_ERROR,
+  CROSSING_REVIEW_ERROR,
+  ONCE_PASSED_KEPT,
+  ONCE_PASSED_RAN,
+  ProposalsStore,
+  decidedWords,
+  REVIEW_RESULT,
+} from '../src/proposals.js'
 import { agentMayRead, agentMayWrite } from '../src/agent-authz.js'
 import { liveTurnOf } from './helpers/live-turn.js'
 
@@ -237,11 +246,85 @@ describe('accept an automation — the same path as the direct create, stamped',
     expect((await accept(p.id)).json()).toEqual({ error: 'already accepted' })
   })
 
-  it('a command: 409 — reviewed in the automation editor, never one touch', async () => {
-    const p = (await propose('ana', { kind: 'automation', reason: 'r', input: command() })).json().proposal
-    const r = await accept(p.id)
-    expect([r.statusCode, r.json()]).toEqual([409, { error: 'it runs a command, not a prompt — review it in the automation editor' }])
-    expect(automations.list()).toEqual([])
+  describe('a command (S5): accepted only by a card that painted it whole — its inputHash', () => {
+    const proposeCommand = async (input: Record<string, unknown> = command()) =>
+      (await propose('ana', { kind: 'automation', reason: 'r', input })).json().proposal as { id: string; inputHash: string }
+
+    it('without the hash ⇒ 409, with another hash ⇒ 409; nothing is created', async () => {
+      const p = await proposeCommand()
+      const bare = await accept(p.id)
+      expect([bare.statusCode, bare.json()]).toEqual([409, { error: COMMAND_REVIEW_ERROR }])
+      const other = await accept(p.id, { inputHash: 'f'.repeat(64) })
+      expect([other.statusCode, other.json()]).toEqual([409, { error: CHANGED_ERROR }])
+      expect(automations.list()).toEqual([])
+      expect(proposals.get(p.id)!.state).toBe('pending')
+    })
+
+    it('with the hash the card painted ⇒ 201, the command as proposed, scheduled; the card got every word of it', async () => {
+      const p = await proposeCommand()
+      const view = (
+        (await app.inject({ url: '/api/proposals', headers: owner })).json().proposals as Array<{
+          id: string
+          review: boolean
+          words: { command?: Record<string, unknown> }
+        }>
+      ).find((v) => v.id === p.id)!
+      expect(view.review).toBe(false)
+      expect(view.words.command).toMatchObject({ runs: '/usr/bin/true sync', argv: ['/usr/bin/true', 'sync'], in: folder })
+      const r = await accept(p.id, { inputHash: p.inputHash })
+      expect(r.statusCode).toBe(201)
+      const made = r.json().automation
+      expect(made).toMatchObject({ run: { kind: 'command', argv: ['/usr/bin/true', 'sync'] }, paused: false, createdBy: 'ana', acceptedFrom: p.id })
+      expect(r.json().run).toBeUndefined()
+      expect(proposals.get(p.id)).toMatchObject({ state: 'accepted', result: made.id })
+    })
+
+    it("run: true ⇒ created and started now, as the owner's «Run now»", async () => {
+      const p = await proposeCommand()
+      const r = await accept(p.id, { inputHash: p.inputHash, run: true })
+      expect(r.statusCode).toBe(201)
+      expect(r.json().run).toEqual({ started: true })
+      const id = r.json().automation.id as string
+      await vi.waitFor(() => expect(automations.latestRun(id)).not.toBeNull(), { timeout: 10_000 })
+    })
+
+    it('a once already past: approved it is born spent (paused, never scheduled) and says so; with run it runs now', async () => {
+      const past = { kind: 'once', at: new Date(Date.now() - 3_600_000).toISOString() }
+      const kept = await proposeCommand({ ...command(), name: 'Kept', trigger: past })
+      const view = (
+        (await app.inject({ url: '/api/proposals', headers: owner })).json().proposals as Array<{ id: string; words: { oncePassed?: string } }>
+      ).find((v) => v.id === kept.id)!
+      expect(view.words.oncePassed).toBeTruthy()
+      const r = await accept(kept.id, { inputHash: kept.inputHash })
+      expect(r.statusCode).toBe(201)
+      expect(r.json().automation).toMatchObject({ paused: true })
+      expect(r.json().automation.nextRunAt).toBeUndefined()
+      expect(r.json().oncePassed).toBe(ONCE_PASSED_KEPT)
+      const ran = await proposeCommand({ ...command(), name: 'Ran', trigger: past })
+      const r2 = await accept(ran.id, { inputHash: ran.inputHash, run: true })
+      expect([r2.statusCode, r2.json().oncePassed, r2.json().run]).toEqual([201, ONCE_PASSED_RAN, { started: true }])
+      expect(r2.json().automation.paused).toBe(true)
+      await vi.waitFor(() => expect(automations.latestRun(r2.json().automation.id)).not.toBeNull(), { timeout: 10_000 })
+    })
+
+    it('a crossing command stays «Review ›» even with the hash; a bearer never reaches the accept', async () => {
+      const beta = join(base, 'beta')
+      mkdirSync(beta, { recursive: true })
+      const far = (
+        await propose('bo', { kind: 'automation', reason: 'r', input: { ...command(), agentId: 'bo', thread: { mode: 'keep', folder: beta } } })
+      ).json().proposal as { id: string; inputHash: string }
+      const r = await accept(far.id, { inputHash: far.inputHash, run: true })
+      expect([r.statusCode, r.json()]).toEqual([409, { error: CROSSING_REVIEW_ERROR }])
+      const p = await proposeCommand()
+      const byAgent = await app.inject({
+        method: 'POST',
+        url: `/api/proposals/${p.id}/accept`,
+        headers: bearer('ana'),
+        payload: { inputHash: p.inputHash, run: true },
+      })
+      expect(byAgent.statusCode).toBe(403)
+      expect(automations.list()).toEqual([])
+    })
   })
 
   it("(R6) one that crosses the proposer's projects is stored marked, said first on the card, never accepted in one touch", async () => {
@@ -304,7 +387,7 @@ describe('the sheet: server-computed words', () => {
     expect(view.review).toBe(false)
   })
 
-  it("a provider that prices: it spends within the agent's daily cap; a command is Review only and shows its full line", async () => {
+  it("a provider that prices: it spends within the agent's daily cap; a command is approved from its card, which shows its full line", async () => {
     const gw = providers.create({ kind: 'anthropic-compatible', label: 'Gateway', baseUrl: 'https://gateway.invalid/v1', apiKey: 'k' })
     registry.update('ana', { provider: gw.id })
     const p = (await propose('ana', { kind: 'automation', reason: 'r', input: cron({ maxRunsPerDay: 3 }) })).json().proposal
@@ -314,8 +397,9 @@ describe('the sheet: server-computed words', () => {
     expect(v.words.brake).toMatch(/· up to 3 runs a day — spends within Ana's daily cap$/)
     expect(v.words.territoryOff).toBeUndefined()
     const cv = views.find((x: { id: string }) => x.id === c.id)
-    expect(cv.review).toBe(true)
+    expect(cv.review).toBe(false)
     expect(cv.automation.command).toBe('/usr/bin/true sync')
+    expect(cv.words.command.runs).toBe('/usr/bin/true sync')
   })
 })
 
@@ -658,5 +742,188 @@ describe('a proposal belongs to the conversation it was proposed in', () => {
     // an agent does not read them, filtered or not
     const r = await app.inject({ method: 'GET', url: '/api/proposals?conversation=conv-a', headers: bearer('ana') })
     expect(r.statusCode).toBe(403)
+  })
+
+  it('the automation an accept creates records the conversation it was proposed in — one touch and through «Review ›»; a body never forges it', async () => {
+    const tokenIn = (session: string) => chat.liveTurns.mintTurn({ agentId: 'ana', turnId: `t-${session}`, turn: { class: 'chat' }, sessionId: session })
+    const one = (await propose('ana', { kind: 'automation', reason: 'r', input: cron({ name: 'One touch', proposedIn: 'forged' }) }, tokenIn('conv-a'))).json()
+      .proposal
+    const made = (await accept(one.id)).json().automation
+    expect(made.proposedIn).toBe('conv-a')
+    expect(automations.get(made.id)!.proposedIn).toBe('conv-a')
+    const cmd = (await propose('ana', { kind: 'automation', reason: 'r', input: command() }, tokenIn('conv-b'))).json().proposal
+    const reviewed = (await app.inject({ method: 'POST', url: '/api/automations', headers: owner, payload: { ...command(), proposal: cmd.id } })).json()
+      .automation
+    expect(reviewed.proposedIn).toBe('conv-b')
+    // no conversation behind the proposal, none on the automation; the owner's own create carries none
+    const bare = (await propose('ana', { kind: 'automation', reason: 'r', input: cron({ name: 'Bare' }) })).json().proposal
+    expect((await accept(bare.id)).json().automation.proposedIn).toBeUndefined()
+    const own = (await app.inject({ method: 'POST', url: '/api/automations', headers: owner, payload: cron({ name: 'Own', proposedIn: 'conv-a' }) })).json()
+      .automation
+    expect(own.proposedIn).toBeUndefined()
+  })
+})
+
+// «Apply its proposals without asking me» (agent.trustProposals): the
+// owner's switch alone; a trusted proposal goes through the owner's accept
+// path at once (decidedBy 'trust'); off again, proposals wait again.
+describe('trustProposals — the owner trusts an agent', () => {
+  const patch = (id: string, headers: Record<string, string>, payload: Record<string, unknown>) =>
+    app.inject({ method: 'PATCH', url: `/api/agents/${id}`, headers, payload })
+  const trust = async (on: boolean) => expect((await patch('ana', owner, { trustProposals: on })).statusCode).toBe(200)
+
+  it('the owner sets and clears it; a non-boolean is refused', async () => {
+    await trust(true)
+    expect(registry.get('ana')!.trustProposals).toBe(true)
+    expect((await patch('ana', owner, { trustProposals: 'yes' })).statusCode).toBe(400)
+    await trust(false)
+    expect(registry.get('ana')!.trustProposals).toBeUndefined()
+  })
+
+  it('an agent never sets it — on itself or another, by PATCH, at a birth, or by hand-written odd values', async () => {
+    for (const target of ['ana', 'bo']) {
+      const r = await patch(target, bearer('ana'), { trustProposals: true })
+      expect(r.statusCode).toBe(403)
+    }
+    expect(agentMayWrite('ana', 'PATCH', '/api/agents/ana')).toBe(false)
+    const born = await app.inject({ method: 'POST', url: '/api/agents', headers: bearer('ana'), payload: { name: 'Cy', folder, trustProposals: true } })
+    expect(born.statusCode).toBe(403)
+    // the owner's own birth never carries it either: trust is turned on later
+    const owned = await app.inject({ method: 'POST', url: '/api/agents', headers: owner, payload: { name: 'Dee', folder, trustProposals: true } })
+    expect(owned.statusCode).toBe(201)
+    expect(registry.get('dee')!.trustProposals).toBeUndefined()
+    expect(registry.get('ana')!.trustProposals).toBeUndefined()
+    expect(registry.get('bo')!.trustProposals).toBeUndefined()
+    // an odd stored value is no trust
+    const raw = JSON.parse(readFileSync(join(dataDir, 'agents.json'), 'utf8'))
+    const list = (Array.isArray(raw) ? raw : raw.agents) as Array<Record<string, unknown>>
+    list.find((a) => a.id === 'bo')!.trustProposals = 'true'
+    writeFileSync(join(dataDir, 'agents.json'), JSON.stringify(raw))
+    registry.load()
+    expect(registry.get('bo')!.trustProposals).toBeUndefined()
+  })
+
+  it('untrusted: the proposal waits (today’s behaviour)', async () => {
+    const r = await propose('ana', { kind: 'automation', reason: 'r', input: cron() })
+    expect([r.statusCode, r.json().proposal.state, r.json().automation]).toEqual([201, 'pending', undefined])
+  })
+
+  it('trusted: an automation is accepted at once, armed, decidedBy trust — a command too', async () => {
+    await trust(true)
+    const r = await propose('ana', { kind: 'automation', reason: 'r', input: cron() })
+    expect(r.statusCode).toBe(201)
+    expect(r.json().proposal).toMatchObject({ state: 'accepted', decidedBy: 'trust', result: r.json().automation.id })
+    expect(r.json().applied).toBeTruthy()
+    expect(automations.get(r.json().automation.id)).toMatchObject({ createdBy: 'ana', acceptedFrom: r.json().proposal.id })
+    expect(r.json().automation.paused).toBeFalsy()
+    expect(r.json().run).toBeUndefined()
+    const c = await propose('ana', { kind: 'automation', reason: 'r', input: command() })
+    expect(c.json().proposal).toMatchObject({ state: 'accepted', decidedBy: 'trust' })
+    expect(proposals.list().filter((p) => p.state === 'pending')).toEqual([])
+    // a webhook's secret never reaches the agent in the answer
+    const w = await propose('ana', { kind: 'automation', reason: 'r', input: cron({ name: 'Hook', trigger: { kind: 'webhook' } }) })
+    expect(w.json().proposal.state).toBe('accepted')
+    expect(w.json().generatedSecret).toBeUndefined()
+    expect(w.json().automation.trigger.secret).toBeUndefined()
+    expect((automations.get(w.json().automation.id)!.trigger as { secret?: string }).secret).toBeTruthy()
+  })
+
+  it('trusted: a once already past runs now (Approve and run)', async () => {
+    await trust(true)
+    const r = await propose('ana', {
+      kind: 'automation',
+      reason: 'r',
+      input: { ...command(), name: 'Past', trigger: { kind: 'once', at: new Date(Date.now() - 60_000).toISOString() } },
+    })
+    expect([r.statusCode, r.json().oncePassed, r.json().run]).toEqual([201, ONCE_PASSED_RAN, { started: true }])
+    await vi.waitFor(() => expect(automations.latestRun(r.json().automation.id)).not.toBeNull(), { timeout: 10_000 })
+  })
+
+  it('trusted: a skill is applied as accept does; a mission and a crossing still wait', async () => {
+    await trust(true)
+    writeSkill('ana', 'tidy')
+    const s = await propose('ana', { kind: 'skill', reason: 'r', input: { name: 'tidy' } })
+    expect(s.json()).toMatchObject({ proposal: { state: 'accepted', decidedBy: 'trust' }, skill: 'tidy' })
+    expect(existsSync(proposedDir('ana', 'tidy'))).toBe(false)
+    const m = await propose('ana', { kind: 'mission', reason: 'r', input: { text: 'Keep the books.' } })
+    expect(m.json().proposal.state).toBe('pending')
+    const beta = join(base, 'beta')
+    mkdirSync(beta, { recursive: true })
+    const far = await propose('ana', { kind: 'automation', reason: 'r', input: cron({ name: 'Far', thread: { mode: 'keep', folder: beta } }) })
+    expect(far.json().proposal.state).toBe('pending')
+  })
+
+  it('turned off again: proposals wait again', async () => {
+    await trust(true)
+    await trust(false)
+    const r = await propose('ana', { kind: 'automation', reason: 'r', input: cron() })
+    expect(r.json().proposal.state).toBe('pending')
+  })
+})
+
+describe('a trash request is a stored kind, never a creatable one; one decision wins (t53 R5)', () => {
+  const trashOf = (by = 'ana') => proposals.add({ by, kind: 'trash', reason: 'old notes', input: { path: '/home/user/x' } })
+
+  it('POST /api/proposals refuses kind trash with its pinned words; a stored one survives load()', async () => {
+    expect((await propose('ana', { kind: 'trash', reason: 'x', input: { path: '/home/user/x' } })).json()).toEqual({
+      error: 'kind must be automation, skill or mission',
+    })
+    const p = trashOf()
+    const again = new ProposalsStore(dataDir)
+    again.load()
+    expect(again.get(p.id)).toMatchObject({ kind: 'trash', state: 'pending', input: { path: '/home/user/x' } })
+  })
+
+  it('expiry and the tainted dismissal apply to it (37, 38)', () => {
+    const a = trashOf()
+    expect(proposals.expireDue(Date.parse(a.expiresAt) + 1)).toBe(1)
+    expect(proposals.get(a.id)).toMatchObject({ state: 'expired', decidedBy: 'silos' })
+    const b = proposals.add({ by: 'ana', kind: 'trash', reason: 'r', input: { path: '/home/user/y' }, run: 'run-1' })
+    expect(proposals.dismissTainted('ana', 'run-1').map((p) => p.id)).toEqual([b.id])
+  })
+
+  it('every state write refuses a state that is not pending and leaves a held proposal; only the holder settles it (65, 90)', () => {
+    const p = trashOf()
+    const token = proposals.begin(p.id)!
+    expect(token).toBeTypeOf('string')
+    expect(proposals.begin(p.id)).toBeNull() // a second Accept
+    expect(proposals.decide(p.id, 'dismissed', 'owner')).toBeNull()
+    expect(proposals.settle(p.id, 'dismissed', 'owner')).toEqual({ ok: false, why: 'held' })
+    expect(proposals.expireDue(Date.parse(p.expiresAt) + 1)).toBe(0)
+    expect(proposals.dismissTainted('ana', 'none')).toEqual([])
+    expect(proposals.resolveReviewed(p.id)).toBeNull()
+    expect(proposals.get(p.id)!.state).toBe('pending')
+    expect(proposals.settle(p.id, 'accepted', 'owner', 'row', token)).toMatchObject({ ok: true })
+    expect(proposals.settle(p.id, 'dismissed', 'owner')).toEqual({ ok: false, why: 'not-pending' })
+    expect(proposals.decide(p.id, 'dismissed', 'owner')).toBeNull()
+    expect(proposals.get(p.id)!.state).toBe('accepted')
+  })
+
+  it('the hold is memory only and survives load() (98); release without the hold, or on a settled proposal, changes nothing (111)', async () => {
+    const p = trashOf()
+    const token = proposals.begin(p.id)!
+    expect(readFileSync(join(dataDir, 'proposals.json'), 'utf8')).not.toContain(token)
+    proposals.load()
+    expect(proposals.held(p.id)).toBe(true)
+    expect(proposals.settle(p.id, 'dismissed', 'owner')).toEqual({ ok: false, why: 'held' })
+    // the dismiss route answers 409 while an accept holds it
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${p.id}/dismiss`, headers: owner, payload: {} })).statusCode).toBe(409)
+    proposals.release(p.id, 'not-the-token')
+    expect(proposals.held(p.id)).toBe(true)
+    proposals.release(p.id, token)
+    expect(proposals.get(p.id)!.state).toBe('pending')
+    const t2 = proposals.begin(p.id)!
+    proposals.settle(p.id, 'accepted', 'owner', 'r', t2)
+    proposals.release(p.id, t2)
+    expect(proposals.get(p.id)!.state).toBe('accepted')
+  })
+
+  it('the dismiss route stores only the reason it was sent (106)', async () => {
+    const a = trashOf()
+    await app.inject({ method: 'POST', url: `/api/proposals/${a.id}/dismiss`, headers: owner, payload: { reason: 'keep it' } })
+    expect(proposals.get(a.id)).toMatchObject({ state: 'dismissed', result: 'keep it', decidedBy: 'owner' })
+    const b = trashOf()
+    await app.inject({ method: 'POST', url: `/api/proposals/${b.id}/dismiss`, headers: owner, payload: {} })
+    expect(proposals.get(b.id)!.result).toBeUndefined()
   })
 })

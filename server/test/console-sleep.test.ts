@@ -71,6 +71,70 @@ describe('sweepSleepingConsoles — times the console by its thread', () => {
   })
 })
 
+// Run-once work that outlives a turn is a background shell in the
+// conversation (the briefing's scheduling rule); its transcript is still
+// while the command runs, and sleeping exits the engine, which kills the
+// shell. A detached console whose conversation awaits a command with a
+// process alive (attributed by the session id it inherited — the System
+// silo's records) is spared; without one, it still sleeps.
+describe('sweepSleepingConsoles — a console awaiting a live background shell is spared', () => {
+  it('a still, detached console is not slept while its awaited command runs; it is once the process is gone', async () => {
+    const { vi } = await import('vitest')
+    const { mkdtempSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { TerminalService } = await import('../src/terminal-service.js')
+    const { MIN_ALIVE_MS, ProcessRecords, SILOS_SESSION_KEY, shellProof } = await import('../src/silos/processes.js')
+    const now = Date.now()
+    const base = mkdtempSync(join(tmpdir(), 'sleep-shell-'))
+    const records = new ProcessRecords({
+      file: join(base, 'processes.json'),
+      sessionKeys: () => [SILOS_SESSION_KEY],
+      engineCommands: () => new Set(['engine']),
+      conversations: (ids) => new Map(ids.map((id) => [id, { session: id, folder: 'f', agent: 'builder', title: 'Benchmark', running: true }])),
+    })
+    const proc = (pid: number, ppid: number, argv: string[], env: Record<string, string>) => ({
+      pid,
+      ppid,
+      startTicks: pid * 10,
+      startedAt: now - 30 * H,
+      comm: argv[0]!,
+      argv,
+      cwd: '/home/user/shop',
+      cpuSeconds: 0,
+      rssBytes: 1024,
+      env,
+    })
+    const engine = proc(10, 1, ['engine', '--resume', 'key'], { [SILOS_SESSION_KEY]: 'key' })
+    const shell = proc(20, 10, ['bash', '-c', 'gate-a && gate-b && stage0'], { [SILOS_SESSION_KEY]: 'key' })
+    const table = (at: number, procs: ReturnType<typeof proc>[]) => ({ at, uid: 1000, procs, listeners: [], complete: true })
+    records.observe(table(now - 2 * MIN_ALIVE_MS, [engine, shell]))
+    records.observe(table(now, [engine, shell]))
+    const proofs = shellProof({ threadOf: (id) => [id], awaitsShell: (id) => id === 'key', processes: records })
+    const index = { allSessions: () => [{ id: 'key', folder: 'f', mtime: now - 30 * H }] }
+    const t = new TerminalService({} as never, index as never, undefined, undefined, {
+      tmuxSocket: `silos-sleep-shell-${process.pid}`,
+      appendDir: join(base, 'a'),
+      envDir: join(base, 'e'),
+      sessionsDir: join(base, 's'),
+      lastActivityOf: () => now - 30 * H,
+      awaitsLiveShell: proofs.awaitsLiveShell,
+    })
+    try {
+      vi.spyOn(t, 'listConsoles').mockReturnValue([{ key: 'key', attached: 0, createdMs: null }])
+      const kill = vi.spyOn(t as unknown as { killConsoleAndWait: (k: string) => Promise<void> }, 'killConsoleAndWait').mockResolvedValue()
+      await t.sweepSleepingConsoles()
+      expect(kill).not.toHaveBeenCalled()
+      // the command ended (a complete scan no longer finds it): the still window decides again
+      records.observe(table(now + 1000, [engine]))
+      await t.sweepSleepingConsoles()
+      expect(kill).toHaveBeenCalledWith('key')
+    } finally {
+      t.stopReaper()
+    }
+  })
+})
+
 // event layer, Task 13: an OpenCode console is keyed by a Silos UUID until
 // the registrar seals the session OpenCode minted (bindNativeId). The index
 // knows the ses_ session, never the key — timing by the key slept an

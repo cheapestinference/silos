@@ -1,0 +1,73 @@
+{
+  "_": "Plausible wrong solutions: each is the reference with ONE literal change. The validator proves each fails at least one hidden test.",
+  "w1-no-expiry-picked-first": {
+    "why": "pick order puts lots without an expiry first instead of last",
+    "patches": [
+      {
+        "file": "depot/checks.py",
+        "find": "return (lot.expires is None, lot.expires or \"\", id_number(lot.id))",
+        "replace": "return (lot.expires is not None, lot.expires or \"\", id_number(lot.id))"
+      }
+    ]
+  },
+  "w2-expired-on-its-expiry-day": {
+    "why": "treats a lot as expired on its expiry day instead of from the day after",
+    "patches": [
+      {
+        "file": "depot/checks.py",
+        "find": "return lot.expires is not None and compare_dates(lot.expires, day) < 0",
+        "replace": "return lot.expires is not None and compare_dates(lot.expires, day) <= 0"
+      }
+    ]
+  },
+  "w3-count-takes-oldest-order": {
+    "why": "a count shortfall takes back the allocations of the oldest sales order first, not the newest",
+    "patches": [
+      {
+        "file": "depot/counting.py",
+        "find": "held.sort(key=lambda a: (pick_key(self._lot(a.lot)), -id_number(a.so)))",
+        "replace": "held.sort(key=lambda a: (pick_key(self._lot(a.lot)), id_number(a.so)))"
+      }
+    ]
+  },
+  "w4-migration-lots-in-movement-order": {
+    "why": "numbers the migrated lots in the order of the items' first movements instead of sku order",
+    "patches": [{ "file": "depot/migrate.py", "find": "for sku in sorted(first_day):", "replace": "for sku in first_day:" }]
+  },
+  "w5-over-receipt-off-by-one": {
+    "why": "refuses a receipt that exactly completes the line",
+    "patches": [{ "file": "depot/purchasing.py", "find": "if qty > line.outstanding:", "replace": "if qty >= line.outstanding:" }]
+  },
+  "w6-reorder-strictly-below": {
+    "why": "lists an item for reorder only strictly below its reorder point",
+    "patches": [{ "file": "depot/reports.py", "find": "if position <= item.reorder_point:", "replace": "if position < item.reorder_point:" }]
+  },
+  "w7-expiring-window-exclusive": {
+    "why": "leaves out lots expiring on the last day of the window",
+    "patches": [{ "file": "depot/reports.py", "find": "compare_dates(b.expires, last) <= 0", "replace": "compare_dates(b.expires, last) < 0" }]
+  },
+  "w8-transfer-moves-expired-stock": {
+    "why": "a transfer takes expired lots too",
+    "patches": [
+      {
+        "file": "depot/service.py",
+        "find": "parts = self._plan_take(sku, source, qty, today, include_expired=False)",
+        "replace": "parts = self._plan_take(sku, source, qty, today, include_expired=True)"
+      }
+    ]
+  },
+  "w9-closed-po-still-on-order": {
+    "why": "counts a closed purchase order as still on order (and receivable)",
+    "patches": [{ "file": "depot/purchasing.py", "find": "RECEIVING = (\"open\", \"partial\")", "replace": "RECEIVING = (\"open\", \"partial\", \"closed\")" }]
+  },
+  "w10-ship-status-any-line": {
+    "why": "marks an order shipped when any line is complete instead of every line",
+    "patches": [
+      {
+        "file": "depot/sales.py",
+        "find": "so.status = \"shipped\" if all(ln.shipped == ln.qty for ln in so.lines) else \"partial\"",
+        "replace": "so.status = \"shipped\" if any(ln.shipped == ln.qty for ln in so.lines) else \"partial\""
+      }
+    ]
+  }
+}

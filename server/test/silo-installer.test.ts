@@ -13,10 +13,12 @@ import { TransitionJournal } from '../src/silos/journal.js'
 import { OverlayStore } from '../src/silos/overlay.js'
 import { SiloOperatorStore } from '../src/silos/operator.js'
 import { SiloInstaller, cronForCadence, loosening, syncPrompt } from '../src/silos/installer.js'
+import { HOUSE_DIMENSIONS } from '../src/silos/native.js'
 import { SiloActions, SiloAcks, SiloEvents, SiloProposals } from '../src/silos/actions.js'
 import type { Automation } from '../src/automations-types.js'
 import type { SiloLocations } from '../src/silos/files-source.js'
 import { siloManifest } from './helpers/silo-manifests.js'
+import { conductFor } from '../src/conduct/resolve.js'
 
 type Json = Record<string, any>
 const ref = (id: string): Json => siloManifest(id) as Json
@@ -70,6 +72,7 @@ function setup(opts: { bearer?: (a: string) => boolean; archived?: Set<string>; 
     ...(opts.archived ? { inPlay: (v: string) => isAgent(v) && !opts.archived!.has(v) } : {}),
     hasBearer: opts.bearer ?? (() => true),
     territoriesOf: () => [],
+    agents: () => AGENTS,
     automations: {
       create: (a) => {
         autos.set(a.id, a)
@@ -461,6 +464,31 @@ describe('reject, uninstall, reinstall', () => {
   })
 })
 
+// Task mode declares it needs Plans (native.ts `needs`): uninstalling Plans
+// answers with Task mode among what stops, while Task mode is active — and
+// the silo page reads the same answer before the click (lineup)
+describe('what stops with an uninstall', () => {
+  it('uninstalling Plans answers with Task mode among what stops', () => {
+    const s = setup()
+    s.installer.installBuiltins()
+    expect(s.registry.get('plans')?.status.state).toBe('active')
+    expect(s.registry.get('task-mode')?.status.state).toBe('active')
+    const loses = HOUSE_DIMENSIONS.loses('task-mode')
+    expect(s.installer.lineup()('plans').stops).toEqual([{ id: 'task-mode', name: 'Task mode', loses }])
+    expect(s.installer.lineup()('task-mode').stops).toEqual([]) // nothing needs Task mode
+    const r = s.installer.uninstall('plans')
+    expect(r.code).toBe(200)
+    expect(r.body.stops).toEqual([{ id: 'task-mode', name: 'Task mode', loses }])
+    expect(s.events.list('plans').at(-1)!.text).toContain('Task mode')
+  })
+  it('with Task mode already uninstalled, an uninstall of Plans stops nothing more', () => {
+    const t = setup()
+    t.installer.installBuiltins()
+    t.installer.uninstall('task-mode')
+    expect(t.installer.uninstall('plans').body.stops).toEqual([])
+  })
+})
+
 // Settings › Silos: the owner's door back — the manifest Silos
 // already holds goes through submit(), and the list says what stayed.
 describe("resubmit — the owner's door back", () => {
@@ -630,5 +658,75 @@ describe('helpers', () => {
   })
   it('the sync prompt carries the contract', () => {
     expect(syncPrompt(ref('invoices'))).toContain('- Idempotent: same service id → same file')
+  })
+})
+
+describe('approval says what agents will be told, and asks on a clash (spec.conduct)', () => {
+  const unit = (id: string, wake: string, version = '0.1.0'): Json => ({
+    apiVersion: 'silo-standard/v0',
+    metadata: { id, version, name: id === 'calm' ? 'Calm' : 'Careful' },
+    spec: { producer: { role: 'task-agent' }, conduct: [{ slot: 'task-turn', texts: { wake, disposition: `Leave it, ${id}.` } }] },
+  })
+  const wakeOf = (installer: SiloInstaller, a: string): string | undefined => conductFor(a, 'task-turn', installer.conduct)?.texts.wake
+
+  it('the dialog shows who reads it, the full text, what it replaces and the size; a clash without a pick is a 409', () => {
+    const { installer } = setup()
+    expect(installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner').code).toBe(201)
+    expect(installer.approve('calm', { producers: ['finance', 'writer'] }).code).toBe(200)
+    expect(installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner').code).toBe(201)
+    const c = installer.consequences('careful', { producers: ['finance'] }) as Json
+    expect(c.derived.conduct).toEqual([
+      expect.objectContaining({
+        slot: 'task-turn',
+        readers: { all: false, agents: ['finance'] },
+        replaces: { silo: 'calm', name: 'Calm' },
+        points: [
+          { point: 'wake', says: expect.any(String), text: 'Decide carefully.', chars: 17, cap: 800, before: 'Stay calm.' },
+          { point: 'disposition', says: expect.any(String), text: 'Leave it, careful.', chars: 18, cap: 300, before: 'Leave it, calm.' },
+        ],
+        clash: { with: ['Calm'], default: 'keep' },
+        missing: [expect.objectContaining({ word: 'asked' }), expect.objectContaining({ word: 'evidence' })],
+      }),
+    ])
+    const r = installer.approve('careful', { producers: ['finance'] })
+    expect(r.code).toBe(409)
+    expect((r.body as Json).clash).toEqual([expect.objectContaining({ slot: 'task-turn', with: ['Calm'] })])
+    expect(installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'later' } }).code).toBe(400)
+    // nothing landed: Calm is still what both read
+    expect(wakeOf(installer, 'finance')).toBe('Stay calm.')
+  })
+  it("«keep» leaves the words in force; «use these» changes only that silo's agents", () => {
+    const kept = setup()
+    kept.installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
+    kept.installer.approve('calm', { producers: ['finance', 'writer'] })
+    kept.installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
+    expect(kept.installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'keep' } }).code).toBe(200)
+    expect(wakeOf(kept.installer, 'finance')).toBe('Stay calm.')
+    rmSync(base, { recursive: true, force: true })
+    base = mkdtempSync(join(tmpdir(), 'silo-installer-'))
+    const used = setup()
+    used.installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
+    used.installer.approve('calm', { producers: ['finance', 'writer'] })
+    used.installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
+    expect(used.installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } }).code).toBe(200)
+    expect(wakeOf(used.installer, 'finance')).toBe('Decide carefully.')
+    expect(wakeOf(used.installer, 'writer')).toBe('Stay calm.')
+  })
+  it('an update lists each changed text and keeps its place without asking again', () => {
+    const { installer } = setup()
+    installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
+    installer.approve('calm', { producers: ['finance'] })
+    installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
+    installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } })
+    expect(installer.submit({ manifest: unit('careful', 'Decide very carefully.', '0.2.0') }, 'owner').code).toBe(201)
+    const c = installer.consequences('careful') as Json
+    expect(c.derived.update.lines).toContain('task-turn · wake: changes what agents are told (17 → 22 characters)')
+    expect(c.derived.conduct[0]).toMatchObject({
+      replaces: { silo: 'careful' },
+      points: [expect.objectContaining({ before: 'Decide carefully.' }), expect.objectContaining({ before: 'Leave it, careful.' })],
+    })
+    expect(c.derived.conduct[0].clash).toBeUndefined()
+    expect(installer.approve('careful', { producers: ['finance'] }).code).toBe(200)
+    expect(wakeOf(installer, 'finance')).toBe('Decide very carefully.')
   })
 })

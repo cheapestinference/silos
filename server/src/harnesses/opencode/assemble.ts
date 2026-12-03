@@ -49,6 +49,7 @@ import { AgentTools } from '../../agent-tools.js'
 import { asksRepliesDir } from '../../asks-store.js'
 import { worktreeOf } from './worktree.js'
 import { deniedSkillNames } from './launch-entries.js'
+import { skillsOffNow } from '../../briefing-fragments.js'
 
 export interface OpencodeAssemblyDeps {
   agents: () => Agent[]
@@ -179,7 +180,10 @@ export function assembleOpencode(
   if (rolePlugin) ensureRolePluginManifest(rolePlugin, agent.id, agent.name)
   const skillsPaths = [defaultSkillsPath(), ...(rolePlugin && roleSkillNames(stateDir).length > 0 ? [roleSkillsDir(stateDir)] : [])]
   const ownMcp = rolePlugin && launch.heartbeat !== true ? ownMcpForOpencode(agent.id, new AgentTools(deps.agentState).activeConfigs(agent.id)) : {}
-  const deniedSkills = deniableHeldSkills(heldSkillsFor(deps.dataDir, agent, cwd), deps.home)
+  // held names, and the Silos skills whose silo is not active now (every
+  // text follows its silo — briefing-fragments.ts: the plugin root would
+  // otherwise list support-inbox with Support not installed)
+  const deniedSkills = deniableHeldSkills([...new Set([...heldSkillsFor(deps.dataDir, agent, cwd), ...skillsOffNow()])].sort(), deps.home)
   // the briefing names only skills this launch loads: the
   // skills.paths roots, minus every name permission.skill denies — the held
   // names, and what the launch's places carry (a project's, an agent's, a

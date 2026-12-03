@@ -33,7 +33,16 @@
 dir=$(dirname "$0")
 api="${SILOS_API:-http://127.0.0.1:3210}"
 input=$(cat 2>/dev/null) || exit 0
-if ! command -v python3 >/dev/null 2>&1; then
+# python3 that really runs. On macOS without the Command Line Tools,
+# /usr/bin/python3 is a stub that opens an install dialog instead of
+# running anything — every session would raise it: treat it as absent.
+has_python3() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 0
+  [ "$(command -v python3)" = /usr/bin/python3 ] || return 0
+  xcode-select -p >/dev/null 2>&1
+}
+if ! has_python3; then
   echo "silos pre-cron: python3 is not installed — the cron gate cannot read the call, so it allows it" >&2
   exit 0
 fi

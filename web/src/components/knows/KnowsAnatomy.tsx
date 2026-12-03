@@ -173,7 +173,10 @@ export function useKnowsSources(agent: AgentView, version = 0): KnowsSources {
         ? safe(() => api.folders.loads(folder)).then((v) => {
             if (!cancelled) setLoads(v)
           })
-        : folder
+        : // a failed RE-read keeps the inventory it had (the [id, folder]
+          // reset already nulls it for a new subject): dropping it swapped
+          // the whole Tools tab to its no-project list and back
+          folder
           ? Promise.resolve()
               .then(() => api.folders.loads(folder, id))
               .then(
@@ -181,7 +184,7 @@ export function useKnowsSources(agent: AgentView, version = 0): KnowsSources {
                   if (!cancelled) setLoads(v ?? null)
                 },
                 () => {
-                  if (!cancelled) setLoads(null)
+                  /* keep what it had */
                 },
               )
           : Promise.resolve(setLoads(null)),

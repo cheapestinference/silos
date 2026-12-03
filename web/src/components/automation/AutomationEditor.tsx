@@ -61,8 +61,9 @@ import { missionLine } from '../../lib/mission'
 import { openAgentControl } from '../agent/doors'
 
 const DEFAULT_MAX_RUNS_PER_DAY = 24 // server/src/automations-types.ts
-const DEFAULT_TIMEOUT_MIN = 10 // COMMAND_TIMEOUT_MS
-const MAX_TIMEOUT_MIN = 60 // COMMAND_TIMEOUT_MAX_MS
+// a command's own time limit when it sets none: its place's — none for what
+// you set up, 30 min for an agent's own initiative (limits-store.ts)
+const OWN_TIMEOUT_MIN = 30 // LIMIT_DEFAULTS.turnMinutesOwn
 
 interface Form {
   name: string
@@ -95,6 +96,8 @@ interface Form {
   argvText: string // the command, as one line (parseArgvLine)
   cwd: string // '' = the agent's folder
   onFailure: 'inbox' | 'agent'
+  // 'follow' = absent (its place decides), 'none' = no limit, 'min' = timeoutMin
+  timeoutMode: 'follow' | 'none' | 'min'
   timeoutMin: string
   okCodes: number[] | null // kept as saved; not edited here
 }
@@ -121,9 +124,22 @@ function formOf(a: Automation): Form {
     argvText: a.run?.kind === 'command' ? argvLine(a.run.argv) : '',
     cwd: a.run?.kind === 'command' ? (a.run.cwd ?? '') : '',
     onFailure: a.run?.kind === 'command' ? a.run.onFailure : 'inbox',
-    timeoutMin: String(a.run?.kind === 'command' && a.run.timeoutMs ? Math.round(a.run.timeoutMs / 60_000) : DEFAULT_TIMEOUT_MIN),
+    ...timeoutOfRun(a.run),
     okCodes: a.run?.kind === 'command' && a.run.okCodes ? a.run.okCodes : null,
   }
+}
+
+function timeoutOfRun(run: AutomationRun | undefined): Pick<Form, 'timeoutMode' | 'timeoutMin'> {
+  const t = run?.kind === 'command' ? run.timeoutMs : undefined
+  if (t === 'none') return { timeoutMode: 'none', timeoutMin: '' }
+  if (typeof t === 'number') return { timeoutMode: 'min', timeoutMin: String(Math.max(1, Math.round(t / 60_000))) }
+  return { timeoutMode: 'follow', timeoutMin: '' }
+}
+
+// an agent's own initiative (its heartbeat, its own recurring work): its
+// runs follow the own-initiative cap; everything else is work you asked for
+function ownInitiative(a: Automation | null): boolean {
+  return a?.origin === 'heartbeat' || a?.origin === 'self'
 }
 
 function formOfSeed(s: EditorSeed): Form {
@@ -163,7 +179,8 @@ function blankForm(agentId: string): Form {
     argvText: '',
     cwd: '',
     onFailure: 'inbox',
-    timeoutMin: String(DEFAULT_TIMEOUT_MIN),
+    timeoutMode: 'follow',
+    timeoutMin: '',
     okCodes: null,
   }
 }
@@ -247,12 +264,18 @@ function runOf(f: Form): AutomationRun | null {
   const parsed = parseArgvLine(f.argvText)
   if ('error' in parsed) return null
   const min = Number(f.timeoutMin.trim())
+  const timeoutMs: number | 'none' | undefined =
+    f.timeoutMode === 'none'
+      ? 'none'
+      : f.timeoutMode === 'min' && f.timeoutMin.trim() !== '' && Number.isSafeInteger(min * 60_000) && min >= 1
+        ? min * 60_000
+        : undefined
   return {
     kind: 'command',
     argv: parsed.argv,
     onFailure: f.onFailure,
     ...(f.cwd.trim() ? { cwd: f.cwd.trim() } : {}),
-    ...(Number.isInteger(min) && min !== DEFAULT_TIMEOUT_MIN ? { timeoutMs: min * 60_000 } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(f.okCodes ? { okCodes: f.okCodes } : {}),
   }
 }
@@ -277,7 +300,10 @@ function saveable(f: Form, locked: boolean): string {
     keepAlive: f.keepAlive,
     maxRuns: f.maxRuns.trim(),
     runsOn: f.runKind === 'agent' ? runsOnBody(f.runsOn) : null,
-    run: f.runKind === 'agent' ? 'agent' : { argv: f.argvText.trim(), cwd: f.cwd.trim(), onFailure: f.onFailure, timeout: f.timeoutMin.trim() },
+    run:
+      f.runKind === 'agent'
+        ? 'agent'
+        : { argv: f.argvText.trim(), cwd: f.cwd.trim(), onFailure: f.onFailure, timeout: `${f.timeoutMode}:${f.timeoutMin.trim()}` },
   })
 }
 
@@ -512,6 +538,10 @@ export function AutomationEditor(
   // and the resident would revert them anyway, so here they are read-only
   // with the door to where they ARE set. Never a control that changes nothing.
   const beat = !!automation && isBeatAutomation(automation)
+  // a command's time limit: an agent's own initiative is timed by default
+  // (its place's cap, 30 min unless set); what you set up is not
+  const ownTimed = ownInitiative(automation)
+  const untimed = form.timeoutMode === 'none' || (form.timeoutMode === 'follow' && !ownTimed)
   // its home exists only while its agent is in play (beat-home.ts)
   const beatHome = beat && !!automation && beatHomeOpen(automation.agentId, agents)
   const locked = beat || (!!automation && automation.trigger.kind !== 'once' && automation.trigger.kind !== 'cron' && automation.trigger.kind !== 'period')
@@ -573,8 +603,11 @@ export function AutomationEditor(
     const cwd = form.cwd.trim()
     if (cwd && !cwd.startsWith('/') && !/^\$\{?SILOS_AGENT_STATE\b/.test(cwd)) problems.cwd = 'A full path, starting with / (or $SILOS_AGENT_STATE).'
     if (!cwd && isMaster) problems.cwd = 'Anywhere has no folder of its own: say where it runs.'
-    const min = Number(form.timeoutMin.trim())
-    if (!Number.isInteger(min) || min < 1 || min > MAX_TIMEOUT_MIN) problems.timeout = `Between 1 and ${MAX_TIMEOUT_MIN} minutes.`
+    const minText = form.timeoutMin.trim()
+    const min = Number(minText)
+    if (form.timeoutMode === 'min' && minText === '' && !ownTimed) problems.timeout = 'Type a number of minutes, or choose No limit.'
+    else if (form.timeoutMode === 'min' && minText !== '' && (!Number.isSafeInteger(min * 60_000) || min < 1))
+      problems.timeout = 'A whole number of minutes, 1 or more.'
   }
   if (!editing && !form.agentId) problems.agent = 'Pick who runs it.'
   // an untouched schedule isn't sent, so a once that already ran isn't an error
@@ -1158,21 +1191,53 @@ export function AutomationEditor(
                     onChange={(keepAlive) => update({ keepAlive })}
                   />
                 ) : (
-                  <div className="py-3">
-                    <p className="flex flex-wrap items-center gap-x-1.5 text-[14px] leading-7 text-ink">
-                      Stop it after
-                      <input
-                        type="number"
-                        min={1}
-                        max={MAX_TIMEOUT_MIN}
-                        aria-label="minutes before it is stopped"
-                        value={form.timeoutMin}
-                        onChange={(e) => update({ timeoutMin: e.target.value })}
-                        className="w-16 rounded-md border border-line bg-canvas px-1.5 py-0.5 text-[14px] tabular-nums outline-none focus:border-terracotta"
-                      />
-                      min
-                    </p>
-                    <p className="text-[12.5px] leading-5 text-ink-2">A command still running then is stopped and counts as failed.</p>
+                  <div className="py-3" data-testid="command-timeout">
+                    {/* no ceiling: a number, «No limit», or — untouched — its
+                        place's (none for what you set up, 30 min for an
+                        agent's own initiative) */}
+                    {untimed ? (
+                      <>
+                        <p className="flex flex-wrap items-center gap-x-1.5 text-[14px] leading-7 text-ink">
+                          No time limit
+                          <span className="text-ink-3">·</span>
+                          <button
+                            type="button"
+                            data-testid="command-timeout-set"
+                            onClick={() => update({ timeoutMode: 'min', timeoutMin: '' })}
+                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+                          >
+                            Stop it after a while
+                          </button>
+                        </p>
+                        <p className="text-[12.5px] leading-5 text-ink-2">It runs until it ends. While it runs, Stop on this page ends it.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="flex flex-wrap items-center gap-x-1.5 text-[14px] leading-7 text-ink">
+                          Stop it after
+                          <input
+                            type="number"
+                            min={1}
+                            aria-label="minutes before it is stopped"
+                            value={form.timeoutMin}
+                            placeholder={ownTimed ? String(OWN_TIMEOUT_MIN) : undefined}
+                            onChange={(e) => update({ timeoutMode: 'min', timeoutMin: e.target.value })}
+                            className="w-16 rounded-md border border-line bg-canvas px-1.5 py-0.5 text-[14px] tabular-nums outline-none focus:border-terracotta"
+                          />
+                          min
+                          <span className="text-ink-3">·</span>
+                          <button
+                            type="button"
+                            data-testid="command-timeout-none"
+                            onClick={() => update({ timeoutMode: 'none', timeoutMin: '' })}
+                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+                          >
+                            No limit
+                          </button>
+                        </p>
+                        <p className="text-[12.5px] leading-5 text-ink-2">A command still running then is stopped and counts as failed.</p>
+                      </>
+                    )}
                     {show('timeout') ? <Problem testId="timeout-problem">{show('timeout')}</Problem> : null}
                   </div>
                 )}

@@ -50,21 +50,45 @@ export interface TmuxRunOpts {
  *  like execFileSync's (`status` = the exit code or null, `signal`,
  *  `stderr`) so tmuxSaysGone reads both the same. `timeoutMs` exported for
  *  tests (a frozen server times out fast). */
+// The bound is ours, not execFile's `timeout`: when the event loop was
+// blocked past it, execFile's timer fires before the exit is read, DESTROYS
+// stdout and still answers success — an empty listing, every live console
+// «gone» and its turn token ended (silos#t80: two server starts with a
+// 5.6 s block did exactly that). Ours never touches the streams: a call that
+// finished answers what tmux printed; one still running is killed, and the
+// kill's SIGKILL is the rejection a timeout always was (unknown).
 export function tmuxExec(args: string[], opts: TmuxRunOpts = {}, timeoutMs = TMUX_TIMEOUT_MS): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = execFile(
-      'tmux',
-      args,
-      { ...(opts.env ? { env: opts.env } : {}), encoding: 'buffer', timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        if (err) {
-          const e = err as Error & { code?: unknown; signal?: unknown }
-          reject(Object.assign(e, { status: typeof e.code === 'number' ? e.code : null, signal: e.signal ?? null, stderr }))
-          return
-        }
-        resolve(stdout)
-      },
-    )
+    const child = execFile('tmux', args, { ...(opts.env ? { env: opts.env } : {}), encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      clearTimeout(timer)
+      // no error = tmux exited 0 on its own (our kill would show as SIGKILL)
+      // and printed all of it: true even when the bound passed meanwhile
+      if (err) {
+        const e = err as Error & { code?: unknown; signal?: unknown }
+        reject(Object.assign(e, { status: typeof e.code === 'number' ? e.code : null, signal: e.signal ?? null, stderr }))
+        return
+      }
+      resolve(stdout)
+    })
+    const timer = setTimeout(() => {
+      // still running at the bound: killed and answered as a timeout. A
+      // child that already exited is left alone (its answer is on the way)
+      if (child.exitCode !== null || child.signalCode !== null) return
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }, timeoutMs)
+    // tmux hands its client's stdio to the tmux server: a frozen server keeps
+    // the pipes open after the client is killed, so they are closed here —
+    // only when the kill is what ended it (a SIGKILL exit). A client that had
+    // exited 0 before the bound was read keeps every byte it printed.
+    child.on('exit', (_code, signal) => {
+      if (signal === null) return
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    })
     // nothing is ever typed into a tmux command's stdin
     child.stdin?.end()
   })
@@ -124,6 +148,26 @@ export function tmuxSaysGone(err: unknown): boolean {
   return /can't find session|no server running on|error connecting to .*\(No such file or directory\)/.test(stderr)
 }
 
+/** tmux's own statement that no server listens on the socket (a stale
+ *  socket file, or none at all) — as opposed to a timeout or another error. */
+export function tmuxSaysNoServer(err: unknown): boolean {
+  const e = err as { status?: unknown; signal?: unknown; stderr?: unknown } | null
+  if (!e || typeof e.status !== 'number' || e.status === 0 || e.signal) return false
+  const stderr = e.stderr == null ? '' : String(e.stderr)
+  return /no server running on|error connecting to .*\(No such file or directory\)/.test(stderr)
+}
+
+/** `tmux show-environment` output → name → value (removed names, `-NAME`,
+ *  are skipped). */
+function parseGlobalEnv(shown: string): Record<string, string> {
+  const global: Record<string, string> = {}
+  for (const line of shown.split('\n')) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
+    if (m) global[m[1]!] = m[2]!
+  }
+  return global
+}
+
 const MAX_PTYS = 4
 /** Bytes of console argv sent inline on `tmux new-session` (its imsg caps the
  *  whole message at 16 KB); a longer argv rides the launch file. Exported for tests. */
@@ -180,9 +224,15 @@ const CONSOLE_SLEEP_INTERVAL_MS = 10 * 60_000
 
 // the sleep decision, pure. lastAliveMs null = "we know nothing" — when
 // in doubt, keep it. sleepMs <= 0 disables the sweep entirely.
-export function shouldSleepConsole(i: { attached: number; lastAliveMs: number | null; now: number; sleepMs: number }): boolean {
+// awaitsLiveShell: the conversation awaits a background command whose
+// process still runs — run-once work that outlives the turn lives there
+// (the briefing's scheduling rule), and sleeping exits the engine, which
+// kills its shells. Its transcript is still while the command runs, so the
+// still window alone would end the work.
+export function shouldSleepConsole(i: { attached: number; lastAliveMs: number | null; now: number; sleepMs: number; awaitsLiveShell?: boolean }): boolean {
   if (i.sleepMs <= 0) return false
   if (i.attached > 0) return false
+  if (i.awaitsLiveShell === true) return false
   if (i.lastAliveMs === null) return false
   return i.now - i.lastAliveMs >= i.sleepMs
 }
@@ -585,16 +635,19 @@ export class TerminalService extends EventEmitter {
       consoleSleepMs?: number
       consoleSleepIntervalMs?: number
       lastActivityOf?: (key: string) => number | null
+      awaitsLiveShell?: (sessionId: string) => boolean
       consolesDir?: string
       signal?: (pid: number, sig: NodeJS.Signals) => void
       holderExitGraceMs?: number
       configDirOf?: (pid: number) => string | null
       liveTurns?: LiveTurns
       consoleLife?: ConsoleLife
+      consoleEnvNames?: () => readonly string[]
     } = {},
   ) {
     super()
     this.consoleLife = consoleOpts.consoleLife ?? null
+    this.consoleEnvNames = consoleOpts.consoleEnvNames ?? (() => [])
     this.tmuxSocket = consoleOpts.tmuxSocket ?? TMUX_SOCKET
     this.tmuxRunner = consoleOpts.tmuxRunner ?? tmuxExec
     this.loginCommand = consoleOpts.loginCommand ?? defaultLoginCommand
@@ -624,6 +677,7 @@ export class TerminalService extends EventEmitter {
     this.reaper.unref?.()
     this.consoleSleepMs = consoleOpts.consoleSleepMs ?? CONSOLE_SLEEP_MS
     this.lastActivityOf = consoleOpts.lastActivityOf ?? null
+    this.awaitsLiveShell = consoleOpts.awaitsLiveShell ?? null
     this.sleepSweeper = setInterval(() => void this.sweepSleepingConsoles(), consoleOpts.consoleSleepIntervalMs ?? CONSOLE_SLEEP_INTERVAL_MS)
     this.sleepSweeper.unref?.()
   }
@@ -641,6 +695,10 @@ export class TerminalService extends EventEmitter {
   // /clear rotated it into) — wired to lineage + index in index.ts. Without
   // it the sweep falls back to the key's own transcript.
   private lastActivityOf: ((key: string) => number | null) | null
+  // the conversation (by session id) awaits a background command whose
+  // process runs now — wired to the System silo's process records in
+  // index.ts. Without it: never (the still window alone).
+  private awaitsLiveShell: ((sessionId: string) => boolean) | null
   private sleepSweeper: ReturnType<typeof setInterval>
   private sleepSweepRunning = false
 
@@ -711,7 +769,10 @@ export class TerminalService extends EventEmitter {
         const sid = this.nativeIdOf(c.key) ?? c.key
         const meta = this.index.allSessions().find((m) => m.id === sid)
         const lastAliveMs = this.lastActivityOf?.(sid) ?? (meta ? meta.mtime : (c.createdMs ?? this.consoleRecord(c.key)?.createdMs ?? null))
-        if (!shouldSleepConsole({ attached: c.attached, lastAliveMs, now, sleepMs: this.consoleSleepMs })) continue
+        if (
+          !shouldSleepConsole({ attached: c.attached, lastAliveMs, now, sleepMs: this.consoleSleepMs, awaitsLiveShell: this.awaitsLiveShell?.(sid) ?? false })
+        )
+          continue
         // logged before the kill so a death mid-shutdown still leaves the
         // intent in server.log.
         console.log(
@@ -1102,14 +1163,12 @@ export class TerminalService extends EventEmitter {
     let shown: string
     try {
       shown = await this.run(['show-environment', '-g'])
-    } catch {
+    } catch (err) {
+      this.noteConsoleEnv(null, err)
       return
     }
-    const global: Record<string, string> = {}
-    for (const line of shown.split('\n')) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
-      if (m) global[m[1]!] = m[2]!
-    }
+    const global = parseGlobalEnv(shown)
+    this.noteConsoleEnv(global, null)
     for (const name of devRunVars(global)) await this.tmux(['set-environment', '-gu', name])
     // a tmux server born before the boot scrubs (or from a server started
     // inside an agent's console) keeps that env as its global one, and every
@@ -1118,6 +1177,65 @@ export class TerminalService extends EventEmitter {
     // spawn put there on purpose (CLAUDE_CONSOLE_ENV)
     for (const name of Object.keys(global)) if (name.startsWith('SILOS_') && isNeverInherited(name)) await this.tmux(['set-environment', '-gu', name])
     if (path !== undefined && global.PATH !== path) await this.tmux(['set-environment', '-g', 'PATH', path])
+  }
+
+  // ── the update gates a NEW console gets (the seal's R8) ─────────────────
+  // A console's env is the tmux server's global one (plus what each launch
+  // adds) — never Silos' own process env once that server runs. So the
+  // engines' update switches (Harness.marketplaceGateEnv) are read from ONE
+  // source: `show-environment -g` when tmux answers; Silos' own clean env
+  // when tmux says no server runs (the next console starts it with that
+  // env) or tmux is not installed (no console runs at all); unknown (null)
+  // on any other error or a timeout. Only those names are kept, nothing is
+  // logged. Read once at startup (refreshConsoleEnv), retried by the seal's
+  // tick while unknown, and refreshed by every console's cleanGlobalEnv.
+  private gateEnv: Record<string, string> | null = null
+  // the names kept (the registered engines' Harness.marketplaceGateEnv)
+  private consoleEnvNames: () => readonly string[]
+  private gateEnvReading: Promise<void> | null = null
+
+  /** The update gates as a new console gets them; null = not known. */
+  consoleEnv(): Record<string, string> | null {
+    return this.gateEnv
+  }
+
+  /** One read of tmux's global environment (at most one in flight). */
+  refreshConsoleEnv(): Promise<void> {
+    this.gateEnvReading ??= this.run(['show-environment', '-g'])
+      .then(
+        (shown) => {
+          this.noteConsoleEnv(parseGlobalEnv(shown), null)
+        },
+        (err: unknown) => {
+          this.noteConsoleEnv(null, err)
+        },
+      )
+      .finally(() => {
+        this.gateEnvReading = null
+      })
+    return this.gateEnvReading
+  }
+
+  private noteConsoleEnv(global: Record<string, string> | null, err: unknown): void {
+    const pick = (from: Record<string, string | undefined>): Record<string, string> => {
+      const out: Record<string, string> = {}
+      for (const n of this.consoleEnvNames()) {
+        const v = from[n]
+        if (v !== undefined) out[n] = v
+      }
+      return out
+    }
+    if (global !== null) {
+      this.gateEnv = pick(global)
+      return
+    }
+    // a definite answer: no server (the next console starts one with
+    // Silos' clean env) or no tmux at all (no console runs)
+    if (tmuxNotFound(err) || tmuxSaysNoServer(err)) {
+      this.gateEnv = pick(cleanEnv())
+      return
+    }
+    this.gateEnv = null
   }
 
   // Credentials never travel on a command line. They used to ride as

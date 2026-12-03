@@ -61,7 +61,7 @@ export interface OpenCodeReaderOptions {
   registry: AgentRegistry
   globalDb: string | null
   muted: readonly string[]
-  ephemeralPrefix: string | null
+  ephemeralPrefixes: readonly string[] | null
   /** The plugin's pending permission asks — absent: no session ever waits. */
   asks?: AsksStore
   now?: () => number
@@ -379,7 +379,7 @@ export class OpenCodeReader implements HarnessReader {
   private skipped(directory: string): boolean {
     const folder = mungePath(directory)
     if (this.muted.has(folder)) return true
-    return this.opts.ephemeralPrefix !== null && isEphemeralFolder(folder, this.opts.ephemeralPrefix)
+    return this.opts.ephemeralPrefixes !== null && isEphemeralFolder(folder, this.opts.ephemeralPrefixes)
   }
 
   // Reads one session's rows into memory; null when its folder is skipped.

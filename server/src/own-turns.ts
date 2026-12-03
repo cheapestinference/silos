@@ -18,6 +18,16 @@
 //            price on a provider that prices, G5). A turn with no record of
 //            its provider counts — the brake errs on the side of braking.
 //
+// Only the agent's OWN initiative counts (spec A.2): a wake of work the owner
+// asked for is never in `wakesToday` (task-mode/engine.ts reads the wake's
+// class), and a run of its own recurring work the owner fired by hand
+// («Run now», cause manual) is the owner's gesture — out of both. A
+// heartbeat's «Run now» stays in the spend: a heartbeat decides, it is the
+// agent's own initiative whoever fires it.
+//
+// The ceiling and the spend cap are the limits store's (limits-store.ts
+// dayCaps: agent › its main project › global; "none" = Infinity).
+//
 // Both are checked when a turn STARTS, never mid-turn; «Let it
 // continue today» (ownExemptDay) lifts both for today (S16).
 //
@@ -32,8 +42,10 @@
 import type { AutomationsStore } from './automations-store.js'
 import { countsAgainstBudget } from './automations-store.js'
 import type { Automation, Run } from './automations-types.js'
-import { exemptToday, localYmd, ownTurnsPerDayOf, spendPerDayOf } from './control.js'
+import { exemptToday, localYmd } from './control.js'
 import { heartbeatAutomationId } from './heartbeat.js'
+import { MANUAL_CAUSE } from './automations-types.js'
+import { OWN_TURNS_PER_DAY, UNATTENDED_SPEND_USD_DAY } from './limits.js'
 import type { Agent } from './types.js'
 
 export interface WakesToday {
@@ -53,6 +65,9 @@ export interface OwnTurnsDeps {
   // (platform-settings.ts unattendedPrices) — the spend line's words: the
   // cap «applies when its provider prices turns». Absent: true.
   pricesNow?: (agentId: string) => boolean
+  // the day's ceiling and spend cap of the agent (limits-store.ts dayCaps).
+  // Absent: the defaults (OWN_TURNS_PER_DAY, UNATTENDED_SPEND_USD_DAY).
+  caps?: (agentId: string) => { ceiling: number; spendCap: number }
 }
 
 /** What the ceiling counted, by kind: task starts, runs of its own
@@ -89,11 +104,7 @@ function runsOfDay(store: OwnTurnsDeps['automations'], a: Automation, day: strin
   return store.listRuns(a.id).filter((r) => localYmd(Date.parse(r.at) || 0) === day && tookATurn(r))
 }
 
-export function ownTurnsToday(
-  d: OwnTurnsDeps,
-  agent: Pick<Agent, 'id' | 'ownTurnsPerDay' | 'unattendedSpendPerDay' | 'ownExemptDay'>,
-  now: number,
-): OwnTurnsToday {
+export function ownTurnsToday(d: OwnTurnsDeps, agent: Pick<Agent, 'id' | 'ownExemptDay'>, now: number): OwnTurnsToday {
   const day = localYmd(now)
   let used = 0
   let cost = 0
@@ -126,6 +137,8 @@ export function ownTurnsToday(
     const self = a.origin === 'self'
     if (!isBeat && !self) continue
     for (const r of runsOfDay(d.automations, a, day)) {
+      // its own recurring work the owner fired by hand: the owner's gesture
+      if (!isBeat && r.cause === MANUAL_CAUSE) continue
       // the ceiling: its own runs without acceptedFrom — never a heartbeat
       if (!isBeat && !a.acceptedFrom) {
         used++
@@ -136,13 +149,14 @@ export function ownTurnsToday(
   }
   // the head and its breakdown, one source: used = starts.wakes + starts.self,
   // costUsd = spent.wakes + spent.heartbeat + spent.self
+  const caps = d.caps?.(agent.id) ?? { ceiling: OWN_TURNS_PER_DAY, spendCap: UNATTENDED_SPEND_USD_DAY }
   return {
     used,
     costUsd: cost,
     unpriced,
     unpricedModels: [...models].sort(),
-    ceiling: ownTurnsPerDayOf(agent),
-    spendCap: spendPerDayOf(agent),
+    ceiling: caps.ceiling,
+    spendCap: caps.spendCap,
     exempt: exemptToday(agent, now),
     priced: d.pricesNow?.(agent.id) ?? true,
     starts,

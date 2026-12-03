@@ -110,6 +110,10 @@ export function agentMayWrite(agentId: string, method: string, url: string): boo
     if (seg.length === 4 && seg[3] === 'dismiss') return true
     return false
   }
+  // POST /api/trash — the trash door: the agent ASKS, the server moves
+  // (trash-door.ts). Exactly two segments: nothing under /api/trash/files
+  // (the owner's list and Restore) nor the owner's resolve is the bearer's
+  if (m === 'POST' && seg.length === 2 && seg[1] === 'trash') return true
   // POST /api/automations/templates/:tid/{preview,use} — a template filled
   // in goes through the create path, which checks agentId === self and
   // refuses an exec; importing, exporting and deleting stay the owner's
@@ -211,6 +215,7 @@ export function anonymousMayRead(url: string): boolean {
 //   GET /api/automations/templates[/:tid[/file]]       the built-in ones
 //   GET /api/tasks/by-session, /api/sessions/:folder/:id/tasks   its own conversations
 //   GET /api/silos/:id/agents/<self>/merged|proposals              its projects
+//   GET /api/trash/requests/:id               the state of its own trash request
 // The rest of the agent page's reads under /api/agents/<id>/… (territory,
 // the skills catalog, output styles, loaded, started-with, context, tools)
 // are the owner's screen: 403. Paths outside /api (the static web app,
@@ -241,5 +246,8 @@ export function agentMayRead(agentId: string, url: string): boolean {
   // routes answer only about the agent's OWN conversations (403 / filtered)
   if (seg.length === 3 && seg[1] === 'tasks' && seg[2] === 'by-session') return true
   if (seg.length === 5 && seg[1] === 'sessions' && seg[4] === 'tasks') return true
+  // GET /api/trash/requests/:id — the state of its OWN trash request (the
+  // route answers 404 for another agent's id); exactly four segments
+  if (seg.length === 4 && seg[1] === 'trash' && seg[2] === 'requests') return true
   return false
 }

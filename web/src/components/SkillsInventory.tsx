@@ -95,9 +95,14 @@ export function SkillsCatalogTab() {
     let cancelled = false
     const safe = <T,>(p: Promise<T>, fallback: T): Promise<T> => Promise.resolve(p).catch(() => fallback)
     void Promise.all([
-      safe(api.skillsCatalog(MASTER_ID), [] as SkillCatalogEntry[]),
+      safe(api.skillsCatalog(MASTER_ID, undefined, { served: false }), [] as SkillCatalogEntry[]),
       safe(api.silosSkills(), [] as { name: string; description?: string }[]),
-      Promise.all(folders.map(async (f) => ({ folder: f.folder, catalog: await safe(api.skillsCatalog(f.agentId), [] as SkillCatalogEntry[]) }))),
+      Promise.all(
+        folders.map(async (f) => ({
+          folder: f.folder,
+          catalog: await safe(api.skillsCatalog(f.agentId, undefined, { served: false }), [] as SkillCatalogEntry[]),
+        })),
+      ),
     ]).then(([machine, silos, perFolder]) => {
       if (!cancelled) setRows(buildSkillsInventory(machine ?? [], silos ?? [], perFolder))
     })

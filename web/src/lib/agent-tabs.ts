@@ -8,6 +8,7 @@ import { agentRows, topLevel } from './loads-view'
 import { MASTER_ID } from './constants'
 import type { KnowsSources } from '../components/knows/KnowsAnatomy'
 import type { Tab } from '../store'
+import { countsAsLoaded } from './knows'
 
 export type AgentSectionId = 'now' | 'messages' | 'automations' | 'memory' | 'files' | 'skills' | 'tools' | 'secrets' | 'starts' | 'settings'
 
@@ -68,7 +69,7 @@ export function agentTabs(i: AgentTabInputs): AgentTabDef[] {
     // what it produced sits with what it does; what it knows and can follows (owner 24-11)
     { id: 'files', label: 'Files', signal: count(files !== null ? `${files}` : null) },
     { id: 'memory', label: 'Memory', signal: count(src?.memory ? `${memoryNotes(src.memory).length}` : null) },
-    { id: 'skills', label: 'Skills', signal: count(src?.catalog ? `${src.catalog.filter((s) => (s.state ?? 'active') === 'active').length}` : null) },
+    { id: 'skills', label: 'Skills', signal: count(src?.catalog ? `${src.catalog.filter(countsAsLoaded).length}` : null) },
     {
       id: 'tools',
       label: 'Tools',

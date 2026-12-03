@@ -10,13 +10,14 @@ import { stat } from 'node:fs/promises'
 import { slugify } from '../slug.js'
 import { join } from 'node:path'
 import { PLUGIN_DIR } from '../repo-paths.js'
+import type { LimitsStore } from '../limits-store.js'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { territoriesOf, appliedPrivatePaths } from '../territory.js'
 import { ContainmentError } from '../contained-dir.js'
 import type { ProposalsStore } from '../proposals.js'
 import { fallbackHarness, fencePermissionFor, fenceSummary, harnessById, harnessForId, harnessOf, isHarnessId } from '../harnesses/registry.js'
 import { harnessFieldError, outputStyleError } from '../harnesses/validate.js'
-import { MASTER_ID, mungePath } from '../agent-registry.js'
+import { MASTER_ID, folderKeyWithin, mungePath } from '../agent-registry.js'
 import {
   checkControlTransition,
   checkProactive,
@@ -36,7 +37,8 @@ import { missionHeader } from '../mission.js'
 import { validateAgentProviderFields } from '../providers-validate.js'
 import { managedFolderOf as managedFolder } from '../managed-folder.js'
 import { FileError } from '../file-service.js'
-import type { LoadedAtStart, LoadsInventory, StartedWith, StartedWithContext, StartedWithFeed, StartedWithReading } from '../harnesses/contract.js'
+import type { LoadedAtStart, LoadsInventory, LoadsRow, StartedWith, StartedWithContext, StartedWithFeed, StartedWithReading } from '../harnesses/contract.js'
+import type { ServedSeam } from '../folder-loads.js'
 import { conversationProblems, folderLoads, wouldLoad } from '../folder-loads.js'
 import type { ToolHealthLedger } from '../tool-health.js'
 import type { StartProblem } from '../start-health.js'
@@ -73,6 +75,17 @@ type SessionParams = { folder: string; id: string }
 
 export interface AgentRoutesCtx {
   registry: AgentRegistry
+  /** the active silos with the texts that show a start's part carries
+   *  their words (conduct/catalog.ts siloMarks) — At start names them */
+  siloMarks?: () => Array<{ id: string; name: string; marks: string[] }>
+  /** (t62) a folder's served inventory (folder-loads.ts cachedFolderLoads,
+   *  through the seam the workspace routes fill): the rows Started with
+   *  places served skill parts on. Absent or unfilled: every such part is
+   *  unplaced */
+  served?: ServedSeam
+  /** the limits store (limits-store.ts): the PATCH's two day knobs are
+   *  written there, at the agent's place */
+  limits?: LimitsStore
   /** the servers' status readings (tool-health.ts): a conversation's own
    *  reading, for its start problems */
   toolHealth?: ToolHealthLedger
@@ -244,10 +257,11 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
       // the newest indexed session of the agent on each thread — asked only
       // of the sessions that run in one of its territories (a walk per
       // session of the whole machine would hold the event loop)
-      const lands = territoriesOf(registry.get(agentId)!).map((f) => mungePath(f))
+      // a territory's own key, or a worktree's under its .claude/worktrees
+      const lands = territoriesOf(registry.get(agentId)!).map((f) => ({ key: mungePath(f), worktrees: join(f, '.claude', 'worktrees') }))
       const tipOf = new Map<string, SessionMeta>()
       for (const m of index.allSessions()) {
-        if (!lands.some((l) => m.folder === l || m.folder.startsWith(`${l}--claude-worktrees-`))) continue
+        if (!lands.some((l) => m.folder === l.key || folderKeyWithin(m.folder, l.worktrees))) continue
         const t = threads.has(m.id) ? m.id : threadIdOf(m.id)
         if (!threads.has(t) || owners.agentIdOf(m) !== agentId) continue
         const prev = tipOf.get(t)
@@ -509,6 +523,7 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
       const asked = (req.body as { control?: unknown } | null)?.control
       const askedTold = asked === 'told'
       const askedProactive = asked === 'proactive'
+      // trust in its proposals is never born: the owner turns it on later
       const {
         control: _c,
         heartbeat: _h,
@@ -517,6 +532,7 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
         ownExemptDay: _e,
         cut: _cut,
         proactive: _p,
+        trustProposals: _t,
         id: _id,
         project: rawProject,
         ...body
@@ -559,6 +575,9 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
     }
   }
   app.patch<{ Params: { id: string }; Body: Parameters<AgentRegistry['update']>[1] }>('/api/agents/:id', async (req, reply) => {
+    // the owner's trust in an agent's proposals is the owner's alone — a
+    // bearer never reaches this route (agent-authz.ts), said here again
+    if (req.agentId !== undefined) return reply.code(403).send({ error: `agent ${req.agentId} may not change an agent — only the owner can` })
     const before = registry.get(req.params.id)
     // the folders and engine it had (the registry updates in place): a
     // folder or engine this PATCH gives it may be a project's birth
@@ -653,9 +672,27 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
         proactive: _p,
         ...rest
       } = req.body as Record<string, unknown>
-      const updated = registry.update(req.params.id, { ...(rest as Parameters<AgentRegistry['update']>[1]), ...cp })
+      // the two day knobs are the limits store's, at the agent's place
+      // (limits-store.ts): ownTurnsPerDay, unattendedSpendPerDay → ownSpendPerDay
+      const { ownTurnsPerDay, unattendedSpendPerDay, ...cpAgent } = cp
+      const updated = registry.update(req.params.id, { ...(rest as Parameters<AgentRegistry['update']>[1]), ...cpAgent })
+      if ((ownTurnsPerDay !== undefined || unattendedSpendPerDay !== undefined) && ctx.limits) {
+        ctx.limits.set(
+          { kind: 'agent', agent: updated.id },
+          {
+            ...(ownTurnsPerDay !== undefined ? { ownTurnsPerDay } : {}),
+            ...(unattendedSpendPerDay !== undefined ? { ownSpendPerDay: unattendedSpendPerDay } : {}),
+          },
+        )
+      }
       if (updated.archived) revokeToken(updated.id)
-      return updated
+      if (!ctx.limits) return updated
+      const at = ctx.limits.at({ kind: 'agent', agent: updated.id })
+      return {
+        ...updated,
+        ...(typeof at.ownTurnsPerDay === 'number' ? { ownTurnsPerDay: at.ownTurnsPerDay } : {}),
+        ...(typeof at.ownSpendPerDay === 'number' ? { unattendedSpendPerDay: at.ownSpendPerDay } : {}),
+      }
     })
     if (!out) return out
     const startWarn = birthDeps ? applyStartingSet(birthDeps, out.agent, hadFolders) : undefined
@@ -931,21 +968,38 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
         loaded = null
       }
       try {
-        catalogList = (await complete.skillsCatalog(agent.id)).map((s) => ({ name: s.name, ...(s.source ? { source: s.source } : {}) }))
+        catalogList = (await complete.skillsCatalog(agent.id, undefined, { served: false })).map((s) => ({
+          name: s.name,
+          ...(s.source ? { source: s.source } : {}),
+        }))
       } catch {
         catalogList = []
       }
     }
     // the folder it started in: its inventory places each part on its row
     const where = meta.cwd ?? agent?.folder ?? null
-    const loads = where && managedFolder(registry, where) !== null ? inventoryOf(where).rows : []
+    const managed = where !== null && managedFolder(registry, where) !== null
+    const loads = managed ? inventoryOf(where).rows : []
+    // served skill parts: on the rows of the folder's served inventory, of
+    // the conversation's own engine (spec t62 R9)
+    let servedLoads: LoadsRow[] | undefined
+    if (managed && ctx.served?.loads) {
+      try {
+        const label = harnessById(harnessForId(meta.id)).label
+        servedLoads = ctx.served.loads(where).rows.filter((r) => r.engine === label)
+      } catch {
+        servedLoads = undefined
+      }
+    }
     return {
+      ...(servedLoads ? { servedLoads } : {}),
       charter: agent?.mission ? missionHeader(agent.mission) : null,
       loaded,
       catalog: catalogList,
       silosPluginDir: SILOS_PLUGIN_DIR,
       projectDir: agent?.folder ?? meta.cwd ?? null,
       ...(loads.length ? { loads } : {}),
+      ...(ctx.siloMarks ? { silos: ctx.siloMarks() } : {}),
     }
   }
   // undefined = the engine can't say (or no transcript file); a reading otherwise

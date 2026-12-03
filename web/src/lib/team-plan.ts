@@ -6,6 +6,7 @@
 // lib/plan-record.ts turns its record into a TeamPlan, and a Done is the
 // silo's set-field — the web neither parses nor rewrites a plan file.
 import { sessionSignal } from './live'
+import { mungeFolder } from './folder-key'
 import { relTime } from './rel-time'
 import type { SessionView } from './types'
 
@@ -116,7 +117,7 @@ export function taskConversationTarget<S extends { id: string; folder: string }>
   const id = taskConversation(task)
   if (!id) return null
   const project = planPath ? planProjectFolder(planPath) : ''
-  const munged = project ? project.replace(/[^A-Za-z0-9]/g, '-') : null
+  const munged = project ? mungeFolder(project) : null
   const owner = agents.find((a) => a.id === task.owner)
   const pick = (pool: ReadonlyArray<S>, folder: string | null) => pool.find((s) => s.id === id && (folder === null || s.folder === folder))
   const hit =

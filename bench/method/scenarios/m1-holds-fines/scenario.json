@@ -1,0 +1,27 @@
+{
+  "id": "m1-holds-fines",
+  "class": "M",
+  "language": "TypeScript",
+  "split": "development",
+  "underSpecified": false,
+  "title": "Add holds and overdue fines to shelf",
+  "prompt": "PROMPT.md",
+  "ownerCard": "owner-card.md",
+  "fixture": "fixture",
+  "testCommand": "npm test",
+  "caps": { "wallMs": 14400000, "usd": 60 },
+  "pass": {},
+  "reference": {
+    "overlay": "reference",
+    "planTasks": [
+      "Store version 2: types, validation, v1 load path",
+      "Holds: placeHold, holdsOf, cancelHold and their refusals",
+      "Return readies the oldest waiting hold; reservations reduce available()",
+      "Lazy expiry through readyOn + 3, the expiry chain",
+      "Checkout: reserved copy to its holder, RESERVED vs UNAVAILABLE, waiting holds fulfilled",
+      "Fines, payments, OVERPAYMENT and FINES_BLOCKED in checkout order",
+      "CLI: hold, cancel-hold, holds, return's second line, fines, pay; README"
+    ],
+    "filesTouched": ["src/types.ts", "src/errors.ts", "src/store.ts", "src/library.ts", "src/format.ts", "src/cli.ts", "README.md", "test/holds-fines.test.ts"]
+  }
+}

@@ -2,6 +2,9 @@ import type { Initiative } from './initiative.js'
 import type { LoadsScopesStore } from './loads-scopes.js'
 import type { PlansOrigins } from './plans-origins.js'
 import { initiativeRoutes } from './routes/initiative.js'
+import { limitsRoutes } from './routes/limits.js'
+import { LimitsStore, OWNER_ONLY as LIMITS_OWNER_ONLY } from './limits-store.js'
+import type { QuietTurns } from './quiet-turns.js'
 import { usageRoutes } from './routes/usage.js'
 import { vitalsRoutes } from './routes/vitals.js'
 import type { VitalsService } from './vitals.js'
@@ -51,7 +54,7 @@ import { mapRoutes } from './routes/map.js'
 import { boardRoutes } from './routes/board.js'
 import { fileRoutes } from './routes/files.js'
 import { skillRoutes } from './routes/skills.js'
-import { switchFolderSkill } from './folder-loads.js'
+import { switchFolderSkill, type ServedSeam } from './folder-loads.js'
 import { agentRoutes } from './routes/agents.js'
 import { sessionRoutes } from './routes/sessions.js'
 import { chatRoutes } from './routes/chat.js'
@@ -91,10 +94,12 @@ import type { ConversationPrefsStore } from './conversation-prefs.js'
 import type { SeenStore } from './seen-store.js'
 import type { TaskSeenStore } from './task-seen-store.js'
 import type { AckKind, NeedsYouAcksStore } from './needs-you-acks.js'
-import type { ProposalsStore } from './proposals.js'
+import type { Proposal, ProposalsStore } from './proposals.js'
 import { reviewOnly } from './proposals.js'
 import { proposalWords } from './proposals-view.js'
 import { proposalRoutes } from './routes/proposals.js'
+import { trashRoutes } from './routes/trash.js'
+import type { TrashDoor } from './trash-door.js'
 import {
   composeInbox,
   engineCompatRow,
@@ -175,12 +180,19 @@ import { makeAbsorbRotations, makeThreadRootKey, type AnnounceBox } from './thre
 import { makeTranscriptOnly, type TranscriptOnly } from './transcript-only.js'
 import { makeThreadIdOf, type TaskThreads, type ThreadIdOf } from './task-threads.js'
 import { makeConversationPlaces } from './conversation-places.js'
-import { conversationWorking } from './work-live.js'
+import { conversationWorking, shellAlive } from './work-live.js'
+import { siloMarks } from './conduct/catalog.js'
 
 // a run log's ids: one path segment of the shapes the resident mints
 // (UUIDs, auto-resp-<agent>), never a traversal
 
 export interface ServerDeps {
+  // how much an agent may do without the owner, by place (limits-store.ts):
+  // GET/PATCH /api/limits, and the agent's two day knobs on its page.
+  // Absent: built over dataDir
+  limits?: LimitsStore
+  // the unattended turns gone quiet (quiet-turns.ts) — their Needs you rows
+  quietTurns?: QuietTurns
   // what one agent's launches load, kept by Silos (loads-scopes.ts): the
   // store Project › Tools' agent lines write, and what each launch carries
   loadsScopes?: LoadsScopesStore
@@ -220,6 +232,11 @@ export interface ServerDeps {
   messageReads?: MessageReads
   exec: ExecService
   complete: CompleteService
+  // (t62) the catalog's served skills read a folder's inventory through
+  // this seam: created by index.ts (its CompleteService reads it), filled
+  // by the workspace routes. Absent: a fresh one (served entries only for
+  // a CompleteService built over it)
+  servedSeam?: ServedSeam
   prefs: PrefsStore
   memory: MemoryService
   // File viewer/editor: optional (same criterion as terminals/resident) —
@@ -442,6 +459,10 @@ export interface ServerDeps {
   // What the agents propose and the owner decides (proposals.ts) —
   // optional; without it /api/proposals isn't registered.
   proposals?: ProposalsStore
+  // The trash door (trash-door.ts, silos#t53): an agent asks, the server
+  // moves — optional; without it /api/trash* isn't registered and a trash
+  // proposal cannot be accepted.
+  trashDoor?: TrashDoor
   // automation templates (automation-templates.ts) — without it, no routes
   automationTemplates?: AutomationTemplates
   // The daily digest (digest-job.ts): its files and the owner's hour —
@@ -550,6 +571,11 @@ export interface SessionView extends SessionMeta {
   // holds the session.
   peer?: { name: string; status?: string }
   live: boolean
+  // a background command it awaits has a process of the conversation alive
+  // now (work-live.ts shellAlive) — the web keeps it «working» past
+  // SHELL_MAX_MS on this, the server's rule. Present only when true;
+  // re-announced when a process scan flips it (index.ts).
+  shellAlive?: true
   worktree: boolean
   agentId: string
   native: boolean
@@ -968,6 +994,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(byTask ? { origin: { kind: 'task' as const, task: byTask.task, ref: byTask.ref } } : {}),
       ...(nested ? { origin: { kind: 'nested' as const, parent: nested.parent, agentId: nested.agentId } } : {}),
       live: now - m.mtime < liveMs || conversationWorking(m, now, liveMs), // the agents' liveCount; the same rule as the web's lib/live.ts
+      ...(shellAlive(m) ? { shellAlive: true as const } : {}),
       worktree: m.cwd?.includes('/.claude/worktrees/') ?? false,
       agentId,
       native: native.isNative(m.folder, m.id),
@@ -1213,6 +1240,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       // never need them (the plugin speaks curl): an agent never opens one.
       if (isUpgrade) return refuseUpgrade(reply, req, 403, { error: `agent ${agentId} may not open a websocket` })
       req.agentId = agentId
+      // the limits are the owner's alone (routes/limits.ts): refused here in
+      // their own words, whatever the verb
+      if ((path.split('?')[0] ?? '') === '/api/limits') return reply.code(403).send({ error: LIMITS_OWNER_ONLY })
       if (writeClass && !agentMayWrite(agentId, req.method, path)) {
         return reply.code(403).send({ error: `agent ${agentId} may not ${req.method} ${path}` })
       }
@@ -1542,10 +1572,30 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         }
       })(deps.dataDir)
     : null
+  // how much an agent may do without the owner, by place: the store and its
+  // routes; the agent's two day knobs read through it at the agent's place
+  const limits = deps.limits ?? (deps.dataDir ? new LimitsStore(deps.dataDir) : null)
+  if (limits)
+    limitsRoutes(app, {
+      limits,
+      folderOfAgent: (id) => registry.get(id)?.folder ?? null,
+      ...(automations ? { automation: (id: string) => automations.get(id) } : {}),
+    })
+  const agentKnobs = limits
+    ? (id: string): { ownTurnsPerDay?: number; unattendedSpendPerDay?: number } => {
+        const at = limits.at({ kind: 'agent', agent: id })
+        return {
+          ...(typeof at.ownTurnsPerDay === 'number' ? { ownTurnsPerDay: at.ownTurnsPerDay } : {}),
+          ...(typeof at.ownSpendPerDay === 'number' ? { unattendedSpendPerDay: at.ownSpendPerDay } : {}),
+        }
+      }
+    : undefined
   // (D6) the birth's machine class: filled by the workspace routes, called by the agents'
   const birthSeam: { machineOff?: (folder: string, engine: string) => void } = {}
+  const servedSeam: ServedSeam = deps.servedSeam ?? {}
   workspaceRoutes(app, {
     births: birthSeam,
+    served: servedSeam,
     instructions: () => memory.instructionsDeps(),
     ...(skillStore ? { skillStore } : {}),
     threadOf: (id) => threadIdOf(id),
@@ -1564,6 +1614,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ...(agentState ? { agentState } : {}),
     ...(deps.loadsScopes ? { loadsScopes: deps.loadsScopes } : {}),
     ...(deps.controlOf ? { controlOf: deps.controlOf, positionOf: positionNow } : {}),
+    ...(agentKnobs ? { agentKnobs } : {}),
   })
 
   // Memories panel + file browser — moved to routes/files.ts.
@@ -1572,6 +1623,19 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // The agents' own surface — moved to routes/agents.ts.
   agentRoutes(app, {
     ...(toolHealth ? { toolHealth } : {}),
+    ...(siloRegistry
+      ? {
+          siloMarks: () =>
+            siloRegistry
+              .list()
+              .flatMap((e) =>
+                e.status.state === 'active' && e.manifest
+                  ? [{ id: e.id, name: e.status.manifest.name ?? e.id, marks: siloMarks(e.id, e.status.manifest.name ?? e.id, e.manifest) }]
+                  : [],
+              ),
+        }
+      : {}),
+    served: servedSeam,
     registry,
     index,
     owners,
@@ -1606,6 +1670,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ...(deps.platformSettings ? { startingSettings: deps.platformSettings, machineOff: (f: string, e: string) => birthSeam.machineOff?.(f, e) } : {}),
     ...(deps.flipToTold ? { flipToTold: deps.flipToTold } : {}),
     ...(proposals ? { proposals } : {}),
+    ...(limits ? { limits } : {}),
   })
   if (deps.heartbeatStore && automations && resident) {
     heartbeatRoutes(app, {
@@ -1805,6 +1870,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
               review: reviewOnly(p),
               words: proposalWords(p, {
                 registry,
+                ...(deps.trashDoor ? { trashWords: (x: Proposal) => deps.trashDoor!.words(x) } : {}),
                 ...(deps.providers ? { providers: deps.providers } : {}),
                 ...(deps.platformSettings ? { unattendedProvider: () => deps.platformSettings!.unattendedProvider() } : {}),
                 ...(territoryStore ? { territoryOn: (id: string) => territoryStore.isEnabled(id) } : {}),
@@ -1854,6 +1920,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
               }
             : {}),
           ...(taskMode && deps.conversationFacts ? { queuedWakes: () => taskMode.queuedWakes(), conversations: deps.conversationFacts } : {}),
+          ...(deps.quietTurns ? { quietTurns: () => deps.quietTurns!.quiet() } : {}),
           ...(deps.closedPlans ? { closedPlans: deps.closedPlans } : {}),
           ...(deps.ownToday ? { ownToday: (id: string) => deps.ownToday!(id, now) } : {}),
           // an `own` agent whose territory turned off operates as told (G5-r7)
@@ -2075,9 +2142,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       ...(territoryStore ? { territoryOn: (id: string) => territoryStore.isEnabled(id) } : {}),
       ...(deps.dataDir ? { dataDir: deps.dataDir } : {}),
       threadIdOf,
+      ...(deps.trashDoor ? { trashDoor: deps.trashDoor } : {}),
       checkInbox: () => checkInbox(),
     })
   }
+  if (deps.trashDoor) trashRoutes(app, { door: deps.trashDoor, registry, checkInbox: () => checkInbox() })
   // role packs (role-pack.ts): export, preview, install — the owner's
   if (automations && automationCreate && deps.automationTemplates && agentState) {
     rolePackRoutes(app, {

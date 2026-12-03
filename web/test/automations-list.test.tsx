@@ -100,7 +100,7 @@ beforeEach(() => {
 })
 
 describe('Automations — the inventory list', () => {
-  it('is the page: grouped by agent, with standing, paused and done counts', () => {
+  it('is the page: grouped by agent, with standing and paused counts — ended ones counted apart, never as paused', () => {
     render(<AutomationsListPage />)
     // several agents: one tile each, no rows stacked on the page
     expect(screen.queryByTestId(/^automation-row-/)).toBeNull()
@@ -109,10 +109,13 @@ describe('Automations — the inventory list', () => {
     expect(within(builder).getByText('Builder')).toBeInTheDocument()
     expect(builder.textContent).toMatch(/3 automations/)
     expect(builder.textContent).toMatch(/1 paused/)
-    expect(builder.textContent).toMatch(/2 done/)
     const finance = within(list).getByTestId('automations-group-finance')
     expect(finance.textContent).toMatch(/1 automation(?!s)/)
-    expect(finance.textContent).not.toMatch(/done/)
+    // the band: 6 listed, 2 ended, 1 paused, 3 armed
+    const facts = screen.getByTestId('automations-header').textContent ?? ''
+    expect(facts).toMatch(/3 armed/)
+    expect(facts).toMatch(/1 paused/)
+    expect(facts).toMatch(/2 ended/)
   })
 
   it('a row says what it does, how often, when next and how the last run went', () => {
@@ -208,12 +211,12 @@ describe('Automations — the inventory list', () => {
       id: 'heartbeat-finance',
       name: 'Responsibility — Finance',
       agentId: 'finance',
-      origin: 'agent',
+      origin: 'heartbeat',
       prompt: 'You are in charge of: x',
       trigger: { kind: 'cron', expr: '0 0 * * *' },
       nextRunAt: '2026-10-19T00:00:00.000Z',
     })
-    const soloBeat = makeAutomation({ id: 'heartbeat-solo', name: 'Responsibility — Solo', agentId: 'solo', origin: 'agent' })
+    const soloBeat = makeAutomation({ id: 'heartbeat-solo', name: 'Responsibility — Solo', agentId: 'solo', origin: 'heartbeat' })
     useStore.setState({
       agents: [makeAgent(), makeAgent({ id: 'finance', name: 'Finance', emoji: '🧾' }), makeAgent({ id: 'solo', name: 'Solo' })],
       automations: [otherAgent, beat, soloBeat],
@@ -243,7 +246,7 @@ describe('Automations — the inventory list', () => {
       id: 'heartbeat-finance',
       name: 'Responsibility — Finance',
       agentId: 'finance',
-      origin: 'agent',
+      origin: 'heartbeat',
       lastRun: { at: '2026-10-18T08:00:00.000Z', status: 'failed', durationMs: 1 },
     })
     useStore.setState({ automations: [standing, beat] })
@@ -252,8 +255,8 @@ describe('Automations — the inventory list', () => {
   })
 
   it('an owner whose ONLY automations are beats sees them named with doors — never a blank list, never «No automations yet»', () => {
-    const beat = makeAutomation({ id: 'heartbeat-finance', name: 'Responsibility — Finance', agentId: 'finance', origin: 'agent' })
-    const beat2 = makeAutomation({ id: 'heartbeat-builder', name: 'Responsibility — Builder', agentId: 'builder', origin: 'agent' })
+    const beat = makeAutomation({ id: 'heartbeat-finance', name: 'Responsibility — Finance', agentId: 'finance', origin: 'heartbeat' })
+    const beat2 = makeAutomation({ id: 'heartbeat-builder', name: 'Responsibility — Builder', agentId: 'builder', origin: 'heartbeat' })
     useStore.setState({ agents: [makeAgent(), makeAgent({ id: 'finance', name: 'Finance' })], automations: [beat, beat2] })
     render(<AutomationsListPage />)
     expect(screen.queryByTestId('automations-list')).toBeNull()
@@ -266,7 +269,7 @@ describe('Automations — the inventory list', () => {
   it('a single beat as the only automation: its agent named, one door to it', () => {
     useStore.setState({
       agents: [makeAgent(), makeAgent({ id: 'finance', name: 'Finance' })],
-      automations: [makeAutomation({ id: 'heartbeat-finance', name: 'Responsibility — Finance', agentId: 'finance', origin: 'agent' })],
+      automations: [makeAutomation({ id: 'heartbeat-finance', name: 'Responsibility — Finance', agentId: 'finance', origin: 'heartbeat' })],
     })
     render(<AutomationsListPage />)
     expect(screen.getByText('Finance’s only automation is its heartbeat')).toBeInTheDocument()
@@ -294,25 +297,41 @@ describe('Automations — the inventory list', () => {
     expect(mimo.textContent).not.toMatch(/next /)
   })
 
-  it('finished one-shots fold under a count and unfold on request', () => {
-    openAgent('builder')
+  it("ended one-shots leave their agent for one folded Ended group, whoever's they are, and unfold on request", () => {
+    const financeEnded = makeAutomation({ ...doneA, id: 'probe3', agentId: 'finance' })
+    useStore.setState({ automations: [standing, paused, asksFirst, doneA, doneB, otherAgent, financeEnded] })
     render(<AutomationsListPage />)
+    const ended = screen.getByTestId('automations-ended')
     expect(screen.queryByTestId('automation-row-probe1')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /2 done/ }))
-    expect(screen.getByTestId('automation-row-probe1')).toBeInTheDocument()
+    fireEvent.click(within(ended).getByTestId('automations-ended-toggle'))
+    for (const id of ['probe1', 'probe2', 'probe3']) expect(within(ended).getByTestId(`automation-row-${id}`)).toBeInTheDocument()
     expect(screen.getByTestId('automation-row-probe2').textContent).toMatch(/ran Aug 2[89]/)
   })
 
-  it('"Clear done" asks once, then deletes only the finished ones', async () => {
+  it('a once run again is not ended while that run is in flight', () => {
+    openAgent('builder')
+    useStore.setState({ automationsLive: { probe1: 'run-1' } })
+    render(<AutomationsListPage />)
+    expect(within(screen.getByTestId('automations-group-builder')).getByTestId('automation-row-probe1')).toBeInTheDocument()
+    useStore.setState({ automationsLive: {} })
+  })
+
+  it('"Clear ended" asks first, then deletes only the ended ones', async () => {
     openAgent('builder')
     render(<AutomationsListPage />)
-    const builder = screen.getByTestId('automations-group-builder')
-    fireEvent.click(within(builder).getByRole('button', { name: 'Clear done' }))
+    const ended = screen.getByTestId('automations-ended')
+    // the reload after the clear keeps the rest of the list on screen
+    mockedApi.automations.list.mockImplementation(async () => useStore.getState().automations.filter((a) => !['probe1', 'probe2'].includes(a.id)))
+    fireEvent.click(within(ended).getByTestId('automations-ended-clear'))
     expect(mockedApi.automations.delete).not.toHaveBeenCalled()
-    fireEvent.click(within(builder).getByRole('button', { name: /Clear 2 done — sure\?/ }))
+    fireEvent.click(within(ended).getByTestId('automations-ended-clear-confirm'))
     await waitFor(() => expect(mockedApi.automations.delete).toHaveBeenCalledTimes(2))
     const ids = mockedApi.automations.delete.mock.calls.map((c) => c[0]).sort()
     expect(ids).toEqual(['probe1', 'probe2'])
+    // they went to the trash: «Undo» brings each back
+    fireEvent.click(await screen.findByTestId('automations-ended-undo'))
+    await waitFor(() => expect(mockedApi.initiative.restore).toHaveBeenCalledTimes(2))
+    expect(mockedApi.initiative.restore.mock.calls.map((c) => c[0]).sort()).toEqual(['probe1', 'probe2'])
   })
 
   it('a click on a row opens the automation', () => {

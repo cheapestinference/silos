@@ -14,7 +14,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { claudeLoadsInventory } from '../src/harnesses/claude-code/loads/inventory.js'
 import { carriesOf } from '../src/harnesses/claude-code/loads/carries.js'
-import type { LoadsInput, LoadsRow } from '../src/harnesses/contract.js'
+import type { LoadsInput, LoadsRow, LoadsServedInput } from '../src/harnesses/contract.js'
+import type { ServedAtStart, SessionMeta } from '../src/types.js'
+import { folderInputs } from '../src/folder-loads.js'
 import { statusServers } from '../src/harnesses/claude-code/turn-status.js'
 import { ToolHealthLedger, asLoadsReadings, withHealth } from '../src/tool-health.js'
 
@@ -287,6 +289,112 @@ describe('observed rows — what was seen loading and is not on disk', () => {
     expect(mine).toHaveLength(1)
     expect(mine[0]).toMatchObject({ placeholder: {}, state: 'active' })
     expect(mine[0]!.observed).toBeUndefined()
+  })
+})
+
+describe('skills MCP servers serve (t62)', () => {
+  const OTHER = 'kim@example.com'
+  const start = (conversation: string, at: number, names: string[], o: Partial<LoadsServedInput> = {}): LoadsServedInput => ({
+    conversation,
+    login: EMAIL,
+    at,
+    mode: 'console',
+    skills: names.map((name) => ({ name, description: `about ${name}` })),
+    ...o,
+  })
+  const servers = (): void => {
+    json(join(folder, '.mcp.json'), { mcpServers: { docs: { command: 'd' }, off: { command: 'o' } } })
+    json(join(home, '.claude.json'), { mcpServers: { notes: { command: 'n' } } })
+    setInstalled({ 'my-plugin@market': installed('my-plugin@market', { mcpServers: { kb: { command: 'k' } } }) })
+    local({ disabledMcpjsonServers: ['off'] })
+  }
+  const connectorReading = { at: 1, login: EMAIL, servers: [{ name: 'claude.ai Docs', status: 'connected', source: 'claudeai' }] }
+  const otherReading = { at: 1, login: OTHER, servers: [{ name: 'claude.ai Docs', status: 'connected', source: 'claudeai' }] }
+
+  it("T10 a row takes the newest start's list of its skills, as read — on or off; whole stops the walk; 40 conversations at most", () => {
+    servers()
+    const inv = claudeLoadsInventory(
+      input({
+        readings: [connectorReading, otherReading],
+        served: [
+          start('c2', 2000, ['docs:pdf', 'notes:a', 'plugin_my-plugin_kb:pdf', 'claude_ai_Docs:pdf', 'off:x']),
+          start('c1', 1000, ['docs:pdf', 'docs:old'], { mode: 'chat' }),
+        ],
+      }),
+    )
+    const name = (n: string) => inv.rows.find((r) => r.name === n && (r.kind !== 'connector' || r.origin.login === EMAIL))!
+    expect(name('docs').served).toEqual({
+      skills: [{ name: 'docs:pdf', skill: 'pdf', description: 'about docs:pdf' }],
+      read: { at: 2000, mode: 'console', login: EMAIL },
+      modes: ['console', 'chat'],
+    })
+    expect(name('notes').served?.skills.map((k) => k.name)).toEqual(['notes:a'])
+    expect(name('plugin:my-plugin:kb').served?.skills.map((k) => k.skill)).toEqual(['pdf'])
+    expect(name('claude.ai Docs').served?.modes).toEqual(['console'])
+    expect(inv.rows.find((r) => r.kind === 'connector' && r.origin.login === OTHER)!.served).toBeUndefined()
+    // a row that is off keeps the fact, never unplaced
+    expect(name('off').state).toBe('held')
+    expect(name('off').served?.skills.map((k) => k.name)).toEqual(['off:x'])
+    expect(inv.servedUnplaced).toBeUndefined()
+    // the read carries no conversation id
+    expect(JSON.stringify(name('docs').served)).not.toContain('c2')
+    // a newer start kept whole: the row gets nothing
+    const whole = claudeLoadsInventory(input({ served: [start('c3', 3000, [], { whole: true }), start('c2', 2000, ['docs:pdf'])] }))
+    expect(whole.rows.find((r) => r.name === 'docs')!.served).toBeUndefined()
+    // only chats listed: modes says chat alone
+    expect(
+      claudeLoadsInventory(input({ served: [start('c1', 1000, ['docs:pdf'], { mode: 'chat' })] })).rows.find((r) => r.name === 'docs')!.served?.modes,
+    ).toEqual(['chat'])
+
+    // the folder: its 40 newest listed conversations, whether or not they have any
+    const metas = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, folder: '-home-user-proj', cwd: folder, mtime: 10_000 - i }) as SessionMeta)
+    let asked = 0
+    const servedOf = (_f: string, id: string): ServedAtStart | null => {
+      asked++
+      return id === 's45' ? { at: '2026-11-30T10:00:00Z', mode: 'console', skills: [{ name: 'docs:pdf' }] } : { at: null, mode: 'console', skills: [] }
+    }
+    const index = { allSessions: () => metas, getContext: () => null, hasTranscriptFile: () => false, pathOf: () => '', servedOf }
+    const fi = folderInputs({ index, registry: { list: () => [] }, home, managedDir: managed }, folder)
+    expect(fi.inputOf(fi.engines[0]!).served).toBeUndefined()
+    expect(asked).toBe(40)
+  })
+
+  it('T11 unplaced, and nothing disturbed: no row created, no name added, never filed under the account', () => {
+    servers()
+    json(join(folder, '.mcp.json'), { mcpServers: { docs: { command: 'd' }, 'My Docs.v2': { command: 'a' }, 'My_Docs v2': { command: 'b' } } })
+    json(join(home, '.claude.json'), { mcpServers: { 'claude.ai Docs': { command: 'mine' } } })
+    const base: Partial<LoadsInput> = {
+      readings: [connectorReading],
+      agentServers: [{ agent: 'builder', servers: ['notes'] }],
+      notices: [{ conversation: 'n1', login: EMAIL, at: 1, mode: 'console', failed: [], needsAuth: ['claude.ai Guess'], needsAuthIds: ['docs'] }],
+    }
+    const without = claudeLoadsInventory(input(base))
+    const inv = claudeLoadsInventory(
+      input({
+        ...base,
+        served: [
+          start('c2', 2000, ['My_Docs_v2:pdf', 'gone:pdf', 'plugin_builder_notes:a', 'claude_ai_Guess:b', 'claude_ai_Docs:c']),
+          start('c1', 1000, ['gone:old', 'stale_id:x']),
+        ],
+      }),
+    )
+    const unplaced = new Map((inv.servedUnplaced ?? []).map((u) => [u.id, u]))
+    expect(unplaced.get('My_Docs_v2')).toMatchObject({ engine: 'Claude Code', candidates: ['My Docs.v2', 'My_Docs v2'] })
+    expect(unplaced.get('gone')).toMatchObject({ candidates: [], skills: [{ name: 'gone:pdf', skill: 'pdf', description: 'about gone:pdf' }] }) // the newest start's
+    expect(unplaced.get('plugin_builder_notes')).toMatchObject({ candidates: ['plugin:builder:notes'] })
+    expect(unplaced.get('claude_ai_Guess')).toMatchObject({ candidates: ['claude.ai Guess'] }) // a connector guessed from a notice's name
+    expect(unplaced.get('claude_ai_Docs')).toMatchObject({ candidates: ['claude.ai Docs'] }) // your server and the login's connector, one name
+    expect(unplaced.get('stale_id')).toMatchObject({ candidates: [] })
+    // nothing created, nothing disturbed: a notice by a live id still resolves to its row
+    const strip = (rows: LoadsRow[]) =>
+      rows.map(({ served: _s, ...r }) => {
+        void _s
+        return r
+      })
+    expect(strip(inv.rows)).toEqual(strip(without.rows))
+    expect(inv.notices).toEqual(without.notices)
+    expect(inv.notices![0]!.servers).toContainEqual({ name: 'docs', status: 'needs-auth' })
+    expect(inv.rows.some((r) => r.served)).toBe(false)
   })
 })
 

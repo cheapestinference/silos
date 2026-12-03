@@ -464,7 +464,7 @@ describe('collectTurnCalls — session, children, nested sessions', () => {
       db.insertSession(sess('ses_nested', null))
       db.insertMessage(msg('m_ses_nested', 'ses_nested'))
       db.insertPart(tool('p5', 'ses_nested', 'websearch', { query: 'q' }))
-      reader = new OpenCodeReader({ dataDir, registry, globalDb: null, muted: [], ephemeralPrefix: null })
+      reader = new OpenCodeReader({ dataDir, registry, globalDb: null, muted: [], ephemeralPrefixes: null })
       await reader.init()
     })
     afterEach(() => {

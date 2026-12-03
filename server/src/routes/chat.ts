@@ -299,13 +299,11 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
       // (the caller sends it as its own turn — never twice)
       if (steerOnly) return reply.code(409).send({ error: 'no running turn of yours on this conversation', steered: false })
       if (live) {
-        return reply
-          .code(409)
-          .send({
-            error: live.unattended
-              ? 'Silos is working this conversation right now (a task turn) — it finishes on its own. Resend in a moment, or leave your note on its task.'
-              : 'A turn is already running in this conversation — wait for it to finish.',
-          })
+        return reply.code(409).send({
+          error: live.unattended
+            ? 'Silos is working this conversation right now (a task turn) — it finishes on its own. Resend in a moment, or leave your note on its task.'
+            : 'A turn is already running in this conversation — wait for it to finish.',
+        })
       }
     }
 

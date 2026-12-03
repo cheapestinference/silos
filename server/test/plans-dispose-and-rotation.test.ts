@@ -94,10 +94,10 @@ function world(opts: { manifest?: Json; projects?: () => string[]; currentOf?: (
   }
 }
 
-describe('plans 0.8.2 — the boot test', () => {
+describe('plans 0.8.4 — the boot test', () => {
   it("validates as the owner with EMPTY wants (dispose, undated, monthStart, owner = 'owner' all understood)", () => {
     const m = plansManifest()
-    expect(m.metadata.version).toBe('0.8.2')
+    expect(m.metadata.version).toBe('0.8.4')
     const r = validateSilo(m)
     expect(r.errors).toEqual([])
     expect(r.wants).toEqual([])

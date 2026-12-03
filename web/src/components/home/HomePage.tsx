@@ -249,7 +249,7 @@ function proposalItemOf(v: ProposalView): ProposalItem {
     ...v.words,
   }
 }
-export type ProposalAct = 'accept' | 'dismiss' | 'review'
+export type ProposalAct = 'accept' | 'run' | 'dismiss' | 'review'
 
 // words with `code` spans (the server's automation-words.ts quotes a
 // command between backticks): the code drawn as code, the rest as is
@@ -607,9 +607,50 @@ function InboxRow({
       // what an agent proposed: who, what,
       // the brake of the provider it would spend on, the agent's own why —
       // and, under the row, ALL of it (ProposalDetail) before the touch.
-      // A mission and a command are «Review ›» only: their editor decides.
+      // A mission and a crossing are «Review ›» only: their editor decides.
+      // A command is «Approve» / «Approve and run» only once its sheet (the
+      // command whole) is painted under the row — «Review ›» until then.
       const a = byId(item.agentId)
       const view = proposalViews.get(item.proposalId)
+      if (item.proposalKind === 'trash') {
+        // a request to move something to the trash: a private path says so
+        // first; once the owner's check found nothing there, only Dismiss
+        const t = item.trash
+        const nothing = t?.note !== undefined && !t.resolved && t.note.startsWith('nothing')
+        return (
+          <>
+            {row(
+              <Seal agent={a} size="sm" />,
+              `${agentName(a)} · asks to move to the trash · ${relTime(item.at, nowTick)}`,
+              <>
+                {item.private ? (
+                  <span className="font-medium text-terracotta" data-testid="trash-private">
+                    A private path ·{' '}
+                  </span>
+                ) : null}
+                <span className="break-all font-mono text-[12.5px]">{item.title}</span>
+                {t?.where ? <span className="text-ink-2"> — {t.where}</span> : null}
+              </>,
+              nothing ? (
+                <Act onClick={() => onProposal(item, 'dismiss')}>Dismiss</Act>
+              ) : (
+                <>
+                  <Act onClick={() => onProposal(item, 'accept')} primary>
+                    Accept
+                  </Act>
+                  <Act onClick={() => onProposal(item, 'dismiss')}>Dismiss</Act>
+                </>
+              ),
+              undefined,
+              <>
+                <span className="italic">“{item.reason}”</span>
+                {item.readOutside ? <span className="text-terracotta/90"> · {item.readOutside}</span> : null}
+              </>,
+            )}
+            {view ? <ProposalDetail view={view} /> : null}
+          </>
+        )
+      }
       const skill = item.proposalKind === 'skill'
       // a proposal that crosses the agent's projects says it in its first
       // line, beside its title (R6); what it reaches is the card's «Crosses»
@@ -630,11 +671,22 @@ function InboxRow({
               {item.brake ? <span className="text-ink-2"> — {item.brake}</span> : null}
               {item.skillOf ? <span className="text-ink-2"> — in {item.skillOf}</span> : null}
             </>,
-            item.review ? (
+            item.review || (item.command && !view) ? (
               <>
                 <Act onClick={() => onProposal(item, 'review')} primary>
                   Review ›
                 </Act>
+                <Act onClick={() => onProposal(item, 'dismiss')}>Dismiss</Act>
+              </>
+            ) : item.command ? (
+              <>
+                <Act onClick={() => onProposal(item, 'accept')} primary>
+                  Approve
+                </Act>
+                <Act onClick={() => onProposal(item, 'run')} primary>
+                  Approve and run
+                </Act>
+                <Act onClick={() => onProposal(item, 'review')}>Review ›</Act>
                 <Act onClick={() => onProposal(item, 'dismiss')}>Dismiss</Act>
               </>
             ) : (
@@ -691,6 +743,16 @@ function InboxRow({
                       <Act onClick={() => onProposal(proposalItemOf(v), 'review')} primary>
                         Review ›
                       </Act>
+                    ) : v.words.command ? (
+                      <>
+                        <Act onClick={() => onProposal(proposalItemOf(v), 'accept')} primary>
+                          Approve
+                        </Act>
+                        <Act onClick={() => onProposal(proposalItemOf(v), 'run')} primary>
+                          Approve and run
+                        </Act>
+                        <Act onClick={() => onProposal(proposalItemOf(v), 'review')}>Review ›</Act>
+                      </>
                     ) : (
                       <Act onClick={() => onProposal(proposalItemOf(v), 'accept')} primary>
                         Accept
@@ -1243,6 +1305,27 @@ function InboxRow({
         open,
       )
     }
+    case 'quietTurn': {
+      // an unattended turn gone quiet: the server's words; its doors the
+      // conversation, «Stop it» (the agent's stop route, this turn only)
+      // and Seen for this quiet stretch. Never cancelled by Silos
+      const a = byId(item.agentId)
+      const open = (): void => void openSession(item.session.folder, item.session.id)
+      const stop = (): void => {
+        void api.agents.stop(item.agentId, { turns: [item.turnId] }).catch(() => {})
+      }
+      return row(
+        <Seal agent={a} size="sm" />,
+        `${agentName(a)} · quiet · ${relTime(Date.parse(item.since), nowTick)}`,
+        <>{item.voice}</>,
+        <span className="flex flex-wrap gap-2">
+          <Act onClick={open}>Open ›</Act>
+          <Act onClick={stop}>Stop it</Act>
+          <Act onClick={() => onSeen(item as SeenItem)}>Seen</Act>
+        </span>,
+        open,
+      )
+    }
     case 'tasksUnreadable': {
       // tasks a plan file holds that can't be read: in no list, no
       // flow, no wake — the reason of the first; fixed only in its file, so
@@ -1352,12 +1435,21 @@ function InboxRow({
               Keep the edit
             </Act>,
           )
+        // a question about a marketplace move (Was it you?): Keep only
+        // accepts it — the row goes, the new folder stays watched
+        else if (d === 'Keep')
+          acts.push(
+            <Act key="keep" onClick={() => done(api.seals.act(seal.id, 'seen'))}>
+              Keep
+            </Act>,
+          )
       }
-      acts.push(
-        <Act key="seen" onClick={() => done(api.seals.act(seal.id, 'seen'))}>
-          Seen
-        </Act>,
-      )
+      if (!item.doors.includes('Keep'))
+        acts.push(
+          <Act key="seen" onClick={() => done(api.seals.act(seal.id, 'seen'))}>
+            Seen
+          </Act>,
+        )
       return row(
         a ? (
           <Seal agent={a} size="sm" />
@@ -2348,9 +2440,17 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     const key = inboxKey(item)
     setDoneGone((prev) => new Set(prev).add(key)) // optimistic
     try {
-      if (act === 'accept') {
-        const r = await api.proposals.accept(item.proposalId, item.inputHash)
-        setInboxNotice(null)
+      if (act === 'accept' || act === 'run') {
+        const r = await api.proposals.accept(item.proposalId, item.inputHash, { run: act === 'run', ...(item.trash?.c ? { c: item.trash.c } : {}) })
+        // accepted either way: a run that could not start, or a once whose
+        // moment had passed, is said where the row was
+        setInboxNotice(
+          r.run && !r.run.started
+            ? `Approved — it could not run now: ${r.run.error ?? 'unknown'}`
+            : r.oncePassed && !r.run
+              ? `Approved — ${r.oncePassed}.`
+              : null,
+        )
         if (r.automation) {
           void useStore.getState().loadAutomations()
           changePage({ kind: 'automation', id: r.automation.id })

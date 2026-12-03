@@ -58,19 +58,26 @@ export function triggerSummary(t: Trigger): string {
   }
 }
 
-// A `once` that has run is DONE — a terminal state of its own, not
+// A `once` that has run is ENDED — a terminal state of its own, never
 // "paused". The resident parks a fired once as paused:true (it has no
 // other switch: resident.ts runOnceScheduled), and every surface used to
 // read that word literally: the builder's sidebar counted 12 automations of
 // which 9 were finished probes, each offering a "Resume" that would have
-// re-fired the probe. One rule, read by the sidebar, the
-// column, the agent page and the Board: done is not counted among the
-// standing automations, never says "paused", offers "Run again" (a manual
-// run) instead of Resume, and folds away. A once paused BEFORE it fired
-// is still paused; a fired once that failed or was skipped is done too —
-// nothing will fire it again on its own.
-export function isDone(a: Automation): boolean {
-  return a.trigger.kind === 'once' && a.paused && a.lastRun !== undefined
+// re-fired the probe. One rule, read by the Automations list and page, the
+// column and the agent page: ended is not counted among the standing
+// automations, never says "paused", offers "Run again" (a manual run)
+// instead of Resume, and folds away («Ended · N», cleared in one action).
+// Ended = a once whose time has passed, that has a last run, and that is
+// not running now (`live`: a run of it in flight, e.g. its «Run again»;
+// or a last run still waiting). A once paused BEFORE it fired is still
+// paused; a fired once that failed or was skipped is ended too — nothing
+// will fire it again on its own.
+const LIVE_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(['running', 'queued', 'waiting_approval', 'waiting_reset'])
+export function isEnded(a: Automation, nowMs: number, live = false): boolean {
+  if (a.trigger.kind !== 'once' || !a.paused || a.lastRun === undefined || live) return false
+  if (LIVE_STATUSES.has(a.lastRun.status)) return false
+  const at = Date.parse(a.trigger.at)
+  return Number.isNaN(at) || at <= nowMs
 }
 
 function formatDay(at: string): string {
@@ -79,8 +86,8 @@ function formatDay(at: string): string {
   return new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric' })
 }
 
-// what a finished once says in place of a timetable: its outcome and day.
-export function doneLabel(a: Automation): string {
+// what an ended once says in place of a timetable: its outcome and day.
+export function endedLabel(a: Automation): string {
   const status = a.lastRun?.status
   const word = status === 'failed' ? 'failed' : status === 'skipped' ? 'skipped' : status === 'ok' || status === undefined ? 'ran' : runStatusLabel(status)
   return a.lastRun ? `${word} ${formatDay(a.lastRun.at)}` : word
@@ -236,7 +243,10 @@ export function nextRunIn(a: Automation, nowMs: number): string | null {
 //
 // So the radius becomes explicit and persisted, one dial for the class:
 //   conversation — the automation that produced this conversation (its run,
-//                  or the keep thread that IS it). 0 or 1: provenance.
+//                  or the keep thread that IS it) — provenance — plus the
+//                  ones this conversation AUTHORED: proposed here and
+//                  accepted (proposedIn), or created by its own think turn
+//                  (createdIn). Authorship, as with the plans it wrote.
 //   agent        — every automation of this conversation's agent (the old
 //                  behaviour, now a choice).
 //   project      — every automation whose agent lives in this project, plus
@@ -280,7 +290,7 @@ export function automationsInScope(
   // about THIS conversation.
   if (scope === 'conversation') {
     if (!session) return []
-    return automations.filter((a) => a.id === session.origin?.automationId || (a.thread.mode === 'keep' && a.thread.sessionId === session.id))
+    return automations.filter((a) => ownKindOf(a, session) !== null)
   }
   const listed = automations.filter((a) => !isBeatAutomation(a))
   if (scope === 'all') return listed
@@ -321,13 +331,17 @@ export function nextWiderScope(
 // then a pointer to the page that holds the rest.
 export const MAX_ROWS_WIDE = 5
 
+export type OwnKind = 'thread' | 'run' | 'authored'
+
 // what a conversation is to an automation: the keep THREAD it lives in, a
-// RUN that produced it, or nothing. A keep thread's first run is both —
+// RUN that produced it, the conversation that AUTHORED it (proposed it, or
+// created it from its think turn), or nothing. A keep thread's first run is both —
 // the thread wins (it still lives here).
-export function ownKindOf(a: Automation, session: ScopeSession | null): 'thread' | 'run' | null {
+export function ownKindOf(a: Automation, session: ScopeSession | null): OwnKind | null {
   if (!session) return null
   if (a.thread.mode === 'keep' && a.thread.sessionId === session.id) return 'thread'
   if (a.id === session.origin?.automationId) return 'run'
+  if (a.proposedIn === session.id || a.createdIn?.session === session.id) return 'authored'
   return null
 }
 
@@ -407,7 +421,7 @@ export function needsALook(automations: readonly Automation[], pendingIds: Reado
   const out: LookItem[] = []
   for (const a of automations) {
     if (pendingIds.has(a.id)) out.push({ automation: a, reason: 'approval', text: 'waiting for your go', at: null })
-    else if (a.lastRun?.status === 'failed' && !a.paused && !isDone(a)) {
+    else if (a.lastRun?.status === 'failed' && !a.paused) {
       out.push({ automation: a, reason: 'failed', text: failureReason(a.lastRunError, a), at: a.lastRun.at })
     }
   }

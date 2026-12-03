@@ -142,6 +142,21 @@ describe('deriveExternalState', () => {
       expect(state!.elapsedMs).toBe(Date.parse(T1) - T0_MS) // 1 real minute
     })
 
+    // t61: the owner's message absorbed mid-turn is inside the turn, not its start
+    it('an interjection keeps the first message as the anchor: live tokens from before it, closed whole duration', () => {
+      const turns: Turn[] = [
+        makeTurn({ index: 0, role: 'user', text: 'go', ts: T0 }),
+        makeTurn({ index: 1, role: 'assistant', tools: ['Bash'], ts: T1, outputTokens: 3000 }),
+        makeTurn({ index: 2, role: 'user', text: 'also the tests', ts: T2, interjection: true }),
+        makeTurn({ index: 3, role: 'assistant', text: 'done', ts: T3, outputTokens: 4400 }),
+      ]
+      const live = deriveExternalState(turns, true, Date.parse(T3))!
+      expect(live.startMs).toBe(T0_MS)
+      expect(live.tokens).toBe(7400)
+      const closed = deriveExternalState(turns, false, Date.parse(T3))!
+      expect(closed.elapsedMs).toBe(Date.parse(T3) - T0_MS)
+    })
+
     it('only peer turns (no real ask from the owner) → null', () => {
       expect(deriveExternalState([peer(0, T0), makeTurn({ index: 1, role: 'assistant', text: 'ack', ts: T1 })], true, Date.parse(T1))).toBeNull()
     })

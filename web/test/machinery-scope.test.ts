@@ -41,6 +41,22 @@ describe('automationsInScope', () => {
     expect(ids('conversation', session({ id: 'sess-keep' }))).toEqual(['keepalive'])
   })
 
+  it("conversation: the automations it authored (proposed here and accepted, or created by its think turn), nobody else's", () => {
+    const list = [
+      ...ALL,
+      { ...auto('proposed', 'builder'), proposedIn: 'sess-1' },
+      { ...auto('created', 'builder'), createdIn: { run: 'r9', session: 'sess-1' } },
+      { ...auto('elsewhere', 'builder'), proposedIn: 'sess-2' },
+    ]
+    const at = (s: ScopeSession) => automationsInScope('conversation', list, { session: s, agents }).map((a) => a.id)
+    expect(at(session())).toEqual(['proposed', 'created'])
+    expect(at(session({ id: 'sess-2' }))).toEqual(['elsewhere'])
+    expect(ownKindOf(list[5]!, session())).toBe('authored')
+    expect(ownKindOf(list[7]!, session())).toBeNull()
+    // nothing hidden: «this agent» still names what the radius leaves out
+    expect(nextWiderScope('conversation', list, { session: session(), agents })).toMatchObject({ scope: 'agent', extra: 3 })
+  })
+
   it("conversation: the owner's own conversation belongs to no automation — empty, honestly", () => {
     expect(ids('conversation')).toEqual([])
   })

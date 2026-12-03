@@ -1,0 +1,27 @@
+{
+  "_": "Plausible wrong solutions: each is the reference with ONE literal change. The validator proves each fails at least one hidden test.",
+  "w1-uncapped-fines": {
+    "why": "forgets the 1000-cent cap per loan",
+    "patches": [
+      { "file": "src/library.ts", "find": "return Math.min(FINE_CAP_CENTS, late * FINE_PER_DAY_CENTS)", "replace": "return late * FINE_PER_DAY_CENTS" }
+    ]
+  },
+  "w2-expiry-readies-today": {
+    "why": "an expiry found late readies the next hold on the day of the look, not on the expiry day",
+    "patches": [{ "file": "src/library.ts", "find": "this.promote(due.isbn, expiryDay)", "replace": "this.promote(due.isbn, today)" }]
+  },
+  "w3-v1-store-refused": {
+    "why": "bumps the store to version 2 without keeping version 1 loadable",
+    "patches": [{ "file": "src/store.ts", "find": "if (raw.version !== 1 && raw.version !== 2)", "replace": "if (raw.version !== 2)" }]
+  },
+  "w4-reserved-reads-unavailable": {
+    "why": "refuses a reserved copy with UNAVAILABLE instead of RESERVED",
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "throw new LibraryError('RESERVED', `every free copy of ${isbn} is reserved for another member`)",
+        "replace": "throw new LibraryError('UNAVAILABLE', `every free copy of ${isbn} is reserved for another member`)"
+      }
+    ]
+  }
+}

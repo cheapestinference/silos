@@ -17,7 +17,7 @@ import { api } from '../../lib/api'
 import type { SessionContext } from '../../lib/types'
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, Search, Sparkle, X } from 'lucide-react'
 import { useStore } from '../../store'
-import { contextItems, skillScope, type KnowsItem } from '../../lib/knows'
+import { contextItems, countsAsLoaded, servedWhere, skillScope, type KnowsItem } from '../../lib/knows'
 import { approxTokens, ERA_LABEL, eraOf, memoryIndex, memoryNotes, noteTitle, writtenAt, type Era } from '../../lib/knows-anatomy'
 import { relTime } from '../../lib/rel-time'
 import { MemoryDetail, SkillDetail, ContextDetail } from './KnowsDetail'
@@ -71,6 +71,7 @@ import {
   refusedWords,
   rowWords,
   SEEN,
+  servedReadWords,
   topLevel,
   type HealthWords,
   type ProofWords,
@@ -291,10 +292,14 @@ const SKILL_GROUP = {
   own: 'From Project — its folder',
   personal: 'From This machine',
   plugin: 'From This machine — plugins',
+  served: 'Served by MCP servers',
   account: 'From Your Claude account',
   held: 'Turned off',
   available: 'From Silos platform — could add',
 } as const
+/** the scoped group of the skills MCP servers serve: one, whoever owns each
+ *  server (each row names its own); it reads, never switches */
+const SERVED = 'mcp-served'
 /** the scoped group of a skill the Claude account sends: its login (the Tools grammar, loads-view.ts groupOf) */
 const accountGroup = (s: SkillCatalogEntry): string => `account:${s.account?.unmatched ? '?' : (s.account?.login ?? '')}`
 const SKILL_ORDER: string[] = Object.values(SKILL_GROUP)
@@ -309,6 +314,21 @@ export function skillRows(src: KnowsSources, agentId?: string): Row[] {
       // the role's own skills travel as a launch root named after the agent
       // (role-plugin.ts): the one skills group the AGENT owns
       const role = s.source === 'plugin' && agentId !== undefined && s.plugin === agentId
+      // a skill an MCP server serves: its server's owner, in the one group
+      if (s.source === 'mcp') {
+        const owner: Owner = s.server && s.server.key !== null ? (s.server.owner ?? 'you') : 'you'
+        return {
+          key: `skill:mcp:${s.name}`,
+          kind: 'skills' as const,
+          title: s.name,
+          sub: s.description,
+          mono: true,
+          group: SKILL_GROUP.served,
+          owner,
+          skill: s,
+          search: `${s.name} ${s.description ?? ''} ${servedByWords(s)}`.toLowerCase(),
+        }
+      }
       const group =
         s.source === 'account'
           ? SKILL_GROUP.account
@@ -353,6 +373,13 @@ export function skillRows(src: KnowsSources, agentId?: string): Row[] {
     })
 }
 
+/** Who serves a served skill, in the few words its row carries: the server
+ *  and what carries it, or that Silos can't place it. */
+function servedByWords(s: SkillCatalogEntry): string {
+  if (!s.server) return 'an MCP server'
+  return s.server.key !== null ? `${s.server.label} · ${s.server.carrier}` : `${s.server.id} · can’t place`
+}
+
 // `here`: the paths THIS conversation wrote (its transcript) — a file of the
 // agent's that this conversation wrote is listed as the conversation's own,
 // beside what the owner gave it alone (scope 'conversation').
@@ -365,11 +392,19 @@ const isPaper = (r: Row): boolean => r.owner === 'agent' && r.file?.scope === 'a
 // a Memory group whose owner makes two (spec memory-places §3): `<owner>|<qualifier>`
 const qualOfGroup = (g: string): string => (g.includes('|') ? g.slice(g.indexOf('|') + 1) : '')
 const ownerOfGroup = (g: string): Owner =>
-  g === PAPERS ? 'agent' : g.includes('|') ? (g.slice(0, g.indexOf('|')) as Owner) : g.startsWith('account:') || g === SEEN ? ownerOfToolGroup(g) : (g as Owner)
+  g === PAPERS
+    ? 'agent'
+    : g === SERVED
+      ? 'you'
+      : g.includes('|')
+        ? (g.slice(0, g.indexOf('|')) as Owner)
+        : g.startsWith('account:') || g === SEEN
+          ? ownerOfToolGroup(g)
+          : (g as Owner)
 /** the heads' order, and so the «From» chips': by origin, the subject first */
 const originOrder = (a: string, b: string): number =>
   byOwnerOrder(ownerOfGroup(a), ownerOfGroup(b)) ||
-  (a === PAPERS ? 1 : b === PAPERS ? -1 : 0) ||
+  (a === PAPERS || a === SERVED ? 1 : b === PAPERS || b === SERVED ? -1 : 0) ||
   QUALIFIER_ORDER.indexOf(qualOfGroup(a)) - QUALIFIER_ORDER.indexOf(qualOfGroup(b)) ||
   a.localeCompare(b)
 function fileRows(
@@ -806,7 +841,7 @@ export function KnowsLibrary({
 
   const counts: Record<LibraryKind, number> = {
     memory: all.memory.filter((r) => r.memory?.layer === 'auto').length,
-    skills: (src.catalog ?? []).filter((s) => (s.state ?? 'active') === 'active').length,
+    skills: (src.catalog ?? []).filter(countsAsLoaded).length,
     context: all.context.length,
     produced: all.produced.length,
     start: (src.loaded?.injections.length ?? 0) + (src.loaded?.instructions.filter((i) => i.when === 'start').length ?? 0),
@@ -843,9 +878,13 @@ export function KnowsLibrary({
   // folder (one read per folder, beside its inventory)
   const weightFolder = src.loads && src.loads.engines.length > 0 ? src.loads.folder : null
   const [weight, setWeight] = useState<FolderLoadsWeight | null>(null)
+  // cleared only when the folder changes: every reload hands a new
+  // src.loads, and clearing on it blinked each row's «N tok» off and on
+  useEffect(() => {
+    setWeight(null)
+  }, [weightFolder])
   useEffect(() => {
     let cancelled = false
-    setWeight(null)
     if (!weightFolder) return
     Promise.resolve()
       .then(() => api.folders.loadsWeight(weightFolder))
@@ -973,13 +1012,15 @@ export function KnowsLibrary({
     scoped
       ? isPaper(r)
         ? PAPERS
-        : r.load
-          ? r.group
-          : r.skill?.source === 'account'
-            ? accountGroup(r.skill)
-            : r.qual
-              ? `${r.owner}|${r.qual}`
-              : r.owner
+        : r.skill?.source === 'mcp'
+          ? SERVED
+          : r.load
+            ? r.group
+            : r.skill?.source === 'account'
+              ? accountGroup(r.skill)
+              : r.qual
+                ? `${r.owner}|${r.qual}`
+                : r.owner
       : sort === 'az' && kind === 'memory' && r.memory?.layer === 'auto'
         ? 'Notes, A–Z'
         : r.group
@@ -1033,6 +1074,7 @@ export function KnowsLibrary({
   const groupReach = (g: string): string => {
     const login = loginOfGroup(g)
     if (g === SEEN) return 'Silos can’t tell where it comes from'
+    if (g === SERVED) return 'each goes on and off with its server, in the project’s Tools'
     if (login === null) return reach(ownerOfGroup(g))
     if (login === '?') return 'listed by its login once a conversation here records it'
     return login === '' ? 'conversations on a login no start recorded' : 'only conversations on this login'
@@ -1049,7 +1091,11 @@ export function KnowsLibrary({
   }
   // a group's label, the same words on its head (after «From») and its chip
   const groupLabel = (g: string): string =>
-    g === SEEN ? 'Seen loading' : `${ownerText(ownerOfGroup(g), groupCtx(g))}${g === PAPERS ? ' · papers' : qualOfGroup(g) ? ` · ${qualOfGroup(g)}` : ''}`
+    g === SEEN
+      ? 'Seen loading'
+      : g === SERVED
+        ? SKILL_GROUP.served
+        : `${ownerText(ownerOfGroup(g), groupCtx(g))}${g === PAPERS ? ' · papers' : qualOfGroup(g) ? ` · ${qualOfGroup(g)}` : ''}`
   const goHome = useGoHome()
   // «Sign in ›» on a row that waits for your sign-in: a new real console
   // of an agent that starts in the folder (the one whose conversation read
@@ -1796,7 +1842,9 @@ export function KnowsLibrary({
               scoped
                 ? g === SEEN
                   ? 'Seen loading'
-                  : `${ownerOriginText(ownerOfGroup(g), groupCtx(g))}${g === PAPERS ? ' — papers' : qualOfGroup(g) ? ` — ${qualOfGroup(g)}` : ''}`
+                  : g === SERVED
+                    ? SKILL_GROUP.served
+                    : `${ownerOriginText(ownerOfGroup(g), groupCtx(g))}${g === PAPERS ? ' — papers' : qualOfGroup(g) ? ` — ${qualOfGroup(g)}` : ''}`
                 : g
             }
           >
@@ -1810,8 +1858,8 @@ export function KnowsLibrary({
                 className="sticky top-0 z-[1] flex flex-wrap items-baseline gap-1.5 bg-panel/95 px-4 pb-1.5 pt-3 backdrop-blur-sm focus-within:z-[3] has-[[role=menu]]:z-[3]"
                 data-testid="owner-header"
               >
-                {g === SEEN ? (
-                  <span className="min-w-0 shrink truncate text-[11.5px] font-medium text-ink">Seen loading</span>
+                {g === SEEN || g === SERVED ? (
+                  <span className="min-w-0 shrink truncate text-[11.5px] font-medium text-ink">{g === SEEN ? 'Seen loading' : SKILL_GROUP.served}</span>
                 ) : (
                   <OwnerLabel owner={ownerOfGroup(g)} ctx={groupCtx(g)} size="sm" className="min-w-0 shrink font-medium" from />
                 )}
@@ -1844,7 +1892,7 @@ export function KnowsLibrary({
                   bulkFolder &&
                   g !== SEEN ? (
                   bulkHead(g, rows, 'ml-auto')
-                ) : door(ownerOfGroup(g)) ? (
+                ) : g !== SERVED && door(ownerOfGroup(g)) ? (
                   <button type="button" onClick={door(ownerOfGroup(g))!.go} className="ml-auto shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
                     {door(ownerOfGroup(g))!.label}
                   </button>
@@ -1959,6 +2007,11 @@ export function KnowsLibrary({
                             ) : null}
                             {r.health ? <HealthLine h={r.health} /> : null}
                           </span>
+                          {r.skill?.source === 'mcp' ? (
+                            <span data-testid="served-by" className="max-w-[40%] shrink-0 truncate pt-px font-mono text-[10.5px] text-ink-3">
+                              {servedByWords(r.skill)}
+                            </span>
+                          ) : null}
                           {r.weigh ? (
                             <span
                               data-testid="memory-weight"
@@ -2042,7 +2095,7 @@ export function KnowsLibrary({
                               else void positionAction(r, to)
                             }}
                           />
-                        ) : r.skill && scoped && (r.owner === own || (scoped === 'project' && r.skill.state === 'available')) ? (
+                        ) : r.skill && r.skill.source !== 'mcp' && scoped && (r.owner === own || (scoped === 'project' && r.skill.state === 'available')) ? (
                           <SkillToggle s={r.skill} busy={busy === r.skill.name} onAct={(a) => void skillAction(r.skill!, a)} />
                         ) : r.load?.switch && scoped === 'project' ? (
                           <ToolToggle
@@ -2080,7 +2133,7 @@ export function KnowsLibrary({
                           })()
                         ) : r.own && scoped === 'agent' ? (
                           <ToolToggle on={r.own.state === 'active'} busy={busy === `own:${r.own.name}`} onAct={(a) => void ownToolAction(r.own!, a)} />
-                        ) : r.skill && !scoped && door(r.owner) ? (
+                        ) : r.skill && r.skill.source !== 'mcp' && !scoped && door(r.owner) ? (
                           <button type="button" onClick={door(r.owner)!.go} className="shrink-0 pt-px text-[11px] text-ink-2 hover:text-terracotta">
                             {door(r.owner)!.label}
                           </button>
@@ -2354,6 +2407,11 @@ export function KnowsLibrary({
                 },
               }
             : null
+        }
+        // a served skill's door lands on its server's row, by the row's key;
+        // one Silos can't place opens Tools with no row open
+        onServer={
+          folder ? { label: `Tools in ${projectName}`, go: (key) => goHome({ kind: 'project', folder, tab: 'tools', ...(key ? { item: key } : {}) }) } : null
         }
       />
     ) : null
@@ -2644,6 +2702,7 @@ function Detail({
   guard,
   owner,
   onPlugin,
+  onServer = null,
   conversation,
   onOpenRow,
   weight = null,
@@ -2666,6 +2725,7 @@ function Detail({
   guard: (leave: () => void) => void
   owner: { owner: Owner; ctx: OwnerContext; reach: string } | null
   onPlugin: { label: string; go: (plugin: string) => void } | null
+  onServer?: { label: string; go: (key: string | null) => void } | null
   onOpenRow: (key: string) => void
 }) {
   const agents = useStore((s) => s.agents)
@@ -2747,7 +2807,7 @@ function Detail({
       </span>,
     )
     if (row.skill.sameName) facts.push(<span key="n">{sameNameWords(row.skill)}</span>)
-  } else if (row.skill)
+  } else if (row.skill && row.skill.source !== 'mcp')
     facts.push(
       <span key="k">
         {row.skill.state === 'held'
@@ -2858,6 +2918,7 @@ function Detail({
             {onPlugin.label} ›
           </button>
         ) : null}
+        {row.skill?.source === 'mcp' ? <ServedFacts s={row.skill} now={now} conversation={conversation !== undefined} onServer={onServer} /> : null}
         {row.memory?.layer === 'auto' && row.memory.inIndex === false ? (
           <p className={`mt-2 text-[12px] leading-snug ${AMBER}`}>
             Its index doesn’t name this note, so it isn’t in front of {agent.name} — it surfaces only if it searches its memory.
@@ -2880,7 +2941,7 @@ function Detail({
             {...(row.memory.row && !row.memory.row.editable ? { readOnly: row.memory.row.readOnly ?? 'Silos doesn’t write this file' } : {})}
             {...(row.memory.row ? { saveLabel: saveWords(row.memory.row, agent.name) } : {})}
           />
-        ) : row.skill && item ? (
+        ) : row.skill && row.skill.source !== 'mcp' && item ? (
           <SkillDetail agent={agent} item={item} entry={row.skill} />
         ) : row.file && item ? (
           working ? (
@@ -2897,6 +2958,58 @@ function Detail({
           )
         ) : null}
       </div>
+    </div>
+  )
+}
+
+// a skill an MCP server serves, opened (spec t62 §7): who serves it and its
+// door, how it was read, whether only consoles listed its server's skills,
+// whether this conversation's latest start listed it, and that its text is
+// the server's. It reads; nothing switches here.
+function ServedFacts({
+  s,
+  now,
+  conversation,
+  onServer,
+}: {
+  s: SkillCatalogEntry
+  now: number
+  conversation: boolean
+  onServer: { label: string; go: (key: string | null) => void } | null
+}) {
+  const server = s.server
+  const read = s.read
+  return (
+    <div className="mt-2 space-y-1.5 text-[12px] leading-snug" data-testid="served-facts">
+      <p className="text-ink-2">
+        {server && server.key !== null ? (
+          <>
+            Served by <span className="font-medium text-ink">{server.label}</span> · {server.carrier} — it goes on and off with the server, in the project’s
+            Tools.
+          </>
+        ) : (
+          servedWhere(server)
+        )}
+        {onServer ? (
+          <button
+            type="button"
+            onClick={() => onServer.go(server && server.key !== null ? server.key : null)}
+            className="ml-1.5 text-ink-2 hover:text-terracotta"
+          >
+            {onServer.label} ›
+          </button>
+        ) : null}
+      </p>
+      {read ? (
+        <p className="text-ink-3" title={new Date(read.at).toLocaleString()}>
+          listed by {read.mode === 'chat' ? 'a chat' : 'a console'}, {relTime(read.at, now)}
+        </p>
+      ) : null}
+      {s.modes && !s.modes.includes('chat') ? (
+        <p className="text-ink-2">Listed by consoles only — no chat or run here has listed this server’s skills.</p>
+      ) : null}
+      {conversation && s.here === 'not-listed' ? <p className={AMBER}>Not listed in this conversation.</p> : null}
+      <p className="text-ink-3">Its text lives on the server — Silos has no copy.</p>
     </div>
   )
 }
@@ -2942,6 +3055,17 @@ function LoadFacts({
       ) : null}
       {row.origin.owner === 'account' ? (
         <p className="leading-snug text-ink-3">It loads only in conversations that run on {row.origin.login ? row.origin.login : 'that Claude login'}.</p>
+      ) : null}
+      {servedReadWords(row) ? (
+        // what a start listed as served by it: a count and a door, never the list
+        <p className="leading-snug text-ink-2" data-testid="served-count">
+          {servedReadWords(row)}
+          {folder && row.state === 'active' && !row.replacedBy ? (
+            <button type="button" onClick={() => goHome({ kind: 'project', folder, tab: 'skills' })} className="ml-1.5 text-ink-2 hover:text-terracotta">
+              Skills in {basename(folder)} ›
+            </button>
+          ) : null}
+        </p>
       ) : null}
       {weight ? (
         // measured at one start: the newest here — what each piece took

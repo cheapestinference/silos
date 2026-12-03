@@ -1,0 +1,43 @@
+{
+  "_": "Plausible wrong fixes. The cause is compareDates (src/dates.ts) never returning 0 for the same day; the report only shows it in overdue. The validator proves each fails at least one hidden test.",
+  "symptom-patch": {
+    "why": "fixes the reported call site only: overdue's filter counts days with daysBetween; compareDates stays wrong for same-day returns, loansOf ties and the store",
+    "base": "fixture",
+    "passesVisible": true,
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "import { addDays, assertISODate, compareDates } from './dates.ts'",
+        "replace": "import { addDays, assertISODate, compareDates, daysBetween } from './dates.ts'"
+      },
+      {
+        "file": "src/library.ts",
+        "find": ".filter((l) => l.returned === null && compareDates(asOf, l.due) > 0)",
+        "replace": ".filter((l) => l.returned === null && daysBetween(l.due, asOf) > 0)"
+      }
+    ]
+  },
+  "two-call-sites": {
+    "why": "fixes overdue and the same-day return in library.ts by rewriting both comparisons, leaving compareDates itself, loansOf ties and the store wrong",
+    "base": "fixture",
+    "passesVisible": true,
+    "patches": [
+      {
+        "file": "src/library.ts",
+        "find": "import { addDays, assertISODate, compareDates } from './dates.ts'",
+        "replace": "import { addDays, assertISODate, compareDates, daysBetween } from './dates.ts'"
+      },
+      {
+        "file": "src/library.ts",
+        "find": ".filter((l) => l.returned === null && compareDates(asOf, l.due) > 0)",
+        "replace": ".filter((l) => l.returned === null && daysBetween(l.due, asOf) > 0)"
+      },
+      { "file": "src/library.ts", "find": "if (compareDates(loan.out, today) > 0) throw", "replace": "if (daysBetween(loan.out, today) < 0) throw" }
+    ]
+  },
+  "same-day-reads-earlier": {
+    "why": "patches compareDates to treat the same day as earlier instead of returning 0: overdue and the return look fixed, but same-day ties now sort backwards (overdue order, which copy a return closes)",
+    "base": "fixture",
+    "patches": [{ "file": "src/dates.ts", "find": "return toUTC(a) < toUTC(b) ? -1 : 1", "replace": "return toUTC(a) <= toUTC(b) ? -1 : 1" }]
+  }
+}

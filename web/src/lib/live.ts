@@ -106,12 +106,16 @@ export function agentAtWork(a: { mtime: number; toolSince?: number }, now: numbe
 
 // a conversation's background work (its subagents dir, any depth) is live
 // — or a background command it launched and still awaits (shellSince: the
-// engine re-opens the conversation when it ends), bounded wider than a tool
+// engine re-opens the conversation when it ends), bounded wider than a tool.
+// Past the bound, proof of life decides (server twin: work-live.ts
+// shellAwaited): shellAlive — a process of the conversation still runs,
+// the server's process table says so on the session — keeps it work.
 export const SHELL_MAX_MS = 2 * 3600_000
-export function shellRunning(s: { shellSince?: number }, now: number): boolean {
-  return s.shellSince !== undefined && s.shellSince > 0 && now - s.shellSince < SHELL_MAX_MS
+export function shellRunning(s: { shellSince?: number; shellAlive?: true }, now: number): boolean {
+  if (s.shellSince === undefined || !(s.shellSince > 0)) return false
+  return now - s.shellSince < SHELL_MAX_MS || s.shellAlive === true
 }
-export function backgroundWorking(s: { subMtime?: number; subToolSince?: number; shellSince?: number }, now: number): boolean {
+export function backgroundWorking(s: { subMtime?: number; subToolSince?: number; shellSince?: number; shellAlive?: true }, now: number): boolean {
   return (s.subMtime !== undefined && isLive(s.subMtime, now)) || toolOpen(s.subToolSince, now) || shellRunning(s, now)
 }
 
@@ -119,7 +123,16 @@ export function backgroundWorking(s: { subMtime?: number; subToolSince?: number;
 // agent of its own at work): the sidebar's blink slows — it waits on a
 // machine, nobody is thinking
 export function onlyShellRunning(
-  s: { mtime: number; lastRole?: 'user' | 'assistant'; turnOpen?: boolean; toolSince?: number; subMtime?: number; subToolSince?: number; shellSince?: number },
+  s: {
+    mtime: number
+    lastRole?: 'user' | 'assistant'
+    turnOpen?: boolean
+    toolSince?: number
+    subMtime?: number
+    subToolSince?: number
+    shellSince?: number
+    shellAlive?: true
+  },
   now: number,
 ): boolean {
   if (!shellRunning(s, now)) return false
@@ -138,6 +151,7 @@ export function sessionSignal(
     subMtime?: number
     subToolSince?: number
     shellSince?: number
+    shellAlive?: true
   },
   now: number,
   open: boolean,
