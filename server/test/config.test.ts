@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mkdtempSync, statSync, readFileSync, rmSync, chmodSync } from 'node:fs'
+import { mkdtempSync, statSync, readFileSync, rmSync, chmodSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { defaultConfig, ensureData } from '../src/config.js'
@@ -59,6 +59,17 @@ describe('ensureData', () => {
     expect(statSync(join(dataDir, 'token')).mode & 0o777).toBe(0o600)
     expect(ensureData(cfg).token).toBe(token)
     expect(readFileSync(join(dataDir, 'token'), 'utf8').trim()).toBe(token)
+  })
+
+  it('a data dir reached through a link is used by its real path (macOS: /tmp and /var link into /private)', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'deck-')))
+    const link = join(base, 'linked')
+    mkdirSync(join(base, 'real'))
+    symlinkSync(join(base, 'real'), link)
+    const cfg = { ...defaultConfig(), dataDir: join(link, 'data') }
+    ensureData(cfg)
+    expect(cfg.dataDir).toBe(join(base, 'real', 'data'))
+    expect(statSync(join(cfg.dataDir, 'token')).isFile()).toBe(true)
   })
 
   it('dataDir/cache/trash end up at 0700 (transcripts with secrets end up in trash)', () => {

@@ -4,12 +4,17 @@
 // inside this run's dir and goes with it (1.38M leftovers had piled up in /tmp
 // by 02-11 — half the disk's inodes). The web workspace reuses this file.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 export default function setup(): () => void {
-  const dir = mkdtempSync(join(tmpdir(), 'silos-test-'))
+  // the REAL path: on macOS tmpdir() is /var/folders/…, a link to
+  // /private/var/folders/… — Silos stores and verifies real paths, so a test
+  // holding the linked spelling compares two names of one place. /tmp on
+  // macOS keeps the dir short too (tmux sockets live in it: 104-byte limit).
+  const base = process.platform === 'darwin' ? '/tmp' : tmpdir()
+  const dir = realpathSync.native(mkdtempSync(join(base, 'silos-test-')))
   process.env.TMPDIR = dir
   // the owner's machine is never reachable from a test: a private HOME (no
   // real ~/.silos, ~/.claude, ~/.claude.json) and a private tmux socket dir

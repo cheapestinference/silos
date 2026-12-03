@@ -185,7 +185,8 @@ describe('the signer with the real guard', () => {
 // check — the address it named when written may resolve elsewhere now, and a
 // redirect may point anywhere. Two loopback hosts stand for the internet:
 // 127.0.0.2 is «public», everything else private.
-describe('guardedFetch', () => {
+// macOS answers only 127.0.0.1 on its loopback: no second host to stand for the internet
+describe.skipIf(process.platform === 'darwin')('guardedFetch', () => {
   const onlyDot2 = (ip: string): string | null => (ip === '127.0.0.2' ? null : 'private')
   let srv: Server
   let port = 0

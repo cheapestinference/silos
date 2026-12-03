@@ -438,6 +438,10 @@ describe('ensureConsole default Claude launch', () => {
       envDir: join(base, 'env'),
       appendDir: join(base, 'append'),
       rotationsDir: join(base, 'rot'),
+      // the probes answer as a tmux with no server on the socket — never the machine's tmux (PATH is /usr/bin here)
+      tmuxRunner: async () => {
+        throw Object.assign(new Error('exit 1'), { status: 1, stderr: `no server running on /tmp/tmux-0/${socket}\n` })
+      },
     })
     const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv }> = []
     ;(svc as unknown as { tmux: (args: string[], env?: NodeJS.ProcessEnv) => void }).tmux = (args, env) => {

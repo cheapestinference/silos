@@ -75,7 +75,7 @@ describe('PlanUsageService', () => {
     writeFileSync(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'tok-1', refreshToken: 'r', expiresAt } }))
   }
   function svc(): PlanUsageService {
-    return new PlanUsageService({ configDirOf: (id) => (id === 'default' ? dir : null), fetch: fakeFetch, now: () => now })
+    return new PlanUsageService({ configDirOf: (id) => (id === 'default' ? dir : null), fetch: fakeFetch, now: () => now, platform: 'linux' })
   }
 
   beforeEach(() => {

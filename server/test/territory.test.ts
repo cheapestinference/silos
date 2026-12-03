@@ -1118,7 +1118,10 @@ describe("case twins of the agent's own territory — the engine matches without
 })
 
 // ---- t53: the trash door reads the fence (trash-door.ts Judge over makeTerritory().doorView)
-describe('the trash door reads the fence — one rule (t53 R2, R3, R4)', () => {
+// Platform-free logic over /home/user paths; the adapter lists the data dir
+// on disk, and on macOS every lookup under /home waits on the automounter
+// (20 s timeouts on the Mac CI), so the Mac run leaves these to Linux.
+describe.skipIf(process.platform === 'darwin')('the trash door reads the fence — one rule (t53 R2, R3, R4)', () => {
   const U = '/home/user'
   const ag = (id: string, folder: string | null, o: Partial<Agent> = {}): Agent =>
     ({ id, name: id[0]!.toUpperCase() + id.slice(1), folder, skills: [], emoji: '', role: '', ...o }) as Agent
@@ -1141,7 +1144,9 @@ describe('the trash door reads the fence — one rule (t53 R2, R3, R4)', () => {
     })
   const judgeOf = (id: string, o: { on?: boolean; desk?: boolean; agents?: Agent[]; checkout?: string; worktreesOf?: (f: string) => string[] } = {}): Judge => {
     const view = adapter(o.agents ?? team, o.on ?? true).doorView!(id)!
-    return new Judge(o.worktreesOf ? { ...view, worktreesOf: o.worktreesOf } : view, o.checkout ?? `${U}/silos`, o.desk ?? false)
+    // never the disk's git worktrees: /home/user is not on disk (and macOS's
+    // /home is an automount whose every miss waits on the automounter)
+    return new Judge({ ...view, worktreesOf: o.worktreesOf ?? (() => []) }, o.checkout ?? `${U}/silos`, o.desk ?? false)
   }
   const verdictOf = (j: Judge, p: string): string => {
     const v = j.final(p)

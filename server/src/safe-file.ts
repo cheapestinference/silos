@@ -481,6 +481,14 @@ export function listContained(dir: string | null): string[] {
  * Removes `<dir>/<name>` from a verified real directory — the name, never a
  * link's target. Missing = nothing to do.
  */
+function isDirAt(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 export function removeContained(dir: string, name: string): void {
   checkName(name)
   withPin(dir, undefined, (p) => {
@@ -488,7 +496,10 @@ export function removeContained(dir: string, name: string): void {
     try {
       unlinkSync(p.at(name))
     } catch (err) {
-      if (code(err) !== 'ENOENT') fsErr(err, join(dir, name))
+      if (code(err) === 'ENOENT') return
+      // unlink on a directory: EISDIR on Linux, EPERM on macOS — the same refusal
+      if (code(err) === 'EPERM' && isDirAt(p.at(name))) fsErr(Object.assign(new Error(), { code: 'EISDIR' }), join(dir, name))
+      fsErr(err, join(dir, name))
     }
   })
 }

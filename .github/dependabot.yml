@@ -11,6 +11,9 @@ updates:
     ignore:
       - dependency-name: '*'
         update-types: ['version-update:semver-major']
+      # pinned at the oldest OpenCode Silos supports (OPENCODE_MINIMUM,
+      # opencode-launch.test.ts): it moves with that minimum, by hand
+      - dependency-name: '@opencode-ai/plugin'
     groups:
       minor-and-patch:
         update-types:

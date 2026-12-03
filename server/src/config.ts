@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import type { Config } from './types.js'
 import { claudeManagedSettingsDir } from './plugin-enablement.js'
@@ -42,6 +42,12 @@ export function ensureData(cfg: Config): { token: string } {
   for (const d of [cfg.dataDir, join(cfg.dataDir, 'cache'), join(cfg.dataDir, 'trash')]) {
     mkdirSync(d, { recursive: true, mode: 0o700 })
   }
+  // The data dir by its REAL path, from here on: every guarded read and write
+  // under it verifies that the folder it was given is still the real one
+  // (safe-file.ts), so a data dir reached through a link (macOS's /tmp and
+  // /var are links into /private; a home on a linked volume) would refuse
+  // every record. Resolved once, here, before anything holds the path.
+  cfg.dataDir = realpathSync.native(cfg.dataDir)
   // mkdir's mode only applies to a directory it creates: one that was already
   // there (made by hand, by an older Silos, under a loose umask) is closed
   // here, at every start. Not ours to chmod (another user's) = left as it is;

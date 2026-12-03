@@ -15,7 +15,7 @@
 // of OpenCode's `question` tool, shown with its own options, for as long as
 // its tool call still waits in the DB (stillAsking).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, watch as fsWatch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { AgentRegistry } from '../../agent-registry.js'
 import { mungePath } from '../../agent-registry.js'
@@ -34,6 +34,11 @@ import { askLine, type AsksStore, type PendingAsk } from '../../asks-store.js'
 const DEBOUNCE_MS = 150
 const DEBOUNCE_MAX_MS = 1000 // a DB written more often than the debounce is still scanned this often
 const POLL_MS = 5_000 // when fs.watch is unavailable
+// Beside fs.watch: the DB and its WAL by size and mtime. macOS's fs.watch
+// reports nothing for writes into a file that stays open — SQLite in WAL
+// mode, how OpenCode keeps its DB (measured on the Mac CI: four inserts, no
+// event) — so a change the watcher never told is still seen this often.
+const STAT_MS = 500
 const SOURCES_MS = 10_000 // how often a newly created agent DB is looked for while watching
 
 type Kind = 'created' | 'updated' | 'removed'
@@ -468,29 +473,55 @@ export class OpenCodeReader implements HarnessReader {
       t.unref()
       source.stop = () => clearInterval(t)
     }
+    const changed = () => {
+      const now = Date.now()
+      source.pendingSince ??= now
+      if (source.debounce) clearTimeout(source.debounce)
+      const wait = Math.min(DEBOUNCE_MS, Math.max(0, source.pendingSince + DEBOUNCE_MAX_MS - now))
+      source.debounce = setTimeout(() => {
+        source.debounce = null
+        source.pendingSince = null
+        this.scan(source)
+      }, wait)
+    }
     let w: FSWatcher
     try {
       w = fsWatch(dirname(source.path), (_ev, file) => {
         if (file !== null && file !== name && file !== `${name}-wal`) return
-        const now = Date.now()
-        source.pendingSince ??= now
-        if (source.debounce) clearTimeout(source.debounce)
-        const wait = Math.min(DEBOUNCE_MS, Math.max(0, source.pendingSince + DEBOUNCE_MAX_MS - now))
-        source.debounce = setTimeout(() => {
-          source.debounce = null
-          source.pendingSince = null
-          this.scan(source)
-        }, wait)
+        changed()
       })
     } catch {
       poll()
       return
     }
+    const sig = (): string =>
+      [source.path, `${source.path}-wal`]
+        .map((f) => {
+          try {
+            const st = statSync(f)
+            return `${st.size}:${st.mtimeMs}`
+          } catch {
+            return '-'
+          }
+        })
+        .join('|')
+    let last = sig()
+    const stats = setInterval(() => {
+      const now = sig()
+      if (now === last) return
+      last = now
+      changed()
+    }, STAT_MS)
+    stats.unref()
     w.on('error', () => {
       w.close()
+      clearInterval(stats)
       poll()
     })
-    source.stop = () => w.close()
+    source.stop = () => {
+      w.close()
+      clearInterval(stats)
+    }
   }
 
   private scan(source: Source): void {

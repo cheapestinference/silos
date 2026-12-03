@@ -534,7 +534,7 @@ describe('POST /api/tasks/claim — authorship and warnings (R4)', () => {
         title: 'Task t1',
         reason: 'owner-note',
         says: 'a note from the owner',
-        at: '2026-11-08T09:00:00.000Z',
+        at: new Date(Date.now() - 3_600_000).toISOString(),
         state: 'queued',
         notes: [{ at: '2026-11-08T09:00:00Z', by: 'owner', text: 'check the log first' }],
         bypassThrottle: true,

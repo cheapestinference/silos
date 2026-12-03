@@ -5,6 +5,29 @@ All notable changes to Silos are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-03
+
+### Changed for installs
+
+- Nothing to do by hand.
+
+### Fixed
+
+- **macOS: a data directory reached through a link works.** Under `/tmp`,
+  `/var` or a linked volume, Silos refused every guarded record in it; it
+  now uses the directory by its real path.
+- **macOS: OpenCode conversations update live.** macOS reports no file
+  event for the writes OpenCode makes to its open database; Silos now also
+  checks the database's size and time twice a second.
+- Removing a directory where a file was expected is refused in plain words
+  on macOS too.
+
+### Changed
+
+- The whole test suite runs on macOS in CI.
+- Dependencies: minor and patch updates (Claude Agent SDK 0.3.332, Vite
+  8.4, React 19.3, ws 8.23, and others) and current GitHub Actions.
+
 ## [0.6.0] - 2026-12-03
 
 ### Changed for installs

@@ -63,7 +63,7 @@ describe('sdkQueryFn — the settings ride a file, never argv', () => {
     // a stand-in claude: records its argv and the settings file it was named, then fails
     writeFileSync(
       join(root, 'bin', 'claude'),
-      `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}.argv'\nprev=''\nfor a in "$@"; do if [ "$prev" = '--settings' ]; then cat "$a" > '${out}.file'; stat -c %a "$a" > '${out}.mode'; fi; prev="$a"; done\nexit 1\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}.argv'\nprev=''\nfor a in "$@"; do if [ "$prev" = '--settings' ]; then cat "$a" > '${out}.file'; { stat -c %a "$a" 2>/dev/null || stat -f %Lp "$a"; } > '${out}.mode'; fi; prev="$a"; done\nexit 1\n`,
     )
     chmodSync(join(root, 'bin', 'claude'), 0o755)
     const saved = process.env.PATH

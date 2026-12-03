@@ -117,7 +117,7 @@ describe('ContextService (agent and folder context routes) — save and remove',
       symlinkSync(outside, join(F, 'context', 'shared'))
     }
     try {
-      expect(() => ctx.save(F, 'shared', '', 'pwn.md', pwn)).toThrow(/became a link|not where Silos verified it/)
+      expect(() => ctx.save(F, 'shared', '', 'pwn.md', pwn)).toThrow(/became a link|not where Silos verified it|moved while Silos was using it/)
     } finally {
       safeFileHooks.afterOpen = null
     }

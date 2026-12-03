@@ -199,7 +199,10 @@ describe('overview', () => {
   // -p` from Bash) presented itself at start and Silos holds no native
   // record of it: origin {kind:'nested'} — folded under its parent, never
   // one of the owner's conversations, and not counted as one.
-  it('a startup birth marker with no native record makes the session nested', async () => {
+  // macOS: the fixture's backdated mtime (utimes) also backdates the
+  // transcript's birthtime, the session's start — the marker then lands past
+  // the startup grace. A real transcript is never backdated.
+  it.skipIf(process.platform === 'darwin')('a startup birth marker with no native record makes the session nested', async () => {
     const put = (body: Record<string, unknown>) => {
       mkdirSync(join(base, 'data', 'agent-state', 'finance', 'births'), { recursive: true })
       writeFileSync(

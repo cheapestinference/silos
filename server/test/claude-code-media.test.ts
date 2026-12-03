@@ -2,7 +2,7 @@
 // (never the base64) and media.ts / the /media/:ref routes re-extract the
 // heavy payload from the JSONL on demand.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
@@ -226,7 +226,7 @@ describe('extractImage — on-demand re-extraction from the JSONL', () => {
   // alive — one extra fd per call, never reclaimed by GC -> EMFILE on a
   // long-lived server. With an explicit destroy() the /proc/self/fd count
   // stays flat.
-  it('N extractions with an early return do not leak file descriptors', async () => {
+  it.skipIf(!existsSync('/proc/self/fd'))('N extractions with an early return do not leak file descriptors', async () => {
     const p = write([
       { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: {} }] } },
       { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [imgBlock] }] } },
