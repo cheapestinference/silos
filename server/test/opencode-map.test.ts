@@ -62,6 +62,23 @@ function read() {
 }
 
 describe('opencode row → Silos mapping', () => {
+  it('turnEndedAt: the newest reply that ended its turn — not a refused one, a tool step or a compaction', () => {
+    const add = (id: string, t: number, over: Record<string, unknown>) =>
+      fake.insertMessage({ id, session_id: SESSION.id, time_created: t, data: assistant({ time: { created: t, completed: t + 5 }, ...over }) })
+    const ended = () => {
+      const { s, msgs, parts } = read()
+      return metaOf(s, msgs, parts, {}).turnEndedAt
+    }
+    const t = 1776984179457
+    add('msg_2', t, { finish: 'tool-calls' })
+    expect(ended()).toBeUndefined()
+    add('msg_3', t + 10, {})
+    expect(ended()).toBe(t + 15)
+    add('msg_4', t + 20, { finish: undefined, error: { name: 'MessageAbortedError' } })
+    add('msg_5', t + 30, { summary: true })
+    expect(ended()).toBe(t + 15)
+  })
+
   it('maps a finished user/assistant exchange into meta, turns and context', () => {
     fake.insertMessage({ id: 'msg_2', session_id: SESSION.id, time_created: 1776984179457, data: assistant() })
     part('msg_2', { type: 'reasoning', text: 'thinking about the code' })

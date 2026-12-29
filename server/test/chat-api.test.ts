@@ -709,4 +709,43 @@ describe('steering a running turn', () => {
     await t.turn
     await t.a.close()
   })
+
+  it('a steer the engine answers as a second turn of its own stays ONE turn: one init, one done, the done last', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'deck-late-'))
+    const folder2 = mkdtempSync(join(tmpdir(), 'deck-late-folder-'))
+    const reg = new AgentRegistry(join(base, 'agents.json'))
+    reg.load()
+    reg.create({ id: 'writer', name: 'Writer', folder: folder2 })
+    for (const pushed of [true, false]) {
+      let release: () => void = () => {}
+      const gate = new Promise<void>((r) => {
+        release = r
+      })
+      const queryFn = (): SdkQueryHandle => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: 's1' } as SdkMessage
+          await gate
+          yield { type: 'result', subtype: 'success', total_cost_usd: 1 } as SdkMessage
+          if (!pushed) return
+          // the push landed with no step left: the engine answers it itself
+          yield { type: 'system', subtype: 'init', session_id: 's1' } as SdkMessage
+          yield { type: 'result', subtype: 'success', total_cost_usd: 2 } as SdkMessage
+        },
+        async interrupt() {
+          return {}
+        },
+      })
+      const svc = new ChatService({ registry: reg, native: new NativeStore(join(base, `native-${pushed}.json`)), queryFn })
+      const seen: Array<{ ev: string; costUsd?: number | null }> = []
+      for await (const ev of svc.send({ turnId: 't-late', agentId: 'writer', text: 'build the page' })) {
+        seen.push(ev as { ev: string })
+        if (ev.ev === 'chat-init') {
+          if (pushed) expect(svc.steer('t-late', 'and make it red')).toBe(true)
+          release()
+        }
+      }
+      expect(seen.map((e) => e.ev)).toEqual(['chat-init', 'chat-done'])
+      expect(seen[1]!.costUsd).toBe(pushed ? 2 : 1)
+    }
+  })
 })

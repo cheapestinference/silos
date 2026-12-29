@@ -20,6 +20,9 @@ declare module 'fastify' {
     // (the static token — x-token or ?token= — or a login session). Neither
     // set = unknown: it reads (locally), never writes
     ownerCredential?: boolean
+    // the email behind that credential when it is a login session; unset
+    // under the static token
+    sessionEmail?: string
     // set for a bearer write once its turn token is classified (live-turns.ts):
     // the class of the turn it comes from
     turn?: LiveTurn

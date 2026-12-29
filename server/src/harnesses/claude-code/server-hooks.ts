@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { HarnessServerHooks, RouteResult, ServerHookContext } from '../contract.js'
 import { mungePath } from '../../agent-registry.js'
+import { pickOf } from '../../runs-on.js'
 import { ConsoleDialogError } from '../../console-dialog.js'
 import { consoleEnvForProvider, shellTimeoutEnv } from './env.js'
 import { sdkTurnSkills } from './headless.js'
@@ -96,7 +97,8 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
       // the provider's env goes FIRST: vault vars are validated never to
       // collide with the auth layer, and agent state is platform plumbing
       // — the same order as the chat engine's env (harnesses/claude-code/headless.ts).
-      const provider = registry.get(cid) ? (chat.consoleProviderFor?.(cid, meta.cwd, id, pick || undefined) ?? null) : null
+      const runsOn = registry.get(cid) ? (chat.consoleRunsOn?.(cid, meta.cwd, id, pick ? { provider: pick } : undefined) ?? null) : null
+      const provider = runsOn?.provider ?? null
       const has = consoleSkills(meta.cwd, provider, carriedOf(cid, meta.cwd, id).carried)
       const { append, briefedEnv } = consoleAppend(chat.systemAppendFor?.(cid, has, { sessionId: key, cwd: meta.cwd }) ?? null, has)
       // the thread's queue of given files, drained by the console's per-prompt hook
@@ -113,7 +115,7 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
         ...briefedEnv,
       }
       const permissionMode = chat.consolePermissionMode?.(meta.cwd, id)
-      const consoleModel = registry.get(cid) ? chat.consoleModel?.(cid, meta.cwd, id) : undefined
+      const consoleModel = runsOn?.model ?? undefined
       const outputStyle = registry.get(cid) ? chat.consoleOutputStyle?.(cid, meta.cwd, id) : undefined
       const fence = registry.get(cid) ? (territory?.fenceFor(cid) ?? null) : null
       const rolePlugin = registry.get(cid) ? rolePluginOf(cid, registry.get(cid)?.name) : {}
@@ -149,13 +151,16 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
     // The waiting claude is REUSED while nothing has been typed (its
     // session doesn't exist yet) — one idle claude per agent, as before.
     openNew: async (agent, input): Promise<RouteResult> => {
-      const { theme, pick, pinPicks, prompt } = input
+      const { theme, pinPicks, prompt } = input
       const agentId = agent.id
       const pending = freshConsoles.get(agentId)
       const persisted = (id: string): boolean => index.allSessions().some((m) => m.id === id)
       // a conversation born WITH a first prompt is never the idle console
       // (it starts working at once) — it neither reuses nor becomes it
       const key = !prompt && pending && !persisted(pending) && (await terminals.hasConsole(pending)) ? pending : randomUUID()
+      // first: a provider that can run nothing is refused with nothing recorded
+      const runsOn = chat.consoleRunsOn?.(agentId, agent.folder, key, pickOf(input)) ?? null
+      const provider = runsOn?.provider ?? null
       if (!prompt) freshConsoles.set(agentId, key)
       // Silos-born, so it says who gave birth — the same record the chat
       // engine writes at `system/init`. Without it a console-born thread
@@ -164,7 +169,6 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
       native.register(mungePath(agent.folder), key, { agentId, createdAt: new Date().toISOString() })
       // `agent` is already confirmed real above — no guard needed here.
       pinPicks(agent.folder, key)
-      const provider = chat.consoleProviderFor?.(agentId, agent.folder, key, pick || undefined) ?? null
       const has = consoleSkills(agent.folder, provider, carriedOf(agentId, agent.folder).carried)
       const { append, briefedEnv } = consoleAppend(chat.systemAppendFor?.(agentId, has, { sessionId: key, cwd: agent.folder }) ?? null, has)
       const contextQueue = chat.contextQueueFor?.(key) ?? null
@@ -175,8 +179,7 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
         ...briefedEnv,
       }
       const permissionMode = chat.consolePermissionMode?.(agent.folder)
-      // the picks were just pinned under `key` (pinPicks): the cascade reads them
-      const consoleModel = chat.consoleModel?.(agentId, agent.folder, key)
+      const consoleModel = runsOn?.model ?? undefined
       const outputStyle = chat.consoleOutputStyle?.(agentId, agent.folder, key)
       const fence = territory?.fenceFor(agentId) ?? null
       return {
@@ -208,7 +211,7 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
     //  No console: nothing (null) — the pin simply waits for the next turn.
     //  · a style is read at SessionStart: a live console takes it only on
     //    relaunch ('restart' — the panel relaunches it right away).
-    pushPin: async (_id, key, patch, prefs) => {
+    pushPin: async (id, key, patch, prefs) => {
       let applied: 'live' | 'restart' | 'next-turn' | null = null
       if (key && 'outputStyle' in patch) return 'restart'
       // the account (CLAUDE_CONFIG_DIR) and a key's endpoint ride the
@@ -219,8 +222,15 @@ export function claudeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
       if (key && 'provider' in patch) return 'restart'
       if (key) {
         if ('model' in patch && typeof prefs.model === 'string' && prefs.model !== '') {
+          // what the next launch would run, by the same resolver: a model its
+          // provider does not list is never typed
+          const meta = index.allSessions().find((m) => m.id === id)
+          const runsOn = meta?.cwd ? (chat.consoleReading?.(classifyAgentId(meta), meta.cwd, id, prefs) ?? null) : null
+          if (runsOn?.onFallback) return 'restart' // another provider's process may be the one running
+          const model = runsOn ? runsOn.model : prefs.model
+          if (model === null) return 'next-turn'
           try {
-            await terminals.consoleSendLiteral(key, `/model ${prefs.model}`)
+            await terminals.consoleSendLiteral(key, `/model ${model}`)
             applied = 'live'
           } catch (e) {
             // a dialog open in the console (the guard typed nothing) or the

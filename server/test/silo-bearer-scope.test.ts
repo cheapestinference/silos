@@ -7,6 +7,7 @@
 // bob's draft validated, and a manifest whose glob pointed at bob's records
 // (root agent-state) or at bob's project (root project) quoted them in its
 // preview. Each route of the class has both sides here.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -169,9 +170,9 @@ beforeEach(async () => {
   })
   // invoices installed with BOTH as producers: what a shared silo looks like after approval
   installer.submit({ manifest: ref('invoices') }, 'owner')
-  expect(installer.approve('invoices', { producers: ['alice', 'bob'] }).code).toBe(200)
+  expect(approveSeen(installer, 'invoices', { producers: ['alice', 'bob'] }).code).toBe(200)
   expect(installer.submit({ manifest: named('support', 'cases') }, 'owner').code).toBe(201)
-  expect(installer.approve('cases', { producers: ['alice', 'bob'] }).code).toBe(200)
+  expect(approveSeen(installer, 'cases', { producers: ['alice', 'bob'] }).code).toBe(200)
   kernel.refresh()
   app = buildServer({
     index,

@@ -16,7 +16,14 @@ import { articleFor, engineProviderLabel, harnessById, nonFallbackFirst, provide
 import type { AccountLoad } from '../harnesses/claude-code/account-load.js'
 import type { PlanUsage } from '../harnesses/claude-code/plan-usage.js'
 import type { TerminalService } from '../terminal-service.js'
-import { enginesKeepingOwn, startingClassesOf, startingSetError, unattendedProviderError, type PlatformSettingsStore } from '../platform-settings.js'
+import {
+  enginesKeepingOwn,
+  startingClassesOf,
+  startingSetError,
+  trustedProxiesError,
+  unattendedProviderError,
+  type PlatformSettingsStore,
+} from '../platform-settings.js'
 import { projectsFolderOf, type FolderVerdict } from '../project-folder.js'
 
 export interface ProviderRoutesCtx {
@@ -29,6 +36,11 @@ export interface ProviderRoutesCtx {
   verifyFetch: typeof fetch | undefined
   hooks: (id: HarnessId) => HarnessServerHooks
   terminals: TerminalService
+  // a key for one of an engine's own providers was added, changed or
+  // removed: what that engine lists per key is stale (server.ts re-reads it)
+  engineKeyChanged?: (harness: HarnessId) => void
+  // any provider was added, changed or removed: what apps were given follows
+  providersChanged?: () => void
   // the install's settings (platform-settings.ts) — absent: no
   // /api/settings (Settings hides the switch on 404)
   settings?: PlatformSettingsStore
@@ -86,47 +98,64 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
       const pf = ctx.projectsFolder
       const now = pf ? projectsFolderOf(pf.home, settings) : null
       const projectsDir = pf && now !== null ? { path: now, shown: tilde(pf.home, now), chosen: settings.projectsDir() !== null } : undefined
-      return { unattendedProvider: id, keepOwnAccount: enginesKeepingOwn(id, inUse(), providers), startingSet, ...(projectsDir ? { projectsDir } : {}) }
+      return {
+        unattendedProvider: id,
+        keepOwnAccount: enginesKeepingOwn(id, inUse(), providers),
+        startingSet,
+        ...(projectsDir ? { projectsDir } : {}),
+        trustedProxies: [...settings.trustedProxies()],
+      }
     }
     app.get('/api/settings', async (req, reply) => {
       if (req.agentId !== undefined) return reply.code(403).send({ error: `agent ${req.agentId} may not read /api/settings` })
       return view()
     })
-    app.patch<{ Body: { unattendedProvider?: unknown; startingSet?: unknown; projectsDir?: unknown } }>('/api/settings', async (req, reply) => {
-      if (req.agentId !== undefined) return reply.code(403).send({ error: `agent ${req.agentId} may not change /api/settings — only the owner can` })
-      const body = req.body
-      const has = (k: string): boolean => body !== null && typeof body === 'object' && k in body
-      if (!has('unattendedProvider') && !has('startingSet') && !has('projectsDir'))
-        return reply.code(400).send({ error: "unattendedProvider (a provider id, or null for each agent's own account), startingSet or projectsDir required" })
-      // the Projects folder: null back to the default, or a folder that
-      // passes checkProjectsDir — stored by its real path; it moves nothing
-      let projectsDir: string | null | undefined
-      if (has('projectsDir')) {
-        const raw = body.projectsDir
-        if (raw !== null && typeof raw !== 'string') return reply.code(400).send({ error: "projectsDir must be a folder's absolute path, or null for ~/Silos" })
-        if (raw === null) projectsDir = null
-        else {
-          if (!ctx.projectsFolder) return reply.code(400).send({ error: 'this server cannot judge a Projects folder' })
-          const v = ctx.projectsFolder.check(raw)
-          if (!v.ok) return reply.code(v.conflict ? 409 : 400).send({ error: v.reason })
-          projectsDir = v.path
+    app.patch<{ Body: { unattendedProvider?: unknown; startingSet?: unknown; projectsDir?: unknown; trustedProxies?: unknown } }>(
+      '/api/settings',
+      async (req, reply) => {
+        if (req.agentId !== undefined) return reply.code(403).send({ error: `agent ${req.agentId} may not change /api/settings — only the owner can` })
+        const body = req.body
+        const has = (k: string): boolean => body !== null && typeof body === 'object' && k in body
+        if (!has('unattendedProvider') && !has('startingSet') && !has('projectsDir') && !has('trustedProxies'))
+          return reply
+            .code(400)
+            .send({ error: "unattendedProvider (a provider id, or null for each agent's own account), startingSet, projectsDir or trustedProxies required" })
+        // the Projects folder: null back to the default, or a folder that
+        // passes checkProjectsDir — stored by its real path; it moves nothing
+        let projectsDir: string | null | undefined
+        if (has('projectsDir')) {
+          const raw = body.projectsDir
+          if (raw !== null && typeof raw !== 'string')
+            return reply.code(400).send({ error: "projectsDir must be a folder's absolute path, or null for ~/Silos" })
+          if (raw === null) projectsDir = null
+          else {
+            if (!ctx.projectsFolder) return reply.code(400).send({ error: 'this server cannot judge a Projects folder' })
+            const v = ctx.projectsFolder.check(raw)
+            if (!v.ok) return reply.code(v.conflict ? 409 : 400).send({ error: v.reason })
+            projectsDir = v.path
+          }
         }
-      }
-      // both checked before either is written: one PATCH, all or nothing
-      const raw = body.unattendedProvider
-      if (has('unattendedProvider')) {
-        const err = unattendedProviderError(raw, inUse(), providers)
-        if (err) return reply.code(400).send({ error: err })
-      }
-      if (has('startingSet')) {
-        const err = startingSetError(body.startingSet)
-        if (err) return reply.code(400).send({ error: err })
-      }
-      if (has('unattendedProvider')) settings.setUnattendedProvider(raw === null ? null : (raw as string).trim())
-      if (has('startingSet')) settings.setStartingSet(body.startingSet as Record<string, Record<string, boolean | null>>)
-      if (projectsDir !== undefined) settings.setProjectsDir(projectsDir)
-      return view()
-    })
+        // all checked before any is written: one PATCH, all or nothing
+        const raw = body.unattendedProvider
+        if (has('unattendedProvider')) {
+          const err = unattendedProviderError(raw, inUse(), providers)
+          if (err) return reply.code(400).send({ error: err })
+        }
+        if (has('startingSet')) {
+          const err = startingSetError(body.startingSet)
+          if (err) return reply.code(400).send({ error: err })
+        }
+        if (has('trustedProxies')) {
+          const err = trustedProxiesError(body.trustedProxies)
+          if (err) return reply.code(400).send({ error: err })
+        }
+        if (has('unattendedProvider')) settings.setUnattendedProvider(raw === null ? null : (raw as string).trim())
+        if (has('startingSet')) settings.setStartingSet(body.startingSet as Record<string, Record<string, boolean | null>>)
+        if (projectsDir !== undefined) settings.setProjectsDir(projectsDir)
+        if (has('trustedProxies')) settings.setTrustedProxies(body.trustedProxies as string[])
+        return view()
+      },
+    )
   }
 
   // null = not a Claude account (a key has no subscription windows)
@@ -162,6 +191,11 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
         })),
         ...providers.listMasked().map((p) => ({ ...p, window: windowOf(p.id) })),
       ],
+      // engines whose own login has nothing to run on: an agent left on the
+      // default there starts with no model (the runs-on line says so)
+      ownLoginEmpty: registeredHarnesses()
+        .filter((h) => h.ui.ownLogin && h.ownLoginEmpty?.() === true)
+        .map((h) => h.id),
     }))
 
     app.post<{ Body: unknown }>('/api/providers', async (req, reply) => {
@@ -169,6 +203,8 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
         const input = validateProviderCreate(req.body)
         const before = new Set(providers.list().map((x) => x.id))
         const p = providers.create(input)
+        if (p.kind === 'harness-provider') ctx.engineKeyChanged?.(p.harness)
+        ctx.providersChanged?.()
         // the same key for the same endpoint comes back as the existing row (200, not a twin)
         return reply.code(before.has(p.id) ? 200 : 201).send({ provider: maskProvider(p) })
       } catch (err) {
@@ -181,6 +217,8 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
       try {
         const patch = validateProviderPatch(req.body)
         const p = providers.update(req.params.id, patch)
+        if (p.kind === 'harness-provider') ctx.engineKeyChanged?.(p.harness)
+        ctx.providersChanged?.()
         return { provider: maskProvider(p) }
       } catch (err) {
         return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) })
@@ -189,7 +227,10 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
 
     app.delete<{ Params: { id: string } }>('/api/providers/:id', async (req, reply) => {
       try {
+        const gone = providers.get(req.params.id)
         providers.delete(req.params.id)
+        if (gone?.kind === 'harness-provider') ctx.engineKeyChanged?.(gone.harness)
+        ctx.providersChanged?.()
         return { ok: true }
       } catch {
         return reply.code(404).send({ error: 'provider not found' })
@@ -269,10 +310,17 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
     // What a successful probe leaves on the row: the models, and a name for
     // a row still wearing its bare one (the partner's or the host) — ONE
     // place names rows, so a paste and a Verify agree; a typed name stays.
-    const recordProbe = (id: string, baseUrl: string, label: string, models: string[], limits: GatewayModelLimits): void => {
-      if (models.length === 0) return
-      const named = isBareGatewayLabel(label, baseUrl) ? gatewayAutoLabel(baseUrl, models) : undefined
-      providers.update(id, { models, modelLimits: limits, modelsAt: new Date().toISOString(), ...(named !== undefined ? { label: named } : {}) })
+    // False, nothing written: the row was deleted, or its endpoint or key
+    // changed, while the gateway answered (ProvidersStore.unmoved).
+    const MOVED = 'the provider changed while it was being checked — check it again'
+    const recordProbe = (asked: { id: string; baseUrl: string; apiKey: string }, models: string[], limits: GatewayModelLimits): boolean => {
+      const p = providers.unmoved(asked)
+      if (p === null) return false
+      if (models.length === 0) return true
+      const named = isBareGatewayLabel(p.label, p.baseUrl) ? gatewayAutoLabel(p.baseUrl, models) : undefined
+      providers.update(p.id, { models, modelLimits: limits, modelsAt: new Date().toISOString(), ...(named !== undefined ? { label: named } : {}) })
+      ctx.providersChanged?.()
+      return true
     }
 
     // Server-side verification of a STORED provider (Settings › Verify).
@@ -294,7 +342,7 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
       const wanted = typeof req.body?.model === 'string' && req.body.model !== '' ? req.body.model : null
       const probe = await probeGateway(p.baseUrl, p.apiKey, wanted)
       if (!probe.ok) return { ok: false, error: probe.error }
-      recordProbe(p.id, p.baseUrl, p.label, probe.models, probe.limits)
+      if (!recordProbe(p, probe.models, probe.limits)) return { ok: false, error: MOVED }
       return { ok: true, ...(probe.models.length > 0 ? { models: probe.models } : {}) }
     })
 
@@ -319,7 +367,7 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
       if (!probe.ok) return reply.code(400).send({ error: probe.error })
       const before = new Set(providers.list().map((x) => x.id))
       let p = providers.create(input)
-      recordProbe(p.id, input.baseUrl, p.label, probe.models, probe.limits)
+      recordProbe({ id: p.id, baseUrl: input.baseUrl, apiKey: input.apiKey }, probe.models, probe.limits)
       p = providers.get(p.id) ?? p
       return reply.code(before.has(p.id) ? 200 : 201).send({ provider: maskProvider(p), models: probe.models })
     })
@@ -343,7 +391,7 @@ export function providerRoutes(app: FastifyInstance, ctx: ProviderRoutesCtx): vo
       const had = p.models ?? []
       const listing = await fetchGatewayModels(verifyFetch, p.baseUrl, p.apiKey)
       if (listing === null) return { ok: false, models: had, error: 'the provider listed no models at /v1/models' }
-      recordProbe(p.id, p.baseUrl, p.label, listing.ids, listing.limits)
+      if (!recordProbe(p, listing.ids, listing.limits)) return { ok: false, models: [], error: MOVED }
       return { ok: true, models: listing.ids }
     })
 

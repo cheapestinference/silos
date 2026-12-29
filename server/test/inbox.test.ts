@@ -11,7 +11,7 @@ import {
   composeInbox,
   proposalRow,
   failedRunRow,
-  missedRetryRow,
+  retryRow,
   territoryOffRow,
   cutRow,
   ownTurnsCeilingRow,
@@ -134,10 +134,25 @@ describe('A1 — failed run, admitted by class', () => {
     expect(failedRunRow(auto({ paused: true }), [bad], 'Builder')).toBeNull()
   })
 
-  it('a fired `once` that failed is done (the resident parks it paused): no row — only armed automations ask', () => {
-    const bad = run('failed', { error: 'API Error: 400' })
-    expect(failedRunRow(auto({ trigger: { kind: 'once', at: iso(NOW - 3_600_000) }, paused: true }), [bad], 'Builder')).toBeNull()
-    expect(failedRunRow(auto({ trigger: { kind: 'once', at: iso(NOW + 3_600_000) } }), [bad], 'Builder')).not.toBeNull()
+  it('a spent `once` that failed asks at once, whatever its class — nothing else will run it; one the owner paused does not', () => {
+    const at = { kind: 'once' as const, at: iso(NOW - 3_600_000) }
+    for (const error of ['API Error: 400', 'timeout', 'Prompt is too long', 'interrupted by a server restart']) {
+      const bad = run('failed', { error })
+      expect(failedRunRow(auto({ trigger: at, paused: true, spent: true }), [bad], 'Builder')).toMatchObject({
+        kind: 'failedRun',
+        ack: { kind: 'run', key: 'sweep', version: bad.id },
+      })
+      expect(failedRunRow(auto({ trigger: at, paused: true }), [bad], 'Builder')).toBeNull()
+    }
+    expect(failedRunRow(auto({ trigger: at, paused: true, spent: true }), [run('ok'), run('failed', { error: 'timeout' })], 'Builder')).toBeNull()
+  })
+
+  it('a `once` that lost its slot says so with the reason; an ordinary skip says nothing; a later good run heals it', () => {
+    const spent = auto({ trigger: { kind: 'once', at: iso(NOW - 3_600_000) }, paused: true, spent: true })
+    const lost = run('skipped', { reason: 'missed it', slotLost: true })
+    expect(failedRunRow(spent, [lost], 'Builder')).toMatchObject({ failure: { class: 'missed', text: 'missed it' }, runId: lost.id, ack: { version: lost.id } })
+    expect(failedRunRow(spent, [run('skipped', { reason: 'skipped by the owner' })], 'Builder')).toBeNull()
+    expect(failedRunRow(spent, [run('ok'), lost], 'Builder')).toBeNull()
   })
 
   it('Seen is this failure: a NEW failed run (a later one) carries a new version, so it shows again', () => {
@@ -160,22 +175,33 @@ describe('A1 — failed run, admitted by class', () => {
 
 describe('A3c — a retry that never happened', () => {
   const waiting = (resetsAt: number) => run('waiting_reset', { resetsAt: iso(resetsAt) })
-  it('enters once the reset is more than two ticks behind and the wait is still the newest run', () => {
+  it('enters once its time is more than two ticks behind; Seen by that run', () => {
     const r = waiting(NOW - 2 * RESIDENT_TICK_MS - 1)
-    const row = missedRetryRow(auto({ nextRunAt: r.resetsAt }), r, NOW, 'Builder')!
-    expect(row).toMatchObject({ kind: 'missedRetry', urgency: 'due', runId: r.id, ack: { kind: 'run', key: 'sweep', version: r.id } })
+    const row = retryRow(auto(), [r], r, NOW, 'Builder')!
+    expect(row).toMatchObject({ kind: 'missedRetry', urgency: 'due', runId: r.id, ack: { kind: 'retry', key: 'sweep', version: r.id } })
     expect(row.voice).toMatch(/^Nightly sweep was due to retry at \d\d:\d\d and didn't · Builder$/)
   })
-  it('not while the retry is still within two ticks, not when paused, not once a newer run exists', () => {
+  it('not within two ticks, not with nothing waiting, not while another run of it is on its way or just ended', () => {
     const r = waiting(NOW - RESIDENT_TICK_MS)
-    expect(missedRetryRow(auto({ nextRunAt: r.resetsAt }), r, NOW, 'Builder')).toBeNull()
+    expect(retryRow(auto(), [r], r, NOW, 'Builder')).toBeNull()
+    expect(retryRow(auto(), [], run('ok'), NOW, 'Builder')).toBeNull()
     const old = waiting(NOW - 3_600_000)
-    expect(missedRetryRow(auto({ paused: true }), old, NOW, 'Builder')).toBeNull()
-    expect(missedRetryRow(auto(), run('ok'), NOW, 'Builder')).toBeNull()
+    expect(retryRow(auto(), [old], run('running'), NOW, 'Builder')).toBeNull()
+    expect(retryRow(auto(), [old], run('ok', { endedAt: iso(NOW - RESIDENT_TICK_MS) }), NOW, 'Builder')).toBeNull()
+    expect(retryRow(auto(), [old], run('ok', { endedAt: iso(NOW - 600_000) }), NOW, 'Builder')).not.toBeNull()
   })
-  it('a later nextRunAt (the resident re-booked it) moves the due time', () => {
-    const r = waiting(NOW - 3_600_000)
-    expect(missedRetryRow(auto({ nextRunAt: iso(NOW + 60_000) }), r, NOW, 'Builder')).toBeNull()
+  it('its own retryAt is the due time, over the reset', () => {
+    expect(retryRow(auto(), [run('waiting_reset', { resetsAt: iso(NOW - 3_600_000), retryAt: iso(NOW + 60_000) })], null, NOW, 'Builder')).toBeNull()
+  })
+  it('paused by the owner: held, said once its time comes, and again when another comes due; a spent `once` is not held', () => {
+    const a = waiting(NOW - 1000)
+    const later = waiting(NOW + 60_000)
+    const paused = auto({ paused: true })
+    const row = retryRow(paused, [a, later], a, NOW, 'Builder')!
+    expect(row).toMatchObject({ kind: 'missedRetry', held: true, runId: a.id })
+    expect(retryRow(paused, [later], later, NOW, 'Builder')).toBeNull()
+    expect(retryRow(paused, [a, later], a, NOW + 60_000, 'Builder')!.ack!.version).not.toBe(row.ack!.version)
+    expect(retryRow(auto({ paused: true, spent: true }), [a], a, NOW, 'Builder')).toBeNull()
   })
 })
 

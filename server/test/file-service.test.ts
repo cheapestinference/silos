@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, statSync, writeFileSync, existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileService, FileError, classifyFile, INLINE_CAP } from '../src/file-service.js'
+import { FileService, FileError, classifyFile, INLINE_CAP, SNIFF_BYTES } from '../src/file-service.js'
 
 let base: string, dataDir: string, proj: string, svc: FileService
 
@@ -16,14 +16,50 @@ beforeEach(() => {
 })
 
 describe('classifyFile', () => {
+  it('by whole name when there is no extension; an unknown name by its bytes', () => {
+    for (const n of ['.gitignore', '.editorconfig', '.env', 'Makefile', 'Dockerfile']) expect(classifyFile(n).kind, n).toBe('text')
+    const of = (b: Buffer | string) => classifyFile('unknown.xyz', () => Buffer.from(b)).kind
+    expect(of('')).toBe('text')
+    expect(of('plain ñ 財\n')).toBe('text')
+    expect(of(Buffer.from([0x61, 0, 0x62]))).toBe('binary')
+    expect(of(Buffer.from([0x61, 0xff, 0x62]))).toBe('binary')
+    expect(of(Buffer.from('財').subarray(0, 2))).toBe('binary') // a cut character at a real end
+    // a known name never asks for its bytes
+    expect(
+      classifyFile('a.png', () => {
+        throw new Error('read')
+      }).kind,
+    ).toBe('image')
+  })
   it('classifies by extension', () => {
-    expect(classifyFile('.md').kind).toBe('markdown')
-    expect(classifyFile('.pdf')).toEqual({ kind: 'pdf', mime: 'application/pdf' })
-    expect(classifyFile('.PNG').kind).toBe('image')
-    expect(classifyFile('.ts').kind).toBe('text')
-    expect(classifyFile('.bin').kind).toBe('binary')
+    expect(classifyFile('a.md').kind).toBe('markdown')
+    expect(classifyFile('a.pdf')).toEqual({ kind: 'pdf', mime: 'application/pdf' })
+    expect(classifyFile('a.PNG').kind).toBe('image')
+    expect(classifyFile('a.ts').kind).toBe('text')
+    expect(classifyFile('a.bin').kind).toBe('binary')
     // svg falls under image, never executable text
-    expect(classifyFile('.svg').kind).toBe('image')
+    expect(classifyFile('a.svg').kind).toBe('image')
+  })
+})
+
+describe('a file whose name says nothing', () => {
+  it('the sniff is bounded and forgives a character split at its edge', () => {
+    const p = join(proj, 'NOTES')
+    writeFileSync(p, 'a'.repeat(SNIFF_BYTES - 1) + '財 and more')
+    expect(svc.meta(p)).toMatchObject({ kind: 'text', editable: true })
+    svc.write(p, 'saved\n')
+    expect(readFileSync(p, 'utf8')).toBe('saved\n')
+    writeFileSync(join(proj, 'blob'), Buffer.from([0x7f, 0x45, 0, 1]))
+    expect(svc.meta(join(proj, 'blob'))).toMatchObject({ kind: 'binary', editable: false })
+    writeFileSync(join(proj, 'big'), 'a'.repeat(INLINE_CAP + 1))
+    expect(svc.meta(join(proj, 'big'))).toMatchObject({ kind: 'text', tooLarge: true, editable: false })
+  })
+  it('text at the top and binary further down is never saved over', () => {
+    const p = join(proj, 'installer.run')
+    const bytes = Buffer.concat([Buffer.from('#!/bin/sh\n'.repeat(1000)), Buffer.from([0, 0xff, 0xfe])])
+    writeFileSync(p, bytes)
+    expect(() => svc.write(p, 'x')).toThrow(FileError)
+    expect(readFileSync(p).equals(bytes)).toBe(true)
   })
 })
 
@@ -157,6 +193,22 @@ describe('write: text/markdown only, backup + atomic', () => {
     expect(existsSync(backup!)).toBe(true)
     expect(readFileSync(backup!, 'utf8')).toBe('# v1\n') // the backup holds the PREVIOUS content
     expect(readFileSync(p, 'utf8')).toBe('# v2\n')
+  })
+
+  it('a save keeps the permissions: a script stays executable, a private file private — also through a link', () => {
+    for (const [name, mode] of [
+      ['run.sh', 0o755],
+      ['secrets.yaml', 0o600],
+    ] as const) {
+      const p = join(proj, name)
+      writeFileSync(p, 'a: 1\n')
+      chmodSync(p, mode)
+      symlinkSync(p, join(base, name))
+      svc.write(p, 'a: 2\n')
+      svc.write(join(base, name), 'a: 3\n')
+      expect([readFileSync(p, 'utf8'), statSync(p).mode & 0o777]).toEqual(['a: 3\n', mode])
+      expect(lstatSync(join(base, name)).isSymbolicLink()).toBe(true)
+    }
   })
 
   it('allows saving plain text files (e.g. .ts)', () => {

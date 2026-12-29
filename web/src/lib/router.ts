@@ -7,10 +7,11 @@
 //
 // All navigable state lives in the URL — deep-linkable, refresh-restorable,
 // back/forward. See the documented schema in lib/routes.ts.
-import { useStore, type State } from '../store'
+import { useStore, viewKeyOf, type State } from '../store'
 import { stateToRoute, routeToState, contextKey, returnSteps, type RouteIntent, type RouteSnapshot } from './routes'
 import { resolveProjectFolder } from './home'
 import { activeLeaveGuard } from './leave-guard'
+import { inConsole, lastConsole, rememberConsole } from './rail'
 
 // an anti-loop guard: set to true while we apply the URL TO the store
 // (popstate/boot) so the store's subscription doesn't push the same URL we
@@ -59,19 +60,30 @@ let forceReplace = false
 // a reload with the entry; a cold entry (a pasted
 // link, a push notification) has none, so its «back» links navigate.
 const TRAIL_CAP = 40
+// A new chat's entry also says WHICH new chat it is (viewKeyOf): they all share
+// /agent/<id>/new, and Back must return to the one left there.
 interface EntryState {
   silosTrail: string[]
+  silosNewChat?: string
 }
 function trailOf(state: unknown): string[] {
   const t = (state as Partial<EntryState> | null)?.silosTrail
   return Array.isArray(t) ? t.filter((x): x is string => typeof x === 'string') : []
 }
+function newChatMark(): Pick<EntryState, 'silosNewChat'> {
+  const s = useStore.getState()
+  return s.page?.kind === 'agent' && s.newChatOpen && !s.selected ? { silosNewChat: viewKeyOf(s) } : {}
+}
+function markOf(state: unknown): string | undefined {
+  const m = (state as Partial<EntryState> | null)?.silosNewChat
+  return typeof m === 'string' ? m : undefined
+}
 function pushEntry(url: string): void {
   const trail = [...trailOf(window.history.state), currentUrl()].slice(-TRAIL_CAP)
-  window.history.pushState({ silosTrail: trail } satisfies EntryState, '', url)
+  window.history.pushState({ silosTrail: trail, ...newChatMark() } satisfies EntryState, '', url)
 }
 function replaceEntry(url: string): void {
-  window.history.replaceState({ silosTrail: trailOf(window.history.state) } satisfies EntryState, '', url)
+  window.history.replaceState({ silosTrail: trailOf(window.history.state), ...newChatMark() } satisfies EntryState, '', url)
 }
 
 function snapshotOf(s: State): RouteSnapshot {
@@ -93,11 +105,15 @@ function snapshotOf(s: State): RouteSnapshot {
 // unreadAgentIds, mobileView…) are respected exactly as if the user had
 // navigated by hand. Degrades honestly: an agent/session/automation that
 // no longer exists falls back to a sane destination instead of crashing.
-async function applyIntent(i: RouteIntent): Promise<void> {
+async function applyIntent(i: RouteIntent, newChat?: string): Promise<void> {
   const st = useStore.getState()
   const p = i.page
   if (p === null) {
     st.changePage(null)
+    return
+  }
+  if (p.kind === 'console') {
+    st.changePage(p)
     if (i.sheet) useStore.getState().setHomeSheet(i.sheet)
     return
   }
@@ -120,6 +136,10 @@ async function applyIntent(i: RouteIntent): Promise<void> {
         useStore.getState().selectAgent(p.id)
         return
       }
+      return
+    }
+    if (i.newChat && newChat !== undefined) {
+      await st.returnToNewConversation(p.id, newChat).catch(() => useStore.getState().selectAgent(p.id))
       return
     }
     if (i.newChat) {
@@ -178,10 +198,10 @@ async function applyIntent(i: RouteIntent): Promise<void> {
 // agentId, a nonexistent session/automation -> dossier/home, an invalid
 // path -> '/') ends up faithfully reflected in the address bar without
 // littering back/forward.
-async function applyGuarded(i: RouteIntent, fromPop = false): Promise<void> {
+async function applyGuarded(i: RouteIntent, fromPop = false, newChat = fromPop ? markOf(window.history.state) : undefined): Promise<void> {
   applying = true
   try {
-    await applyIntent(i)
+    await applyIntent(i, newChat)
     // the file sheet over the page (?file=) — applied after the place, whose
     // actions close any sheet; an entry without one closes it (Back)
     useStore.getState().setViewingFile(i.file ?? null)
@@ -195,21 +215,37 @@ async function applyGuarded(i: RouteIntent, fromPop = false): Promise<void> {
       // the NEXT Back stepping out of Silos altogether.
       if (fromPop && activeLeaveGuard()) pushEntry(route)
       else replaceEntry(route)
-    }
+    } else if (markOf(window.history.state) !== newChatMark().silosNewChat) replaceEntry(route)
+    noteConsole()
   }
+}
+
+// where the owner is inside the Console, noted each time the address settles:
+// the rail's Console entry returns there (openConsole). The place alone — the
+// file open over it was closed on the way out.
+function noteConsole(): void {
+  const s = useStore.getState()
+  if (!inConsole(s.page, s.silos)) return
+  const mark = newChatMark().silosNewChat
+  rememberConsole({ route: stateToRoute({ ...snapshotOf(s), file: null }), ...(mark !== undefined ? { newChat: mark } : {}) })
 }
 
 // the real history write: reads the store's FINAL state and does ONE
 // operation (push or replace). Called from the debounce's microtask.
 function syncUrl(): void {
   if (applying || !active) return
+  noteConsole()
   const next = stateToRoute(snapshotOf(useStore.getState()))
   // with the query: a route that carries one (/automation/new?agent=…,
   // /files?path=…) would otherwise never equal the bare pathname
   const current = currentUrl()
   const replace = forceReplace
   forceReplace = false
-  if (next === current) return
+  if (next === current) {
+    // another new chat at the same address: the entry is now that one's
+    if (markOf(window.history.state) !== newChatMark().silosNewChat) replaceEntry(next)
+    return
+  }
   // the same stop (a filter, a view, a value riding along) -> replaceState;
   // another stop (a place, a tab, a sheet, a record) -> pushState. The
   // grammar is contextKey's (lib/routes.ts).
@@ -278,6 +314,29 @@ export function routeOfState(s: State): string {
 export function navigateToRoute(route: string): void {
   if (route !== currentUrl()) pushEntry(route)
   void applyGuarded(routeToState(route))
+}
+
+// the door to the Console (the rail's entry, its row on Home): where the owner
+// last was in it, this browser session, else its start page (/console). On a
+// phone, tapped while already in it, it shows the list of agents and
+// conversations.
+export function openConsole(onPhone = false): void {
+  const s = useStore.getState()
+  if (inConsole(s.page, s.silos)) {
+    if (onPhone) s.backToMobileList()
+    return
+  }
+  const last = lastConsole(s.silos)
+  if (!last) {
+    s.changePage({ kind: 'console' })
+    return
+  }
+  if (last.route !== currentUrl()) pushEntry(last.route)
+  void applyGuarded(routeToState(last.route), false, last.newChat)
+  // what was there is gone (a deleted agent): the Console still opens. The
+  // place is already set here — applyIntent sets it before its first await —
+  // and applyGuarded writes the address it ends on.
+  if (useStore.getState().page === null) useStore.getState().changePage({ kind: 'console' })
 }
 
 // a UI «back» link («‹ conversation», a task's origin, «‹ silo», a sheet's

@@ -30,8 +30,8 @@ describe('messagesNeedsYou', () => {
     messages.setState('builder', b.id, 'needs_owner')
     const agents = [agent({ id: 'finance' }), agent({ id: 'builder' })]
     expect(messagesNeedsYou(agents, messages)).toHaveLength(2)
-    messages.setState('finance', a.id, 'answered')
-    messages.setState('builder', b.id, 'read')
+    messages.setState('finance', a.id, 'answered', 'done')
+    messages.setState('builder', b.id, 'read', undefined, 'owner')
     expect(messagesNeedsYou(agents, messages)).toEqual([])
   })
 })

@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { FileExplorer } from '../src/components/FileExplorer'
 import { api } from '../src/lib/api'
 import type { DirEntry } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api')
 const mockedApi = vi.mocked(api, { deep: true })
@@ -18,6 +19,7 @@ function dir(entries: DirEntry[], path = '/proj') {
 beforeEach(() => {
   useStoreForSheet.setState({ viewingFile: null })
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
 })
 
 describe('FileExplorer', () => {

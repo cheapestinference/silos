@@ -3,7 +3,7 @@
 // real browser catches it. A single spec, controller ruling: no separate
 // E2E suite, the load smoke test folds into beforeAll instead of living in
 // its own app.spec.ts.
-import { test, expect, startServer, cleanupTempDirs, type E2EServer } from './helpers'
+import { test, expect, startServer, openConsole, cleanupTempDirs, type E2EServer } from './helpers'
 
 let srv: E2EServer
 
@@ -24,6 +24,7 @@ test.beforeAll(async ({ browser }) => {
   // assume there's something to click.
   const page = await browser.newPage()
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await expect(page.getByRole('button', { name: E2E_AGENT }).first()).toBeVisible()
   await page.close()
@@ -36,6 +37,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   // header+sidebar redesign: clicking the agent row navigates to the AGENT
   // DOSSIER (no composer) — reaching the real composer is an explicit
   // action: "+ New conversation", already visible in the Sidebar (the

@@ -73,7 +73,7 @@ function ProjectHeader({ folder, projectAgents, nowTick }: { folder: string; pro
       }
       title={
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate">{basename(folder)}</span>
+          <span className="min-w-0 max-md:line-clamp-2 max-md:break-all md:truncate">{basename(folder)}</span>
           {live ? <Pulse /> : null}
         </span>
       }
@@ -152,7 +152,7 @@ function OrphansBlock({ folder, projectAgents, orphans }: { folder: string; proj
       <button
         type="button"
         onClick={() => setModal('create', folder)}
-        className="mt-2 w-fit rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-2 hover:border-terracotta hover:text-terracotta"
+        className="mt-2 w-fit rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
       >
         + Create an agent for these
       </button>
@@ -182,7 +182,7 @@ function PinBag({ folder }: { folder: string }) {
         type="button"
         onClick={pinToTop}
         disabled={pinned}
-        className="flex items-center gap-1 hover:text-terracotta disabled:opacity-60 disabled:hover:text-ink-2"
+        className="flex items-center gap-1 hover:text-terracotta-strong disabled:opacity-60 disabled:hover:text-ink-2"
       >
         <PinToTopIcon size={11} aria-hidden="true" />
         {pinned ? 'Pinned to top' : 'Pin to top'}
@@ -191,7 +191,7 @@ function PinBag({ folder }: { folder: string }) {
         type="button"
         onClick={() => moveToStash(projectKey)}
         disabled={inPool}
-        className="flex items-center gap-1 hover:text-terracotta disabled:opacity-60 disabled:hover:text-ink-2"
+        className="flex items-center gap-1 hover:text-terracotta-strong disabled:opacity-60 disabled:hover:text-ink-2"
       >
         <BagIcon size={11} aria-hidden="true" />
         {inPool ? 'In the bag' : 'Put in bag'}
@@ -270,7 +270,7 @@ function NotTheHouse({ folder, projectAgents, what }: { folder: string; projectA
               <button
                 type="button"
                 onClick={() => changePage({ kind: 'project', folder: f })}
-                className="font-mono text-[12px] text-ink-2 hover:text-terracotta"
+                className="font-mono text-[12px] text-ink-2 hover:text-terracotta-strong"
               >
                 {f} ›
               </button>
@@ -281,7 +281,7 @@ function NotTheHouse({ folder, projectAgents, what }: { folder: string; projectA
       <button
         type="button"
         onClick={() => setModal('create', folder)}
-        className="mt-1 w-fit rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-2 hover:border-terracotta hover:text-terracotta"
+        className="mt-1 w-fit rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
       >
         + Create an agent in this folder
       </button>
@@ -414,7 +414,7 @@ function ProjectActions({ folder }: { folder: string }) {
   return (
     <div className="flex items-center justify-end gap-4 font-mono text-[11px] text-ink-2">
       <PinBag folder={folder} />
-      <button type="button" onClick={() => setModal('create', folder)} className="hover:text-terracotta">
+      <button type="button" onClick={() => setModal('create', folder)} className="hover:text-terracotta-strong">
         + agent
       </button>
     </div>
@@ -435,7 +435,7 @@ function UnknownProject({ folder }: { folder: string }) {
         </div>
         <h1 className="break-all font-display text-[21px] leading-snug text-ink">{folder}</h1>
         <p className="font-mono text-[11px] text-ink-3">Silos knows no project here — no agent, no conversation in this folder.</p>
-        <button type="button" onClick={() => changePage(null)} className="mt-2 w-fit font-mono text-[11px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={() => changePage(null)} className="mt-2 w-fit font-mono text-[11px] text-ink-2 hover:text-terracotta-strong">
           Back to Home ›
         </button>
       </div>

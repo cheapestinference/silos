@@ -8,7 +8,8 @@
 // boot, and every mint/rotate/revoke updates memory and disk together; a
 // value planted on disk after boot never authenticates (the seal with
 // rotation over these files comes later).
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { secretsMatch } from './resident.js'
@@ -85,9 +86,7 @@ export class AgentTokens {
       return t
     }
     // temp + rename: a reader never sees a half-written token
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-    writeFileSync(tmp, t, { mode: 0o600 })
-    renameSync(tmp, file)
+    replaceOwnFile(file, t)
     this.live.set(agentId, t)
     return t
   }

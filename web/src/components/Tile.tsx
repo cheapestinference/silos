@@ -61,9 +61,9 @@ export function Tile({
     <>
       <span className="flex items-baseline gap-2">
         {live ? <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 translate-y-[-1px] self-center rounded-full bg-terracotta" /> : null}
-        <span className={`text-[12px] font-medium ${live || accent ? 'text-terracotta' : 'text-ink-2'}`}>{name}</span>
+        <span className={`text-[12px] font-medium ${live || accent ? 'text-terracotta-strong' : 'text-ink-2'}`}>{name}</span>
         {door && onOpen ? (
-          <span className="ml-auto shrink-0 text-[11.5px] text-ink-3 transition-colors duration-150 group-hover/tile:text-terracotta">{door} ›</span>
+          <span className="ml-auto shrink-0 text-[11.5px] text-ink-3 transition-colors duration-150 group-hover/tile:text-terracotta-strong">{door} ›</span>
         ) : null}
       </span>
       {/* the live tile speaks louder than its neighbours: its sentence is the
@@ -87,7 +87,7 @@ export function Tile({
                   {l.mark}
                 </span>
               ) : null}
-              <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">{l.text}</span>
+              <span className="min-w-0 flex-1 text-[13.5px] max-md:line-clamp-2 md:truncate text-ink">{l.text}</span>
               {l.meta ? <span className="shrink-0 font-mono text-[11px] text-ink-3">{l.meta}</span> : null}
             </span>
           ))}
@@ -97,8 +97,13 @@ export function Tile({
     </>
   )
   const cls = `group/tile flex min-w-0 flex-col rounded-[14px] border text-left ${spanCls} ${
-    live ? 'border-terracotta/35 bg-terracotta-soft/40 p-5 sm:p-6' : 'border-line bg-veil-light/55 p-4 sm:p-5 dark:bg-panel/60'
-  } ${quiet ? 'opacity-75 hover:opacity-100' : ''}`
+    live
+      ? 'border-terracotta/35 bg-terracotta-soft/40 p-5 sm:p-6'
+      : // quiet by its surface, never by fading its words below what can be read
+        quiet
+        ? 'border-line/70 p-4 hover:bg-veil-light/55 sm:p-5 dark:hover:bg-panel/60'
+        : 'border-line bg-veil-light/55 p-4 sm:p-5 dark:bg-panel/60'
+  }`
   if (!onOpen)
     return (
       <div className={cls} data-testid={testId}>

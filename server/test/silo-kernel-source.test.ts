@@ -6,6 +6,7 @@
 // record pages, uninstall. The manifest is the shipped System silo narrowed
 // to its one `process` source, plus a Needs you entry; the records come from
 // a fake kernel source — no process table, no network.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -190,7 +191,11 @@ describe('the validator over a kernel source: the checks, plus what kernel data 
     const c = ref()
     c.spec.actions.push({ verb: 'kernel-verb', name: 'restart-process', kind: 'process' })
     expect(errorsOf(c)).toEqual([
-      [6, `spec.actions[${at}].name`, 'this kernel knows no kernel-verb "restart-process" — the catalog is closed (stop-process, remove-worktree)'],
+      [
+        6,
+        `spec.actions[${at}].name`,
+        'this kernel knows no kernel-verb "restart-process" — the catalog is closed (stop-process, remove-worktree, start-instance, open-instance, stop-instance, upgrade-instance, rollback-instance, retire-instance, signin-instance)',
+      ],
     ])
     const d = ref()
     d.spec.actions.push({ verb: 'kernel-verb', name: 'remove-worktree', kind: 'process' })
@@ -303,11 +308,11 @@ describe('the installer: consequences DERIVED for data that is not in files', ()
     // the owner's dry-run reads what the kernel holds
     expect(c.derived.preview.basis).toBe('from 1 record Silos holds')
     // the kernel is the producer: binding an agent is refused, binding none installs
-    expect(w.installer.approve(SILO, { producers: ['finance'] })).toEqual({
+    expect(approveSeen(w.installer, SILO, { producers: ['finance'] })).toEqual({
       code: 400,
       body: { error: 'the kernel writes the records of a kernel source — there is no producer to bind' },
     })
-    const ok = w.installer.approve(SILO, { producers: [] })
+    const ok = approveSeen(w.installer, SILO, { producers: [] })
     expect(ok.code).toBe(200)
     expect((ok.body as Json).silo).toMatchObject({
       state: 'active',
@@ -327,7 +332,7 @@ describe('the installer: consequences DERIVED for data that is not in files', ()
 function installed(opts: { now?: () => number } = {}) {
   const w = world(opts)
   w.installer.submit({ manifest: ref() }, 'owner')
-  const a = w.installer.approve(SILO, {})
+  const a = approveSeen(w.installer, SILO, {})
   if (a.code !== 200) throw new Error(JSON.stringify(a.body))
   return w
 }
@@ -374,7 +379,7 @@ describe('surfaces: Home by the same pipe', () => {
     const w = world({ now: () => now })
     w.held.set(proc({ state: 'running' }), now)
     w.installer.submit({ manifest: ref() }, 'owner')
-    w.installer.approve(SILO, {})
+    approveSeen(w.installer, SILO, {})
     w.kernel.refresh()
     expect(w.surfaces.board(now).needsYou).toEqual([])
     now += 60_000
@@ -396,7 +401,7 @@ describe('surfaces: Home by the same pipe', () => {
     const m = ref()
     m.spec.surfaces['needs-you'][0].audience = 'owner'
     w.installer.submit({ manifest: m }, 'owner')
-    w.installer.approve(SILO, {})
+    approveSeen(w.installer, SILO, {})
     w.kernel.refresh()
     expect(w.surfaces.board(NOW).needsYou).toHaveLength(1)
     expect(w.surfaces.board(NOW).withProducer).toEqual([])

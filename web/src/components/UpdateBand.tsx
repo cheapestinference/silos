@@ -19,7 +19,11 @@ export function UpdateBand() {
       className="fixed inset-x-0 top-0 z-20 border-b border-line bg-panel/95 px-3 py-1 text-center font-mono text-[11px] tracking-wide text-ink-2"
     >
       A new version of Silos is ready{' '}
-      <button type="button" onClick={() => window.location.reload()} className="text-ink underline decoration-dotted underline-offset-2 hover:text-terracotta">
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        className="text-ink underline decoration-dotted underline-offset-2 hover:text-terracotta-strong"
+      >
         Reload
       </button>
     </div>

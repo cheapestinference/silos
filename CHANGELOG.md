@@ -5,6 +5,133 @@ All notable changes to Silos are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-29
+
+### Changed for installs
+
+- Nothing to do by hand for most installs: what will look or behave
+  differently after updating is listed here. Two cases ask something of you —
+  a script that approves silos through the API, and consoles left running
+  under a data directory other than `~/.silos`.
+- **Home is now your apps.** `/` shows what runs on this machine; Needs you,
+  the week and the rest of the old start page are at `/console`, where
+  notifications now open. A rail on every page leads to Home, the Console,
+  each app, Add and Settings, and the conversations sidebar shows only on the
+  Console's pages.
+- **Settings is regrouped** into Silos (Access, People, Accounts & providers,
+  Projects, Silos, Notifications, Appearance, About) and Console (Engines,
+  Territory, Archived agents, Memories, Skills, Maintenance). Accounts &
+  providers is now one list, and Engines shows one part at a time.
+- **A model provider with no key runs nothing.** A turn or a console on it is
+  refused with the reason, and a fallback chain skips it.
+- **A new version of a silo that Silos ships can wait for you.** One that
+  loosens a limit or changes what agents read is shown with its differences
+  instead of applying at start.
+- **Approving a silo through the API needs the digest** that its consequences
+  answer. A request without it, or with an outdated one, is refused.
+- **More is read from outside and kept on disk.** Silos reads a public price
+  list once a day (`SILOS_NO_MODEL_CATALOG=1` turns it off), and keeps
+  snapshots of git folders in its data directory to show what each turn
+  changed.
+- **A Silos with a data directory other than `~/.silos` now uses a tmux
+  server of its own.** Consoles left running from before the update are no
+  longer listed there; end them by hand.
+
+### Added
+
+- **Apps: add Orca and use it inside Silos.** One button adds, installs and
+  starts it; it opens in Silos' window behind your sign-in, with the Claude
+  account or model provider you pick, your project folders and any secrets it
+  declares. Orca's publisher ships files for Linux x64 and arm64 only. What it
+  runs is not counted in Silos' usage, and Silos' limits on agents do not
+  apply inside it.
+- **Apps are looked after.** A new app updates by itself; you can choose to
+  update it when you say, or never, and go back a release. A release that does
+  not come up is replaced by the previous one. A newer way to run an app shows
+  what it newly gets before you press Update.
+- **An app's page and panel** show its state, what it runs on, the machines it
+  works on and who reaches it. You can get a one-use sign-in link for another
+  device, or open the app to anyone with its address. Retire keeps its data,
+  and turning off an app's silo stops it without starting it again when you
+  turn it back on.
+- **A deploy can start with apps.** `SILOS_APPS=orca` adds and starts Orca at
+  the first start of an empty data folder, and never afterwards.
+- **People.** The owner adds other emails that may sign in; no email is sent.
+  They get the owner's access, except changing this list, and removing one
+  ends their sessions at once.
+- **The Console can be turned off.** It is part of Silos and on by default.
+  Turning it off hides it; agents, automations and heartbeats keep running and
+  nothing is deleted.
+- **Settings › Projects** lists your project folders and the apps that are
+  handed each one.
+- **Codex**, in chat and in its console, on its own login or on a model
+  provider that serves the Responses API.
+- **Pi**, in chat and in its console, on its own login or on a model provider
+  Silos holds, with the model picked from what that provider reaches.
+- **More engines.** Settings › Engines adds agents that speak the Agent Client
+  Protocol from a public list, without a restart. They run in chat only, on
+  their own login, and Silos' territory limits cover only part of what they
+  do.
+- **Changes.** A conversation's column lists what each turn changed in its git
+  folder; read it as a review and send your line comments to the agent as one
+  message.
+- **A shorter first run.** Start with an app, or say what you want done and
+  Silos makes the agent. A machine that already has conversations can bring
+  their folders in as projects.
+- **A conversation can follow its agent to another engine.** What was said is
+  written out and the agent gets a task, on its current engine, that names it.
+- **Update choices** for each engine that has its own setting, for each silo
+  Silos ships and for Silos itself, which can update on its own only as an npm
+  global install running as a service.
+- **A trusted proxy** can be declared in Settings › Access, so that sign-in
+  limits count each visitor behind it.
+- The cost line prices a subscription's tokens, and other unpriced ones, at
+  public API prices.
+
+### Changed
+
+- **A message from another agent reaches a live console at its next prompt**,
+  instead of waiting for the agent's next conversation.
+- Any agent name is accepted unless another active agent has it, or it is
+  mostly symbols.
+- On a phone, questions, approvals and proposals can be answered from the
+  conversation, Console and Chat are in the header, and Memory and Skills are
+  one list.
+
+### Fixed
+
+- **Automations are no longer lost or looping.** A one-off that failed or
+  missed its time asks in Needs you, automations that write each other's files
+  stop after one round, a watch's check has a deadline, and «conversation
+  finished» hears consoles of every engine.
+- **What you send stays in the conversation you wrote it in.** A turn you
+  stopped is never sent again, and a turn resent after a usage limit keeps its
+  conversation's settings.
+- A new console becomes its conversation on every engine, and one that moves
+  on to another session says so.
+- A model picked for one provider is no longer sent to another.
+- Saving a file keeps its permissions, and the editor asks before writing over
+  a change made since you opened it.
+- Plan files that cannot be read, two tasks with the same id and trashed items
+  that could not be purged now show in Needs you.
+- Restoring from the trash works after a folder setting changed, and closed
+  plans are no longer cut off after a number of files.
+- A second Silos on the same machine no longer lists, sleeps or ends your
+  consoles.
+- Muted and terracotta text is easier to read.
+
+### Security
+
+- **Sign-in attempts are limited per visitor** behind a tunnel or a declared
+  proxy, so a stranger can no longer lock the owner out.
+- **An open connection ends with its sign-in.** Signing out, an expired
+  session, a removed email or a new token closes it.
+- **An approval is bound to what you were shown**, and no one writes over
+  another author's pending silo.
+- **An app's door follows your sign-in.** Signing out ends its access, and a
+  write or live connection from another machine must come from the app's own
+  address, unless you opened the app to anyone.
+
 ## [0.6.1] - 2026-12-03
 
 ### Changed for installs

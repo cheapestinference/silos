@@ -108,7 +108,7 @@ export function proposalRoutes(app: FastifyInstance, ctx: ProposalRoutesCtx): vo
         origin: 'self',
         acceptedFrom: p.id,
         ...(p.session !== undefined ? { proposedIn: p.session } : {}),
-        ...(passed ? { paused: true as const } : {}),
+        ...(passed ? { paused: true as const, spent: true as const } : {}),
       })
       if ('error' in made) return answer(made.code, { error: made.error })
       const proposal = proposals.decide(p.id, 'accepted', opts.decidedBy, made.automation.id)
@@ -118,7 +118,9 @@ export function proposalRoutes(app: FastifyInstance, ctx: ProposalRoutesCtx): vo
       const ran = opts.run ? await ctx.automationCreate.runNow(made.automation.id) : null
       // a secret generated now is the owner's to see, at create
       return answer(201, {
-        automation: made.automation,
+        // named as every automation answer is (routes/automations.ts): the
+        // agent is in play, checked above
+        automation: { ...made.automation, agentName: agent.name },
         ...(made.generatedSecret ? { generatedSecret: made.generatedSecret } : {}),
         proposal,
         ...(passed ? { oncePassed: ran !== null && 'ok' in ran ? ONCE_PASSED_RAN : ONCE_PASSED_KEPT } : {}),

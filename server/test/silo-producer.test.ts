@@ -5,6 +5,7 @@
 // fixture silo's records against the REAL routes with a real bearer: the
 // kernel refuses a broken record, a second pass writes nothing, the owner's
 // overlay stands over the sync until the service reaches it.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -294,7 +295,7 @@ describe('the rehearsal: a producer through the real routes, with a real bearer'
       territoriesOf: () => [],
     })
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    expect(installer.approve('invoices', { producers: ['finance'] }).code).toBe(200)
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] }).code).toBe(200)
     app = buildServer({
       index,
       registry,

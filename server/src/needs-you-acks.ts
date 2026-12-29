@@ -2,6 +2,7 @@
 // persisted in ~/.silos/needs-you-acks.json:
 //   { escalated: { [agentId]: <at of the status the owner acknowledged> },
 //     run:       { [automationId]: <id of the run the owner saw> },
+//     retry:     { [automationId]: <id of the waiting run the owner saw> },
 //     mission:   { [agentId]: <the local day the owner saw it stalled> },
 //     message:   { [<recipient>/<sender>]: <the newest unread messageId seen> } }
 // Seen means one thing everywhere: «I know about THIS
@@ -34,6 +35,7 @@ import { atomicWriteJson, backupCorruptJson } from './json-store.js'
 export const ACK_KINDS = [
   'escalated',
   'run',
+  'retry',
   'cut',
   'message',
   'digest',
@@ -59,6 +61,7 @@ export class NeedsYouAcksStore implements EscalationAcks {
   private maps: Record<AckKind, Record<string, string>> = {
     escalated: {},
     run: {},
+    retry: {},
     cut: {},
     message: {},
     digest: {},
@@ -87,6 +90,7 @@ export class NeedsYouAcksStore implements EscalationAcks {
       this.maps = {
         escalated: {},
         run: {},
+        retry: {},
         cut: {},
         message: {},
         digest: {},

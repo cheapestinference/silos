@@ -9,9 +9,20 @@
   --canvas: #faf9f5;
   --panel: #f0eee6;
   --ink: #141413;
-  --ink-2: rgba(20, 20, 19, 0.62);
-  --ink-3: rgba(20, 20, 19, 0.45);
+  /* three levels of ink, and the quietest is still read at 10-13px: ink-3
+     holds >= 4.5:1 (WCAG AA) on --canvas (5.06), --panel (4.89) and white
+     cards; ink-2 sits a clear step above it (8.30 / 7.84). */
+  --ink-2: rgba(20, 20, 19, 0.76);
+  --ink-3: rgba(20, 20, 19, 0.62);
   --terracotta: #d97757;
+  /* Terracotta where text is involved: the fill under a label and any small
+     accent text. The brand's own hue (OKLCH 38.8°), stepped until it reads:
+     #d97757 stays the accent of dots, borders, icons and large display text,
+     but holds only 3.0:1 as text. Here 5.55 on --canvas, 5.03 on --panel,
+     4.51 on --terracotta-soft over --panel, and 5.84 under --on-terracotta.
+     A look or an accent never sets it: it takes their own accent, which
+     already reads (themes.ts lookOverrides). */
+  --terracotta-strong: #ae421b;
   --terracotta-soft: rgba(217, 119, 87, 0.12);
   --line: #e8e6dd;
   /* health dots — Tailwind's red-700/amber-800, legible as a small speck
@@ -64,7 +75,7 @@
   --use-agent-4: #eda100;
   --use-agent-5: #e87ba4;
   --use-agent-6: #008300;
-  /* Ink on the accent: the label of a solid terracotta button or badge. */
+  /* Ink on --terracotta-strong: the label of a solid button or badge. */
   --on-terracotta: #fff;
   /* Done/ok (PlanView's done stroke and ✓) — the emerald-600 it drew with. */
   --health-green: oklch(59.6% 0.145 163.225);
@@ -88,8 +99,8 @@
   --code-string: #6b8f5a;
   --code-number: #b06a3b;
   /* The live phase's shimmer (.live-phase): a terracotta base and a band. */
-  --glow-base: var(--terracotta);
-  --glow-band: color-mix(in srgb, var(--terracotta) 45%, transparent);
+  --glow-base: var(--terracotta-strong);
+  --glow-band: color-mix(in srgb, var(--terracotta-strong) 45%, transparent);
   /* The real console painted dark (its birth theme can differ from the
      page's, so these do not follow .dark): its frame, ink, dim ink (the
      Restart button) and selection, read at runtime by TerminalPanel. */
@@ -134,7 +145,12 @@
   --use-agent-5: #d55181;
   --use-agent-6: #0ca30c;
   --use-alone: #d4704c;
-  --on-terracotta: #fff;
+  /* the same hue stepped the other way: on a dark page readable text is
+     lighter, and a colour that light takes a dark label (Clay's own pair) —
+     no single value holds white on it AND itself on the page. 6.16 on
+     --canvas, 5.38 on --panel, 4.56 on the soft, 7.18 under the label. */
+  --terracotta-strong: #ee8b6a;
+  --on-terracotta: #2a1208;
   --health-green: oklch(59.6% 0.145 163.225);
   --veil-light: #fff;
   --veil-dark: #000;
@@ -152,7 +168,7 @@
   --code-number: #d99a6c;
   /* the shimmer's band shines toward a near-cream terracotta in dark (less
      alpha would darken toward the background) */
-  --glow-base: color-mix(in srgb, var(--terracotta) 90%, transparent);
+  --glow-base: var(--terracotta-strong);
   --glow-band: #f0beaa;
   --console-dark-bg: #262624;
   --console-dark-ink: #f5f4ef;
@@ -167,6 +183,7 @@
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
   --color-terracotta: var(--terracotta);
+  --color-terracotta-strong: var(--terracotta-strong);
   --color-terracotta-soft: var(--terracotta-soft);
   --color-line: var(--line);
   --color-on-terracotta: var(--on-terracotta);
@@ -272,11 +289,15 @@ body {
   color: transparent;
   animation: phase-shimmer 1.6s linear infinite;
 }
+/* a live dot is drawn, not read: the brand terracotta */
+.live-phase.text-terracotta {
+  --glow-base: var(--terracotta);
+}
 @media (prefers-reduced-motion: reduce) {
   .live-phase {
     animation: none;
     background-image: none;
-    color: var(--terracotta);
+    color: var(--terracotta-strong);
     -webkit-text-fill-color: currentColor;
   }
 }
@@ -459,11 +480,11 @@ body {
    the color cue without the scale. */
 @keyframes knows-pulse {
   0% {
-    color: var(--terracotta);
+    color: var(--terracotta-strong);
     transform: scale(1);
   }
   25% {
-    color: var(--terracotta);
+    color: var(--terracotta-strong);
     transform: scale(1.18);
   }
   100% {
@@ -478,7 +499,7 @@ body {
   @keyframes knows-pulse-still {
     0%,
     40% {
-      color: var(--terracotta);
+      color: var(--terracotta-strong);
     }
   }
   .knows-pulse {
@@ -554,7 +575,7 @@ body {
   margin: 0.5rem 0;
 }
 .turn-md a {
-  color: var(--terracotta);
+  color: var(--terracotta-strong);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -583,7 +604,7 @@ body {
 .hljs-selector-tag,
 .hljs-literal,
 .hljs-tag {
-  color: var(--terracotta);
+  color: var(--terracotta-strong);
 }
 .hljs-string,
 .hljs-doctag,
@@ -611,8 +632,7 @@ body {
 .hljs-bullet,
 .hljs-built_in,
 .hljs-builtin-name {
-  color: var(--terracotta);
-  opacity: 0.85;
+  color: var(--terracotta-strong);
 }
 .hljs-meta {
   color: var(--ink-2);

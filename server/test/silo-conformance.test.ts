@@ -13,6 +13,7 @@
 // read IN PLACE when that disk is present — skipped with a notice otherwise.
 // The pattern is harness-conformance's: one kernel, the same assertions over
 // every reference silo where they apply.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -133,7 +134,7 @@ function kernel(opts: { now?: () => number; seed?: boolean } = {}) {
   for (const s of REFS) {
     const sub = installer.submit({ manifest: ref(s) }, 'owner')
     if (sub.code !== 201) throw new Error(`${s}: ${JSON.stringify(sub.body)}`)
-    const ok = installer.approve(s, { producers: PRODUCERS[s] })
+    const ok = approveSeen(installer, s, { producers: PRODUCERS[s] })
     if (ok.code !== 200) throw new Error(`${s}: ${JSON.stringify(ok.body)}`)
   }
   k.refresh()
@@ -361,7 +362,7 @@ describe('installation', () => {
     const fresh = { ...ref('documents'), metadata: { ...ref('documents').metadata, id: 'contracts', name: 'Contracts' } }
     expect(s.installer.submit({ manifest: fresh }, 'owner').code).toBe(201)
     expect(s.registry.get('contracts')).toBeNull()
-    expect(s.installer.approve('contracts', { producers: ['finance'] }).code).toBe(200)
+    expect(approveSeen(s.installer, 'contracts', { producers: ['finance'] }).code).toBe(200)
     expect(s.registry.get('contracts')!.status.state).toBe('active')
     expect(s.events.list().map((e) => e.verb)).toEqual(expect.arrayContaining(['submitted', 'installed']))
   })

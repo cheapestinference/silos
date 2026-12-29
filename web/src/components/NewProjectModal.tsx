@@ -171,7 +171,7 @@ function NewProjectForm() {
         </datalist>
         <p
           data-testid="new-project-folder-hint"
-          className={`mt-1.5 text-[12.5px] ${state === 'relative' || state === 'file' ? 'text-terracotta' : 'text-ink-2'}`}
+          className={`mt-1.5 text-[12.5px] ${state === 'relative' || state === 'file' ? 'text-terracotta-strong' : 'text-ink-2'}`}
         >
           {hint[state]}
         </p>
@@ -221,7 +221,7 @@ function NewProjectForm() {
         </div>
 
         {error ? (
-          <p role="alert" className="mt-3 text-[13px] text-terracotta">
+          <p role="alert" className="mt-3 text-[13px] text-terracotta-strong">
             {error}
           </p>
         ) : null}
@@ -233,7 +233,7 @@ function NewProjectForm() {
           <button
             type="submit"
             disabled={!canCreate}
-            className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {residents.length > 0 ? 'Open the project' : withAgent ? 'Next: its agent' : 'Start the project'}
           </button>

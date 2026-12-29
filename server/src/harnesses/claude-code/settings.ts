@@ -15,21 +15,10 @@
 // another), and the «This machine» line of a Tools row (loads/machine.ts —
 // only on the owner's click that names the machine, no backup: the same
 // switch undoes it).
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-  copyFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, copyFileSync } from 'node:fs'
+import { realTarget, replaceFile } from '../../replace-file.js'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { shellQuote, shellWords } from '../../shell-quote.js'
 
 export const CLEANUP_DEFAULT_DAYS = 30
@@ -120,6 +109,9 @@ function parseObject(path: string, text: string | null): Record<string, unknown>
  *  before the writer gives up (the engine writes this file too). */
 const REAPPLY_LIMIT = 5
 
+/** The file is not what the change was computed on. */
+class Moved extends Error {}
+
 /** THE writer of the user's settings file (spec scopes §8). `mutate` gets
  *  the file's object and changes it in place; false = nothing to write (no
  *  write, no backup). With `backupDir`, a prior copy of an existing file is
@@ -141,30 +133,20 @@ export function editUserSettings(
     if (!mutate(obj)) return { changed: false, backup }
     if (opts.backupDir && text !== null && backup === null) backup = backupOf(real, opts.backupDir)
     mkdirSync(dirname(real), { recursive: true })
-    const tmp = `${real}.tmp-${process.pid}-${Date.now()}-${i}`
-    writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 })
-    opts.beforeRename?.()
-    let now: string | null
+    let now: string | null = null
     try {
-      now = readText(real)
-    } catch (err) {
-      try {
-        unlinkSync(tmp)
-      } catch {
-        /* gone */
-      }
-      throw err
-    }
-    if (now === text) {
-      renameSync(tmp, real)
+      replaceFile(real, JSON.stringify(obj, null, 2) + '\n', {
+        beforeRename: () => {
+          opts.beforeRename?.()
+          now = readText(real)
+          if (now !== text) throw new Moved()
+        },
+      })
       return { changed: true, backup }
+    } catch (err) {
+      if (!(err instanceof Moved)) throw err
     }
     // someone wrote it meanwhile: the change goes onto what it holds now
-    try {
-      unlinkSync(tmp)
-    } catch {
-      /* gone */
-    }
     text = now
   }
   throw new UserSettingsError(`${path} kept changing while Silos wrote it — try again`)
@@ -284,24 +266,6 @@ function backupOf(path: string, backupDir: string): string {
   while (existsSync(dest)) dest = join(backupDir, `settings.${stamp}-${n++}.json`)
   if (existsSync(path)) copyFileSync(path, dest)
   return dest
-}
-
-// The file a settings path really is: a settings.json that is a symlink (a
-// dotfile manager keeps the real file in its own repo) is written THROUGH
-// the link — a rename over the link itself would replace it with a regular
-// file and silently detach it from where the operator keeps it. A dangling
-// link resolves to its target, so the file is created where it points.
-function realTarget(path: string): string {
-  try {
-    return realpathSync(path)
-  } catch {
-    try {
-      if (lstatSync(path).isSymbolicLink()) return resolve(dirname(path), readlinkSync(path))
-    } catch {
-      /* no such file: it is created at `path` */
-    }
-    return path
-  }
 }
 
 // Only cleanupPeriodDays; an integer between 1 and MAX_DAYS. Returns the new

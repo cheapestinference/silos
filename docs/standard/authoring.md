@@ -13,7 +13,9 @@ deliberately broken copy of the example; none is paraphrased.
 A silo is *a convention of records that agents write to disk, plus a manifest
 that tells Silos how to anchor them, show them and act on them* (standard, «What
 a silo is»). The records are the operator's files; the manifest only declares —
-it never carries code or UI («silos see, the kernel acts»). A silo ships two
+it never carries UI or free code («silos see, the kernel acts»): the one thing
+it can have the kernel run is an app's steps, from a closed catalog the owner
+reads literally at approval (standard, «Apps»). A silo ships two
 halves: the producer instructions (how an agent writes the records, handed only
 to the producers the owner binds) and the manifest.
 
@@ -147,9 +149,11 @@ that Silos (conformance §2). Nor the id of an engine dimension — `memories`,
 `skills`, `mcps` are the engine's own configuration (`silo-check` and the door
 refuse them with the door's words). The silos Silos ships keep their ids
 (`plans`, `task-mode`, `system` — recommended, installed with Silos — and
-`support`, `hierarchy`, `executions`, `heather` — optional, in the catalog):
+`support`, `hierarchy`, `executions`, `heather`, `roam`, `orca` — optional, in the catalog):
 a manifest of yours under one of them is an update of that silo, not a new one. `version` is semver; `name` is what the dialog and
-the pulse call your silo. Three versions have three owners: `apiVersion` the
+the pulse call your silo. Three versions have three owners (a silo with apps
+adds a fourth, the release its instance runs — its upstream's: standard,
+«Versioning»): `apiVersion` the
 standard's, `metadata.version` yours, and the records' — records outlive
 manifests and are never migrated; you keep old records reading with field
 aliases (standard, «Versioning»).
@@ -474,13 +478,34 @@ their disk, if any — and decides.
   computed state, `lift`, aliases, `labelOverrides`, a board.
 - `reference/hierarchy.silo.json` (relations only) and
   `reference/heather.silo.json` (a look only) — the smallest silos.
+- `reference/roam.silo.json` — an app the kernel installs and keeps alive:
+  steps per target in both forms (`spec.apps`: a package where the kernel
+  runs, answering at the kernel's own address through a `door` and shown
+  inside its page; an image on a platform), the kernel kind `instance` and
+  its kernel-verbs.
+- `reference/console.silo.json` — an app that is part of Silos (`part`). Read
+  it to know the form exists; it is not one to copy: only what Silos ships may
+  use it, and a submitted one is refused.
+- `reference/orca.silo.json` — an app from GitHub releases that starts coding
+  engines (`engines`). An app that shows people a folder browser takes
+  `home: "apart"`, so its own files are not what they find in its home, and
+  `projects` to find the operator's project folders there. One that works on
+  other machines and can print them as JSON declares `machines`: the command
+  and where in its output the list and each entry's name are. Run the command
+  by hand first, with no machine, one and several, and copy the places from
+  what it prints; `here` leaves out the machine the app runs on.
 - `conformance.md` — the checks in full and what the conformance suite proves.
 
 ## Not yet
 
 - **No remote distribution.** Silos does not fetch silos from anywhere. The
   catalog an installed Silos offers under «Optional» is the reference
-  directory shipped with it (`docs/standard/reference/`), nothing else.
+  directory shipped with it (`docs/standard/reference/`), nothing else. Its
+  `catalog.json` names the ids shipped there that are not offered yet
+  (`{"notOffered": {"<id>": "alpha"}}`): no surface lists them, `POST
+  /api/silos/available/<id>/submit` still takes one by name, and an installed
+  copy works and is updated as any other. It is the distributor's word about
+  its offers, never a manifest field.
 - **No folder transport.** A silo is one `silo.json`; there is no package or
   folder format, and the producer instructions travel inside the manifest.
 - **A silo you write travels by paste** — or by an agent's submission on the

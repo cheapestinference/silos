@@ -45,7 +45,7 @@ export function SectionAction({ onClick, children, pressed, ariaLabel }: { onCli
       onClick={onClick}
       aria-pressed={pressed}
       aria-label={ariaLabel}
-      className="rounded-full border border-line px-2.5 py-0.5 text-[11px] text-ink-2 transition-colors duration-150 hover:border-terracotta hover:text-terracotta"
+      className="rounded-full border border-line px-2.5 py-0.5 text-[11px] text-ink-2 transition-colors duration-150 hover:border-terracotta hover:text-terracotta-strong"
     >
       {children}
     </button>

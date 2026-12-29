@@ -73,7 +73,10 @@ export function ToolStreak({ turns, isNew }: { turns: TurnType[]; isNew?: boolea
   // · Bash — 20s" (lib/tool-summary.ts). Click-through keeps every chip.
   return (
     <details className={`w-full ${isNew ? 'turn-appear' : ''}`}>
-      <summary aria-label={`${totalTools} steps`} className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-ink-2 hover:text-terracotta">
+      <summary
+        aria-label={`${totalTools} steps`}
+        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-ink-2 hover:text-terracotta-strong"
+      >
         <span className="truncate font-mono text-xs">
           {summarizeTools(turns.flatMap(chipsFor))}
           {durationSuffix}

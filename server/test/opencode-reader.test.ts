@@ -1,4 +1,4 @@
-import { makeOpenCodeDb } from './helpers/opencode-db.js'
+import { DatabaseSync, makeOpenCodeDb } from './helpers/opencode-db.js'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -162,6 +162,35 @@ describe('OpenCodeReader', () => {
         model: 'minimax-coding-plan/MiniMax-M2.7',
       }),
     ])
+  })
+
+  it('a context read again says what the DB holds now: a new part, a part rewritten in place', async () => {
+    const r = reader()
+    await r.init()
+    const fresh = async () => {
+      const f = reader()
+      await f.init()
+      return f.getContext('-home-u-proj', 'ses_dev1')
+    }
+    const first = r.getContext('-home-u-proj', 'ses_dev1')
+    expect(r.getContext('-home-u-proj', 'ses_dev1')).toEqual(first)
+    const tool = (filePath: string) => ({
+      type: 'tool',
+      tool: 'write',
+      callID: 'c1',
+      state: { status: 'completed', input: { filePath }, time: { start: T0 + 22 } },
+    })
+    devDb.insertPart({ id: 'prt_d2', message_id: 'msg_d2', session_id: 'ses_dev1', time_created: T0 + 22, data: tool('/home/u/proj/a.txt') })
+    const second = r.getContext('-home-u-proj', 'ses_dev1')
+    expect(second).not.toEqual(first)
+    expect(second).toEqual(await fresh())
+    // rewritten in place, its time untouched: the bytes alone say so
+    const raw = new DatabaseSync(devDb.path)
+    raw.prepare('update part set data = ? where id = ?').run(JSON.stringify(tool('/home/u/proj/other.txt')), 'prt_d2')
+    raw.close()
+    const third = r.getContext('-home-u-proj', 'ses_dev1')
+    expect(third).not.toEqual(second)
+    expect(third).toEqual(await fresh())
   })
 
   it('a child whose first message is `build` is a continuation, listed as its own row', async () => {

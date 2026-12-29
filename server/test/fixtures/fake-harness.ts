@@ -3,14 +3,15 @@
 // field neutral code reads — caps, traits, providers, ui, fencePermission,
 // console — plus an in-memory reader (boot) and a chat engine (headless).
 // It brings no server hooks, so the console routes take console-open.ts's
-// generic path. harness-fake-engine.test.ts proves the server runs it with
+// generic path — except with `mintsIds`: an engine that names its own
+// sessions, its console born under a key that is never the id. harness-fake-engine.test.ts proves the server runs it with
 // no change in src; the conformance suite holds it to the same contract as
 // Claude Code and OpenCode (conformance/fake.fixture.ts).
 import { randomUUID } from 'node:crypto'
-import type { Harness, HarnessReader, HeadlessEngine, SessionRef } from '../../src/harnesses/contract.js'
+import type { Harness, HarnessReader, HeadlessEngine, ServerHookContext, SessionRef } from '../../src/harnesses/contract.js'
 import { RULE_RE, TOOL_MAP, type PermissionAction, type PermissionConfig } from '../../src/harnesses/fence-rules.js'
 import type { ChatEvent } from '../../src/chat-types.js'
-import type { SessionMeta } from '../../src/types.js'
+import type { Agent, SessionMeta } from '../../src/types.js'
 
 export const FAKE_T0 = 1776984076759
 
@@ -36,7 +37,16 @@ export class FakeReader implements HarnessReader {
     this.gone.add(id)
     return true
   }
-  watch(_onChange: (ref: SessionRef, kind: 'created' | 'updated' | 'removed') => void): () => void { return () => {} }
+  private onChange: (ref: SessionRef, kind: 'created' | 'updated' | 'removed') => void = () => {}
+  watch(onChange: (ref: SessionRef, kind: 'created' | 'updated' | 'removed') => void): () => void {
+    this.onChange = onChange
+    return () => { this.onChange = () => {} }
+  }
+  /** The engine wrote a session: listed and announced, as a watcher would. */
+  put(m: SessionMeta): void {
+    this.metas.set(m.id, m)
+    this.onChange({ folder: m.folder, id: m.id }, 'created')
+  }
 }
 
 export function fakeMeta(harness: string, id: string, over: Partial<SessionMeta> = {}): SessionMeta {
@@ -60,6 +70,10 @@ export interface FakeOptions {
   label?: string
   prefix?: string
   idDiscovery?: 'silos-chosen' | 'reported-by-plugin'
+  /** 'reported-by-plugin' WITH the hook that opens a new console: its key is
+   *  Silos' own, the test plays the plugin (terminals.bindNativeId). */
+  mintsIds?: boolean
+  reader?: FakeReader
 }
 
 export function makeFakeHarness(o: FakeOptions = {}): Harness {
@@ -75,13 +89,22 @@ export function makeFakeHarness(o: FakeOptions = {}): Harness {
     ui: { contextPercent: false, models: 'none', ownLogin: true, territoryFenced: true, territoryNote: null, settingsAbout: null, loginImport: null, providerExport: null, consoleColours: true, consoleColoursHint: null },
     fencePermission: (fence) => passThrough(fence),
     console: {
-      idDiscovery: o.idDiscovery ?? 'silos-chosen',
+      idDiscovery: o.idDiscovery ?? (o.mintsIds ? 'reported-by-plugin' : 'silos-chosen'),
       // born under an id it owns (console-open.ts genericOpenNew)
       newSessionId: () => `${prefix}${randomUUID()}`,
       command: (spec) => ['fake-cli', '--session', spec.key],
-      env: () => ({ FAKE_HOME: '/tmp/fake' }),
+      // what the launch tells the engine at start, where a test can read it
+      env: (spec) => ({ FAKE_HOME: '/tmp/fake', ...(spec.env.SILOS_SESSION_ID ? { FAKE_SERVES: spec.env.SILOS_SESSION_ID } : {}), ...(spec.append ? { FAKE_APPEND: spec.append } : {}) }),
     },
-    boot: () => ({ reader: new FakeReader(id, prefix, [fakeMeta(id, `${prefix}1`)]) }),
+    boot: () => ({ reader: o.reader ?? new FakeReader(id, prefix, [fakeMeta(id, `${prefix}1`)]) }),
+    ...(o.mintsIds ? {
+      server: (ctx: ServerHookContext) => ({
+        openNew: async (agent: Agent & { folder: string }) => {
+          const key = randomUUID()
+          return { code: 201, body: await ctx.helpers.terminals.ensureConsole({ cwd: agent.folder, key, agentId: agent.id, command: ['fake-cli'], harness: id }) }
+        },
+      }),
+    } : {}),
     // one text event, then done — the ChatEvent shapes a text turn has
     // (opencode-headless.test.ts); each emitted through hooks.emit, in order
     headless: (ctx): HeadlessEngine => ({

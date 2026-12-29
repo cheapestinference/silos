@@ -39,6 +39,8 @@ const others = [
   'plugin/skills/vault-secrets/SKILL.md',
   'plugin/README.md',
   'docs/product.md',
+  'docs/product/tasks.md',
+  ...readdirSync(fileURLToPath(new URL('../../docs/product/surfaces/', import.meta.url))).map((f) => `docs/product/surfaces/${f}`),
   'docs/standard/reference/task-mode.silo.json',
   'server/src/heartbeat-prompt.ts',
   'plugin/hooks/inbox.py',

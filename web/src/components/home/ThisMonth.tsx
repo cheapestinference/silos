@@ -23,9 +23,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useStore } from '../../store'
 import { api } from '../../lib/api'
+import { heldByArchive } from '../../lib/beat-home'
 import { orgProjects } from '../../lib/org'
 import { systemLanding } from '../../lib/system-house'
 import { diskUsed, fleetKinds, gbWords, monthDayWords, type Control, type DayCount, type SystemView, type Vitals } from '../../lib/vitals'
+import { agentNameIn } from '../../lib/agent-name'
 
 const POLL_MS = 5 * 60_000
 const SLOTS = 30
@@ -84,7 +86,7 @@ export function ThisMonth() {
   const today = vitals?.runs[vitals.runs.length - 1]?.date ?? localYmd(Date.now())
   const waiting = (!vitals && !failed.vitals) || (!system && !failed.system)
   const nothing = !vitals && !system
-  const nameOf = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   return (
     <section aria-label="This month" className="flex min-w-0 flex-col">
       <button
@@ -95,7 +97,7 @@ export function ThisMonth() {
       >
         <span className="flex items-baseline justify-between gap-3 border-b border-ink/80 pb-2.5 dark:border-ink/60">
           <span className="text-[15px] font-semibold text-ink">This month</span>
-          <span className="text-[13px] text-ink-2 group-hover/m:text-terracotta">System ›</span>
+          <span className="text-[13px] text-ink-2 group-hover/m:text-terracotta-strong">System ›</span>
         </span>
         {nothing ? (
           waiting ? (
@@ -126,7 +128,7 @@ export function ThisMonth() {
           fleet={vitals.fleet}
           nameOf={nameOf}
           projects={orgProjects(agents).length}
-          armed={automations.filter((a) => !a.paused && !a.autoPaused).length}
+          armed={automations.filter((a) => !a.paused && !a.autoPaused && !heldByArchive(agents, a.agentId)).length}
         />
       ) : null}
     </section>

@@ -90,8 +90,11 @@ export function approveBlockers(c: Pick<SiloConsequences, 'derived'>, chosen: re
   for (const e of c.derived.errors) out.push(`it no longer validates: ${e.message}`)
   // a kernel source's producer is the kernel itself: nobody to bind (installer.ts)
   // an edge-only silo has no producer role at all: nobody to bind
+  // a silo bound through the kernel (Task mode's protocol, an apps silo's
+  // keepers) may start with nobody bound — the server's approve takes zero
   if (
     chosen.length === 0 &&
+    !c.derived.bindsTo &&
     c.derived.producerRole !== null &&
     c.derived.producerRole !== undefined &&
     c.derived.producerRole !== 'any-agent' &&

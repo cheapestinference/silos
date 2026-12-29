@@ -133,6 +133,29 @@ describe('TranscriptAccumulator', () => {
     expect(acc.turnOpen).toBe(false)
   })
 
+  it('turnEndedAt: when the newest turn reached its end — one reply in several records is one end; an interruption, a receipt alone or a notice is none', () => {
+    const acc = new TranscriptAccumulator()
+    const at = (s: number) => new Date(Date.UTC(2026, 10, 2, 10, 0, s)).toISOString()
+    const rec = (role: string, s: number, text: string, more: object = {}) =>
+      JSON.stringify({ type: role, message: { role, content: [{ type: 'text', text }], ...more }, timestamp: at(s) })
+    const end = (s: number, id: string, model = 'example-model') => rec('assistant', s, 'done', { id, model, stop_reason: 'end_turn' })
+    acc.feedLines([
+      rec('user', 0, 'go'),
+      rec('assistant', 1, 'on it', { id: 'm0', stop_reason: 'tool_use' }),
+      rec('user', 2, '[Request interrupted by user]'),
+      end(3, 'mx', '<synthetic>'),
+    ])
+    expect(acc.turnEndedAt).toBeNull()
+    acc.feedLines([end(5, 'm1')])
+    const again = new TranscriptAccumulator(acc.state) // across the cache too
+    again.feedLines([end(6, 'm1')])
+    expect(again.turnEndedAt).toBe(Date.parse(at(5)))
+    again.feedLines([rec('user', 7, 'and now?')])
+    expect(again.turnEndedAt).toBe(Date.parse(at(5)))
+    again.feedLines([end(9, 'm2')]) // a turn the owner did not start ends the same way
+    expect(again.turnEndedAt).toBe(Date.parse(at(9)))
+  })
+
   it('toolSince: the ts of the last tool_use with no tool_result yet; cleared by the result, the receipt or an owner message', () => {
     const acc = new TranscriptAccumulator()
     const user = (t: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: 'go' }, timestamp: t })

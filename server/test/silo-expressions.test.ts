@@ -94,6 +94,8 @@ describe('the reference manifests: every expression parses and validates', () =>
         'task-mode.silo.json',
         'executions.silo.json',
         'system.silo.json',
+        'roam.silo.json',
+        'orca.silo.json',
       ]),
     )
     expect(all.length).toBeGreaterThanOrEqual(15)

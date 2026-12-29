@@ -53,6 +53,8 @@ const COPY = [
   'plugin-opencode/package.json',
   'plugin-opencode/README.md',
   'docs/standard',
+  // packages Silos ships for its apps' `add` step (bundled: server/src/apps/steps.ts BUNDLED_DIR)
+  'apps/roam/door',
   'LICENSE',
   'README.md',
 ]

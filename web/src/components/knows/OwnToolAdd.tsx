@@ -104,7 +104,9 @@ export function OwnToolAdd({ agent, onBack, onAdded }: { agent: AgentView; onBac
             onChange={(e) => setName(e.target.value)}
             className={`${field} mt-1 font-mono text-[12.5px]`}
           />
-          {name !== '' && !nameOk ? <span className="mt-1 block text-[11.5px] text-terracotta">A letter first, then letters, digits, - or _.</span> : null}
+          {name !== '' && !nameOk ? (
+            <span className="mt-1 block text-[11.5px] text-terracotta-strong">A letter first, then letters, digits, - or _.</span>
+          ) : null}
         </label>
         <div>
           <p id="own-tool-runs" className="text-[12px] text-ink-2">
@@ -206,13 +208,13 @@ export function OwnToolAdd({ agent, onBack, onAdded }: { agent: AgentView; onBac
           <button
             type="button"
             onClick={() => setSecrets([...secrets, { key: '', vault: '', bearer: runs === 'url' }])}
-            className="mt-1.5 inline-flex items-center gap-1 text-[12px] text-ink-2 hover:text-terracotta"
+            className="mt-1.5 inline-flex items-center gap-1 text-[12px] text-ink-2 hover:text-terracotta-strong"
           >
             <Plus size={11} aria-hidden="true" /> {runs === 'command' ? 'A variable from Secrets' : 'A header from Secrets'}
           </button>
         </div>
         {error ? (
-          <p role="alert" className="text-xs text-terracotta">
+          <p role="alert" className="text-xs text-terracotta-strong">
             {error}
           </p>
         ) : null}
@@ -221,7 +223,7 @@ export function OwnToolAdd({ agent, onBack, onAdded }: { agent: AgentView; onBac
             type="button"
             disabled={!canSave || saving}
             onClick={() => void save()}
-            className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
+            className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
           >
             {saving ? 'Adding…' : `Add to ${agent.name}`}
           </button>

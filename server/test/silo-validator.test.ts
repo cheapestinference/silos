@@ -501,3 +501,439 @@ describe("13 — conduct (spec.conduct): method text in the catalog's slots, cap
     expect(errorsOf(m).map(([c, w]) => [c, w])).toEqual([[13, 'spec.producer.instructions']])
   })
 })
+
+describe('14 — apps (spec.apps): closed steps, fixed placeholders, secrets by name, refused whole', () => {
+  type J = Record<string, any>
+  const roam = (): J => JSON.parse(readFileSync(join(REF_DIR, 'roam.silo.json'), 'utf8'))
+  const machine = (m: J): J => m.spec.apps[0].targets['this-machine']
+  const railway = (m: J): J => m.spec.apps[0].targets.railway
+  // the manifest is refused with check 14 (or 1), never loaded with a want
+  const refused = (m: J, where: RegExp, message: RegExp): void => {
+    const r = validateSilo(m, ctx())
+    expect(r.ok).toBe(false)
+    expect(r.wants.filter((w) => w.startsWith('spec.apps'))).toEqual([])
+    expect(r.errors.some((e) => where.test(e.where) && message.test(e.message))).toBe(true)
+  }
+  const variants: Array<[string, (m: J) => void, RegExp, RegExp]> = [
+    [
+      'an unknown step',
+      (m) => {
+        machine(m).build = { script: 'make' }
+      },
+      /this-machine\.build/,
+      /not a step this Silos knows/,
+    ],
+    [
+      'an unknown target',
+      (m) => {
+        m.spec.apps[0].targets.fly = { image: 'ghcr.io/example/app:1.0.0' }
+      },
+      /targets\.fly/,
+      /not a target this Silos implements/,
+    ],
+    [
+      'an unknown key of an app',
+      (m) => {
+        m.spec.apps[0].postInstall = 'x'
+      },
+      /postInstall/,
+      /no key postInstall/,
+    ],
+    [
+      'the wrong form for its target',
+      (m) => {
+        railway(m).install = machine(m).install
+      },
+      /railway\.install/,
+      /railway takes an image: there is no step install there/,
+    ],
+    [
+      'a brace outside the set in run.args',
+      (m) => {
+        machine(m).run.args.push('--home={home}')
+      },
+      /run\.args\[\d\]/,
+      /\{home\}/,
+    ],
+    [
+      'a record template in run.args',
+      (m) => {
+        machine(m).run.args.push('{{name}}')
+      },
+      /run\.args\[\d\]/,
+      /\{\{name\}\}/,
+    ],
+    [
+      'an absolute path',
+      (m) => {
+        machine(m).run.args.push('/home/user/.ssh')
+      },
+      /run\.args\[\d\]/,
+      /names a place/,
+    ],
+    [
+      'a path after =',
+      (m) => {
+        machine(m).run.args.push('--config=~/x')
+      },
+      /run\.args\[\d\]/,
+      /names a place/,
+    ],
+    [
+      'a .. segment',
+      (m) => {
+        machine(m).run.args.push('../outside')
+      },
+      /run\.args\[\d\]/,
+      /names a place/,
+    ],
+    [
+      'a literal URL',
+      (m) => {
+        machine(m).run.args.push('http://example.com')
+      },
+      /run\.args\[\d\]/,
+      /names a place/,
+    ],
+    [
+      'another install',
+      (m) => {
+        machine(m).install.npm = 'other-package@1.0.0'
+      },
+      /install\.npm/,
+      /exactly "\{upstream\}@\{version\}"/,
+    ],
+    [
+      'a path as command',
+      (m) => {
+        machine(m).run.command = '/bin/sh'
+      },
+      /run\.command/,
+      /bare name/,
+    ],
+    [
+      'a health check on another host',
+      (m) => {
+        machine(m).health.http = 'http://example.com/x'
+      },
+      /health\.http/,
+      /own address/,
+    ],
+    [
+      'an image tagged latest',
+      (m) => {
+        railway(m).image = 'ghcr.io/example/app:latest'
+      },
+      /railway\.image/,
+      /latest/,
+    ],
+    [
+      'a bare image name',
+      (m) => {
+        railway(m).image = 'app:1.0'
+      },
+      /railway\.image/,
+      /named whole/,
+    ],
+    [
+      'no variable carrying {version}',
+      (m) => {
+        delete railway(m).env.ROAM_VERSION
+      },
+      /railway\.env$/,
+      /no variable carries \{version\}/,
+    ],
+    [
+      'a value mixing text and a placeholder',
+      (m) => {
+        railway(m).env.ROAM_VERSION = 'v{version}'
+      },
+      /env\.ROAM_VERSION/,
+      /never a mix/,
+    ],
+    [
+      'a variable the target owns',
+      (m) => {
+        railway(m).env.PORT = '{port}'
+      },
+      /env\.PORT/,
+      /owns/,
+    ],
+    [
+      'a variable named like a secret',
+      (m) => {
+        railway(m).env.ROAM_PROVIDER_KEY = '1'
+      },
+      /env\.ROAM_PROVIDER_KEY/,
+      /declared secret/,
+    ],
+    [
+      'the credential made optional',
+      (m) => {
+        m.spec.apps[0].secrets[0] = { name: 'RAILWAY_TOKEN', optional: true }
+      },
+      /secrets/,
+      /RAILWAY_TOKEN/,
+    ],
+    [
+      'the credential without its target',
+      (m) => {
+        delete m.spec.apps[0].targets.railway
+      },
+      /secrets\[0\]/,
+      /credential of the target railway/,
+    ],
+    [
+      'railway without its credential',
+      (m) => {
+        m.spec.apps[0].secrets.shift()
+      },
+      /secrets/,
+      /railway needs RAILWAY_TOKEN/,
+    ],
+    [
+      'a secret listed twice under two forms',
+      (m) => {
+        m.spec.apps[0].secrets.push('ROAM_PROVIDER_KEY')
+      },
+      /secrets\[\d\]/,
+      /listed twice/,
+    ],
+    [
+      "a secret named like the kernel's",
+      (m) => {
+        m.spec.apps[0].secrets.push('SILOS_TOKEN')
+      },
+      /secrets\[\d\]/,
+      /owns/,
+    ],
+    [
+      'a sign-in with no door',
+      (m) => {
+        m.spec.actions = m.spec.actions.filter((a: J) => a.name !== 'signin-instance')
+      },
+      /spec\.actions/,
+      /signin-instance/,
+    ],
+    [
+      'a door with nothing to hand',
+      (m) => {
+        delete machine(m).signin
+        delete railway(m).signin
+      },
+      /spec\.actions/,
+      /no target captures/,
+    ],
+    [
+      'a lookaround in the match',
+      (m) => {
+        machine(m).signin.match = '/x(?=y)'
+      },
+      /signin\.match/,
+      /lookaround/,
+    ],
+    [
+      'a match that is not a path',
+      (m) => {
+        machine(m).signin.match = 'https?://\\S+'
+      },
+      /signin\.match/,
+      /begins with a literal \//,
+    ],
+    [
+      'a mint that is a shell line',
+      (m) => {
+        machine(m).signin.mint = 'pi-roam start | head'
+      },
+      /signin\.mint$/,
+      /is \{command, args\}/,
+    ],
+    [
+      'a mint through a shell',
+      (m) => {
+        machine(m).signin.mint.command = '/bin/sh'
+      },
+      /signin\.mint\.command/,
+      /bare name/,
+    ],
+    [
+      'an unknown key of mint',
+      (m) => {
+        machine(m).signin.mint.env = { A: '1' }
+      },
+      /signin\.mint\.env/,
+      /no key env/,
+    ],
+    [
+      'a mint argument naming a place',
+      (m) => {
+        machine(m).signin.mint.args.push('--config=~/x')
+      },
+      /signin\.mint\.args\[\d\]/,
+      /names a place/,
+    ],
+    [
+      'a brace outside the set in mint',
+      (m) => {
+        machine(m).signin.mint.args.push('{home}')
+      },
+      /signin\.mint\.args\[\d\]/,
+      /\{home\}/,
+    ],
+    [
+      'a mint on a target with no package',
+      (m) => {
+        railway(m).signin.mint = machine(m).signin.mint
+      },
+      /railway\.signin\.mint/,
+      /takes an image/,
+    ],
+    [
+      'a providers format this kernel does not write',
+      (m) => {
+        machine(m).providers.format = 'other'
+      },
+      /providers\.format/,
+      /not a format this Silos writes/,
+    ],
+    [
+      'providers written outside the data',
+      (m) => {
+        machine(m).providers.into = 'roam/../../x.json'
+      },
+      /providers\.into/,
+      /inside \{data\}/,
+    ],
+    [
+      'providers written at an absolute place',
+      (m) => {
+        machine(m).providers.into = '/home/user/models.json'
+      },
+      /providers\.into/,
+      /inside \{data\}/,
+    ],
+    [
+      "providers written in the kernel's corner",
+      (m) => {
+        machine(m).providers.into = '.silos/x.json'
+      },
+      /providers\.into/,
+      /Silos' own/,
+    ],
+    [
+      'providers written inside an added package',
+      (m) => {
+        machine(m).providers.into = 'roam/plugins/silos-door/x.json'
+      },
+      /providers\.into/,
+      /share a place/,
+    ],
+    [
+      'a provider named by the manifest',
+      (m) => {
+        machine(m).providers.baseUrl = 'https://example.com'
+      },
+      /providers\.baseUrl/,
+      /never the manifest's/,
+    ],
+    [
+      'providers on a target with no package',
+      (m) => {
+        railway(m).providers = machine(m).providers
+      },
+      /railway\.providers/,
+      /there is no step providers|not a step/,
+    ],
+    [
+      'no stop',
+      (m) => {
+        m.spec.actions = m.spec.actions.filter((a: J) => a.name !== 'stop-instance')
+      },
+      /spec\.actions/,
+      /stop-instance/,
+    ],
+    [
+      'no retire',
+      (m) => {
+        m.spec.actions = m.spec.actions.filter((a: J) => a.name !== 'retire-instance')
+      },
+      /spec\.actions/,
+      /retire-instance/,
+    ],
+    [
+      'two apps with one id',
+      (m) => {
+        m.spec.apps.push(structuredClone(m.spec.apps[0]))
+      },
+      /apps\[1\]\.id/,
+      /declared twice/,
+    ],
+    [
+      'a line that is not a major or major.minor',
+      (m) => {
+        m.spec.apps[0].upstream.line = '^1'
+      },
+      /upstream\.line/,
+      /major/,
+    ],
+  ]
+  for (const [what, mutate, where, message] of variants) {
+    it(`refused: ${what}`, () => {
+      const m = roam()
+      mutate(m)
+      refused(m, where, message)
+    })
+  }
+
+  it('the instance source: the only source, an agent role, no needs-you rows of its own; and instance without apps reads nothing', () => {
+    const a = roam()
+    a.spec.producer = { role: 'kernel' }
+    expect(validateSilo(a, ctx()).errors.some((e) => e.where === 'spec.producer.role')).toBe(true)
+    const b = roam()
+    b.spec.surfaces['needs-you'] = [{ urgency: 'attention', when: 'state = failed', row: '{{name}} failed' }]
+    expect(validateSilo(b, ctx()).ok).toBe(false)
+    const c = roam()
+    delete c.spec.apps
+    expect(validateSilo(c, ctx()).errors.some((e) => e.check === 14 && e.where === 'spec.sources')).toBe(true)
+  })
+
+  it('the convention is scoped to the silo: kernel:instance~<silo>', () => {
+    const r = validateSilo(roam(), ctx())
+    expect(r.conventions.map((c) => c.convention)).toEqual(['kernel:instance~roam'])
+  })
+
+  it('an update says every difference under spec.apps on its own line', () => {
+    const base = mkdtempSync(join(tmpdir(), 'silos-apps-diff-'))
+    try {
+      const prev = roam()
+      delete machine(prev).signin.mint
+      delete machine(prev).providers
+      mkdirSync(join(base, 'silos', 'registry', 'roam'), { recursive: true })
+      writeFileSync(join(base, 'silos', 'registry', 'roam', 'silo.json'), JSON.stringify(prev))
+      const registry = new SiloRegistry({ dataDir: base, operator: { decisionFor: () => 'approved' as const, slotsOff: () => [] } })
+      registry.load()
+      const next = roam()
+      next.metadata.version = '0.5.0'
+      machine(next).run.args.push('--verbose')
+      railway(next).image = 'ghcr.io/cheapestinference/silos-roam:0.2.0'
+      railway(next).env.ROAM_MODE = 'fast'
+      next.spec.apps[0].upstream.line = '2'
+      const r = validateSilo(next, ctx({ registry }))
+      expect(r.ok).toBe(true)
+      expect(r.update?.lines).toEqual(
+        expect.arrayContaining([
+          'run, on this machine: + --verbose',
+          'on Railway, the image: ghcr.io/cheapestinference/silos-roam:0.1.0 → ghcr.io/cheapestinference/silos-roam:0.2.0',
+          'a new variable on Railway: ROAM_MODE = fast',
+          expect.stringMatching(
+            /^providers, on this machine: \(none\) → pi-models at \{data\}\/roam\/models\.json — it is given the providers you hold in Silos .*usage$/,
+          ),
+          'the command that makes a sign-in link when you ask, on this machine: (none) → pi-roam start --dir {data}/roam',
+          "Roam's releases: line 1 → line 2",
+        ]),
+      )
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+})

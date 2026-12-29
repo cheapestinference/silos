@@ -91,6 +91,11 @@ export function metaOf(s: SessionRow, msgs: MessageRow[], parts: PartRow[], _opt
     const t = tokensOf(lastAssistant.data)
     meta.contextTokens = t.input + t.cacheRead
   }
+  const ender = msgs
+    .filter(isAssistant)
+    .filter((m) => m.data.finish === 'stop' && !m.data.error && m.data.summary !== true)
+    .at(-1)
+  if (ender) meta.turnEndedAt = ender.data.time?.completed ?? createdOf(ender)
   const last = msgs.at(-1)
   if (last) {
     meta.lastRole = last.data.role

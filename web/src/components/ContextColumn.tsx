@@ -3,9 +3,9 @@
 // ONLY if there's data: Needs you · Plan · Waiting · Links · Events · Files ·
 // Tools. (Where the conversation continues from lives in its header —
 // AgentPage's ContinuesFrom, one home.) Only visible from lg up —
-// below that (tablet and mobile alike, "always a tab" in the brief) access
-// is via AgentPage.tsx's (ConversationView) "Context" pill, never this
-// column itself (the same threshold Sidebar.tsx uses for its wide version).
+// below that (tablet and mobile alike) AgentPage does not mount it: what
+// waits on the owner is docked over the composer (WaitingDock.tsx, these same
+// blocks) and Knows opens from the "Context" pill (the same threshold Sidebar.tsx uses for its wide version).
 // From lg up it's PERMANENT (no title, no collapse control);
 // the pill only matters below lg, or with a persisted contextOpen=false. Context belongs
 // to the CONVERSATION — this column only mounts from ConversationView,
@@ -34,10 +34,11 @@ import { useHarness } from '../lib/harnesses'
 import { knownWindow, pastHalfWindow } from '../lib/context'
 import { useConversationWork } from './tasks/TaskBits'
 import { useTaskOpen } from './tasks/TaskMode'
-import { cannotRun } from '../lib/providers'
+import { cannotRun, lostChoiceText } from '../lib/providers'
 import { paceFraction, usageResetLabel, usageSentence, usageTone } from '../lib/plan-usage'
 import { noPriceWords, subagentTokens, tokenWords } from '../lib/usage'
 import { relTime } from '../lib/rel-time'
+import { ChangesReview } from './ChangesReview'
 import { capitalized } from '../lib/period'
 import { agentAtWork, backgroundWorking, closedByClient, isLive, lastTurnClosed, parkedWords, sessionSignal, shellRunning, toolInFlight } from '../lib/live'
 import { SessionDot } from './SessionDot'
@@ -72,6 +73,7 @@ import {
 import {
   automationsInScope,
   isEnded,
+  isPaused,
   MAX_ROWS_WIDE,
   nextRunIn,
   nextWiderScope,
@@ -86,6 +88,7 @@ import {
 } from '../lib/automations'
 import type {
   AgentView,
+  TurnChange,
   ProposalView,
   PlanUsage,
   Automation,
@@ -105,6 +108,7 @@ import { ConfirmButton } from './ConfirmButton'
 import { portsWords, processFacts, splitTail, STOP_PROCESS, SYSTEM_SILO } from '../lib/processes'
 import { missionLine } from '../lib/mission'
 import { countsAsLoaded } from '../lib/knows'
+import { agentNameIn, automationAgentName } from '../lib/agent-name'
 
 function timeSince(iso: string): string {
   const ms = Date.parse(iso)
@@ -142,6 +146,8 @@ function Block({
   // accent: an ACTIONABLE section (Needs you / Needs approval) — a terracotta
   // bar on the left + a terracotta label, so "something's waiting on you"
   // gains prominence over reference material (Files/Tools/…).
+  // Its note is a sentence, not a figure: where the block is narrow (a
+  // phone's dock, the column) it takes its own line whole, never cut.
   accent?: boolean
   // action: a control that rides in the header (the Knows block's "+") —
   // clicks on it must not fold the block.
@@ -149,19 +155,29 @@ function Block({
   children: ReactNode
 }) {
   return (
-    <details open={defaultOpen} className={`group border-b border-line ${accent ? 'border-l-2 border-l-terracotta' : ''}`}>
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:bg-panel [&::-webkit-details-marker]:hidden">
+    <details open={defaultOpen} className={`group border-b border-line ${accent ? '@container border-l-2 border-l-terracotta' : ''}`}>
+      <summary
+        className={`flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:bg-panel [&::-webkit-details-marker]:hidden ${accent && note !== undefined ? 'flex-wrap gap-y-0.5 @md:flex-nowrap' : ''}`}
+      >
         <ChevronRight
           size={13}
           aria-hidden="true"
           className={`shrink-0 transition-transform duration-150 group-open:rotate-90 ${accent ? 'text-terracotta' : 'text-ink-2'}`}
         />
-        <span className={`shrink-0 text-[11px] font-medium uppercase tracking-wider ${accent ? 'text-terracotta' : 'text-ink-2'}`}>{title}</span>
+        <span className={`shrink-0 text-[11px] font-medium uppercase tracking-wider ${accent ? 'text-terracotta-strong' : 'text-ink-2'}`}>{title}</span>
         {whose !== undefined ? <span className="-ml-1 min-w-0 truncate text-[11.5px] text-ink-3">· {whose}</span> : null}
         {/* a note rides BESIDE a count when both are given (Processes: its
             ports, quietly, then how many) — alone it takes the count's slot */}
-        {note !== undefined ? <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-ink-3">{note}</span> : null}
-        {count !== undefined ? <span className={`${note !== undefined ? 'ml-2' : 'ml-auto'} shrink-0 font-mono text-[11px] text-ink-2`}>{count}</span> : null}
+        {note !== undefined ? (
+          <span
+            className={`min-w-0 font-mono text-[10px] text-ink-3 ${accent ? 'order-last basis-full pl-[21px] @md:order-none @md:ml-auto @md:basis-auto @md:truncate @md:pl-0' : 'ml-auto truncate'}`}
+          >
+            {note}
+          </span>
+        ) : null}
+        {count !== undefined ? (
+          <span className={`${note === undefined ? 'ml-auto' : accent ? 'ml-auto @md:ml-2' : 'ml-2'} shrink-0 font-mono text-[11px] text-ink-2`}>{count}</span>
+        ) : null}
         {action ? (
           <span className={count === undefined && note === undefined ? 'ml-auto' : ''} onClick={(e) => e.preventDefault()}>
             {action}
@@ -176,7 +192,7 @@ function Block({
 // clicking an option asks the server first (POST …/answer); a chat turn
 // goes out through the composer's own flow (store.send) only when the
 // server says so.
-function NeedsYou({ pending, folder, id }: { pending: NonNullable<SessionContext['pending']>; folder: string; id: string }) {
+export function NeedsYou({ pending, folder, id }: { pending: NonNullable<SessionContext['pending']>; folder: string; id: string }) {
   const [busy, setBusy] = useState<number | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   // one action, the server picks the engine: a running console gets the
@@ -220,7 +236,7 @@ function NeedsYou({ pending, folder, id }: { pending: NonNullable<SessionContext
             type="button"
             disabled={busy !== null}
             onClick={() => void answer(i, o.label)}
-            className="rounded-lg border border-line px-2.5 py-1.5 text-left text-sm text-ink hover:border-terracotta hover:text-terracotta"
+            className="rounded-lg border border-line px-2.5 py-1.5 text-left text-sm text-ink hover:border-terracotta hover:text-terracotta-strong"
           >
             {o.label}
             {o.description ? <span className="block text-xs text-ink-2">{o.description}</span> : null}
@@ -289,7 +305,7 @@ function NeedsYouForm({ pending, folder, id }: { pending: NonNullable<SessionCon
                   aria-pressed={on}
                   disabled={sending}
                   onClick={() => toggle(qi, o.label, q.multiSelect === true)}
-                  className={`rounded-lg border px-2.5 py-1.5 text-left text-sm ${on ? 'border-terracotta text-terracotta' : 'border-line text-ink hover:border-terracotta hover:text-terracotta'}`}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left text-sm ${on ? 'border-terracotta text-terracotta-strong' : 'border-line text-ink hover:border-terracotta hover:text-terracotta-strong'}`}
                 >
                   {o.label}
                   {o.description ? <span className="block text-xs text-ink-2">{o.description}</span> : null}
@@ -315,7 +331,7 @@ function NeedsYouForm({ pending, folder, id }: { pending: NonNullable<SessionCon
 // as NeedsYou (cards with actions), but the source is automationsPending
 // (runs waiting_approval), not the turn's own context.pending. There can
 // be several at once (one per waiting automation).
-function AutomationApprovalsBlock({ pending, automations }: { pending: Run[]; automations: Automation[] }) {
+export function AutomationApprovalsBlock({ pending, automations }: { pending: Run[]; automations: Automation[] }) {
   const approveRun = useStore((s) => s.approveRun)
   const skipRun = useStore((s) => s.skipRun)
   return (
@@ -331,7 +347,7 @@ function AutomationApprovalsBlock({ pending, automations }: { pending: Run[]; au
                 <button
                   type="button"
                   onClick={() => void approveRun(r.id)}
-                  className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta"
+                  className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta-strong hover:border-terracotta"
                 >
                   Approve
                 </button>
@@ -360,7 +376,9 @@ function AutomationApprovalsBlock({ pending, automations }: { pending: Run[]; au
 // how it stops, what a failure does — and with that in front of the owner
 // it is «Approve» or «Approve and run» (its accept carries the hash of what
 // the card painted); «Review ›» still opens the editor to change it.
-function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }) {
+// `waitingOnly` (WaitingDock): only what waits on the owner — what trust
+// applied is the column's news, and what was just decided is said, then goes.
+export function ProposalsBlock({ sessionId, tick, waitingOnly = false }: { sessionId: string; tick: number; waitingOnly?: boolean }) {
   const changePage = useStore((s) => s.changePage)
   const automations = useStore((s) => s.automations)
   const [views, setViews] = useState<ProposalView[]>([])
@@ -390,9 +408,14 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
       cancelled = true
     }
   }, [sessionId, tick, again])
+  useEffect(() => {
+    if (!waitingOnly || said === null) return
+    const t = setTimeout(() => setSaid(null), 6000)
+    return () => clearTimeout(t)
+  }, [waitingOnly, said])
   // an applied automation deleted since is no longer this conversation's
   // work: the column drops it (its record stays in the proposals' history)
-  const shown = applied.filter((v) => v.kind !== 'automation' || (v.result !== undefined && automations.some((a) => a.id === v.result)))
+  const shown = waitingOnly ? [] : applied.filter((v) => v.kind !== 'automation' || (v.result !== undefined && automations.some((a) => a.id === v.result)))
   if (views.length === 0 && shown.length === 0 && said === null) return null
   const act = async (v: ProposalView, what: 'accept' | 'run' | 'dismiss'): Promise<void> => {
     setBusy(v.id)
@@ -467,7 +490,7 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
             ? 'suggests a command'
             : 'suggests'
   const primary =
-    'rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50'
+    'rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-[11px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50'
   const quiet = 'rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-ink-2 hover:text-ink disabled:opacity-50'
   return (
     <Block title="Proposed here" {...(views.length > 0 ? { count: views.length } : {})} accent={views.length > 0}>
@@ -495,8 +518,8 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
               data-testid={`column-proposal-applied-${v.id}`}
             >
               <span className="flex items-baseline gap-1 text-xs">
-                <span className="min-w-0 flex-1 truncate text-ink group-hover/applied:text-terracotta">{v.words.title}</span>
-                <span aria-hidden="true" className="shrink-0 text-ink-3 group-hover/applied:text-terracotta">
+                <span className="min-w-0 flex-1 truncate text-ink group-hover/applied:text-terracotta-strong">{v.words.title}</span>
+                <span aria-hidden="true" className="shrink-0 text-ink-3 group-hover/applied:text-terracotta-strong">
                   ›
                 </span>
               </span>
@@ -520,7 +543,7 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
                 {v.words.skillOf ? <span className="text-ink-2"> — in {v.words.skillOf}</span> : null}
               </p>
               <p className="text-xs italic text-ink-2">“{v.reason}”</p>
-              {v.words.crosses ? <p className="text-xs text-terracotta/90">Reaches outside its projects: {v.words.crosses}</p> : null}
+              {v.words.crosses ? <p className="text-xs text-terracotta-strong">Reaches outside its projects: {v.words.crosses}</p> : null}
               {/* a command folds to its one line (what runs); the rest —
                   where, how it stops, what a failure does — one tap away */}
               {command && open !== v.id && v.words.command?.runs ? (
@@ -567,14 +590,14 @@ function ProposalsBlock({ sessionId, tick }: { sessionId: string; tick: number }
                     type="button"
                     onClick={() => setOpen((o) => (o === v.id ? null : v.id))}
                     aria-expanded={open === v.id}
-                    className="ml-auto text-[11px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                    className="ml-auto text-[11px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                   >
                     {open === v.id ? 'Hide' : command ? 'Details' : 'Read it all'}
                   </button>
                 }
               </div>
               {error?.id === v.id ? (
-                <p className="mt-1 text-xs text-terracotta" role="alert">
+                <p className="mt-1 text-xs text-terracotta-strong" role="alert">
                   {error?.text}
                 </p>
               ) : null}
@@ -724,7 +747,7 @@ function AutomationRow({
               type="button"
               onClick={() => showAutomation(a.id)}
               title={a.name}
-              className={`line-clamp-2 min-w-0 break-words text-left text-[13px] leading-snug hover:text-terracotta ${active ? 'text-ink' : 'text-ink-2'}`}
+              className={`line-clamp-2 min-w-0 break-words text-left text-[13px] leading-snug hover:text-terracotta-strong ${active ? 'text-ink' : 'text-ink-2'}`}
             >
               {a.name}
             </button>
@@ -733,9 +756,9 @@ function AutomationRow({
             <button
               type="button"
               onClick={() => (done ? void runNowAutomation(a.id) : onToggle(a))}
-              className="shrink-0 rounded-md border border-line px-1.5 py-px text-[10px] text-ink-2 opacity-0 transition-opacity hover:border-terracotta hover:text-terracotta focus-visible:opacity-100 group-hover/auto:opacity-100"
+              className="shrink-0 rounded-md border border-line px-1.5 py-px text-[10px] text-ink-2 opacity-0 transition-opacity hover:border-terracotta hover:text-terracotta-strong focus-visible:opacity-100 group-hover/auto:opacity-100"
             >
-              {done ? 'Run again' : a.paused ? 'Resume' : 'Pause'}
+              {done ? 'Run again' : isPaused(a) ? 'Resume' : 'Pause'}
             </button>
           </div>
           <div className="text-[11px] text-ink-2">
@@ -744,7 +767,7 @@ function AutomationRow({
                 {agentLabel} ·{' '}
               </span>
             ) : null}
-            {live ? <span className="text-terracotta">running now · </span> : done ? 'ended · ' : a.paused || a.autoPaused ? 'paused · ' : ''}
+            {live ? <span className="text-terracotta-strong">running now · </span> : done ? 'ended · ' : isPaused(a) ? 'paused · ' : ''}
             {triggerSummary(a.trigger)}
             {next ? (
               <>
@@ -774,10 +797,10 @@ function AutomationRow({
               <span>never ran</span>
             )}
           </div>
-          {own === 'thread' ? <div className="text-[10px] text-terracotta/80">runs in this thread</div> : null}
-          {own === 'run' ? <div className="text-[10px] text-terracotta/80">produced this conversation</div> : null}
+          {own === 'thread' ? <div className="text-[10px] text-terracotta-strong">runs in this thread</div> : null}
+          {own === 'run' ? <div className="text-[10px] text-terracotta-strong">produced this conversation</div> : null}
           {own === 'authored' ? (
-            <div className="text-[10px] text-terracotta/80">
+            <div className="text-[10px] text-terracotta-strong">
               {a.proposedIn !== undefined ? 'proposed in this conversation' : 'created in this conversation'}
             </div>
           ) : null}
@@ -849,7 +872,7 @@ function ScopeMenu({
           e.preventDefault()
           setOpen((v) => !v)
         }}
-        className="rounded-md border border-line px-1.5 py-px text-[10px] normal-case tracking-normal text-ink-2 hover:border-terracotta hover:text-terracotta"
+        className="rounded-md border border-line px-1.5 py-px text-[10px] normal-case tracking-normal text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
       >
         {SCOPE_LABEL[scope]}
       </button>
@@ -869,7 +892,7 @@ function ScopeMenu({
                 setOpen(false)
                 onPick(s)
               }}
-              className={`px-3 py-1 text-left text-xs normal-case tracking-normal hover:bg-canvas focus-visible:bg-canvas ${s === scope ? 'text-terracotta' : 'text-ink'}`}
+              className={`px-3 py-1 text-left text-xs normal-case tracking-normal hover:bg-canvas focus-visible:bg-canvas ${s === scope ? 'text-terracotta-strong' : 'text-ink'}`}
             >
               {SCOPE_LABEL[s]}
             </button>
@@ -927,7 +950,7 @@ function AutomationsBlock({
   const labelOf = (a: Automation): string | undefined => {
     if (!mixesAgents) return undefined
     const ag = agents.find((x) => x.id === a.agentId)
-    if (!ag) return a.agentId
+    if (!ag) return automationAgentName(a, agents)
     return ag.id === MASTER_ID ? '✳ Anywhere' : `${ag.emoji} ${ag.name}`
   }
   // the rest live on the Automations page — narrowed to this agent at its radius
@@ -973,7 +996,7 @@ function AutomationsBlock({
         </p>
       )}
       {capped ? (
-        <button type="button" onClick={seeAll} data-testid="automations-see-all" className="mt-1 text-[11px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={seeAll} data-testid="automations-see-all" className="mt-1 text-[11px] text-ink-2 hover:text-terracotta-strong">
           +{rows.length - shown.length} more · all {rows.length} in Automations ›
         </button>
       ) : null}
@@ -983,7 +1006,7 @@ function AutomationsBlock({
           type="button"
           onClick={() => onScope(hidden.scope)}
           data-testid="automations-wider"
-          className="mt-1 block text-[11px] text-ink-2 hover:text-terracotta"
+          className="mt-1 block text-[11px] text-ink-2 hover:text-terracotta-strong"
         >
           +{hidden.extra} {hidden.scope === 'all' ? 'everywhere' : `in ${SCOPE_LABEL[hidden.scope]}`}
           {hidden.armed > 0 ? ` · ${hidden.armed} armed` : ''}
@@ -1208,7 +1231,7 @@ function ExecutionBlock({
         if (i > 0)
           useStore.getState().changePage({ kind: 'task', plan: task.key.slice(0, i), task: task.key.slice(i + '/tasks/'.length), ...conversationOrigin() })
       }}
-      className="mb-1 block px-1 text-left text-[11px] text-ink-2 hover:text-terracotta"
+      className="mb-1 block px-1 text-left text-[11px] text-ink-2 hover:text-terracotta-strong"
       title="Open the task this execution hangs from"
     >
       for <span className="font-mono text-[10.5px]">{task.ref}</span> ›
@@ -1269,7 +1292,9 @@ function ExecutionBlock({
               <span aria-hidden="true" className={s.live ? 'live-phase text-terracotta' : 'text-ink-3'}>
                 {s.live ? '●' : '✓'}
               </span>
-              <span className={s.live ? 'text-ink group-hover/step:text-terracotta' : 'text-ink-2 group-hover/step:text-terracotta'}>{stepWord(s)}</span>
+              <span className={s.live ? 'text-ink group-hover/step:text-terracotta-strong' : 'text-ink-2 group-hover/step:text-terracotta-strong'}>
+                {stepWord(s)}
+              </span>
               {s.kin.length > 0 ? (
                 <span className="font-mono text-[10px] text-ink-3" title={`${s.kin.length} subagent${s.kin.length === 1 ? '' : 's'} inside`}>
                   +{s.kin.length}
@@ -1504,7 +1529,7 @@ function ProcessesBlock({
                   type="button"
                   onClick={() => changePage({ kind: 'silo', id: SYSTEM_SILO, recordKey: p.key })}
                   title={typeof p.processes === 'number' && p.processes > 1 ? `${p.command}\n${p.processes} processes` : p.command}
-                  className={`flex min-w-0 flex-1 items-baseline text-left font-mono text-[11.5px] leading-snug ${words ? 'text-ink-3' : 'text-ink'} hover:text-terracotta`}
+                  className={`flex min-w-0 flex-1 items-baseline text-left font-mono text-[11.5px] leading-snug ${words ? 'text-ink-3' : 'text-ink'} hover:text-terracotta-strong`}
                 >
                   <span className="min-w-0 truncate">{head}</span>
                   {tail ? <span className="shrink-0 whitespace-pre">{` ${tail}`}</span> : null}
@@ -1512,7 +1537,7 @@ function ProcessesBlock({
                 {busy === p.id && !words ? (
                   // from the confirm until the answer: said at rest, never clickable
                   // (the answer's words then take the row until a read drops it)
-                  <span role="status" data-testid="process-stopping" className="shrink-0 text-[11px] text-terracotta motion-safe:animate-pulse">
+                  <span role="status" data-testid="process-stopping" className="shrink-0 text-[11px] text-terracotta-strong motion-safe:animate-pulse">
                     Stopping…
                   </span>
                 ) : p.stoppable && !words ? (
@@ -1521,15 +1546,15 @@ function ProcessesBlock({
                     disabled={busy !== null}
                     ariaLabel={`Stop ${p.command}`}
                     confirmLabel="Stop it?"
-                    className="shrink-0 text-[11px] text-ink-3 opacity-60 underline-offset-2 hover:text-terracotta hover:underline group-hover/p:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
-                    armedClassName="shrink-0 text-[11px] font-medium text-terracotta"
+                    className="shrink-0 text-[11px] text-ink-3 opacity-60 underline-offset-2 hover:text-terracotta-strong hover:underline group-hover/p:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                    armedClassName="shrink-0 text-[11px] font-medium text-terracotta-strong"
                   >
                     Stop
                   </ConfirmButton>
                 ) : null}
               </div>
               {words ? (
-                <p role="status" className={`mt-0.5 text-[11px] leading-snug ${words.failed ? 'text-terracotta' : 'text-ink-2'}`}>
+                <p role="status" className={`mt-0.5 text-[11px] leading-snug ${words.failed ? 'text-terracotta-strong' : 'text-ink-2'}`}>
                   {words.words}
                 </p>
               ) : (
@@ -1552,7 +1577,7 @@ function ProcessesBlock({
         <button
           type="button"
           onClick={() => changePage({ kind: 'silo', id: SYSTEM_SILO })}
-          className="font-mono text-[10.5px] text-ink-3 underline-offset-2 hover:text-terracotta hover:underline"
+          className="font-mono text-[10.5px] text-ink-3 underline-offset-2 hover:text-terracotta-strong hover:underline"
         >
           System ›
         </button>
@@ -1616,7 +1641,7 @@ function TasksBlock({
                     key={s.id}
                     type="button"
                     onClick={() => onOpenSubagent(s)}
-                    className="mt-0.5 flex w-full items-center gap-1.5 pl-5 text-left text-xs text-ink-2 hover:text-terracotta"
+                    className="mt-0.5 flex w-full items-center gap-1.5 pl-5 text-left text-xs text-ink-2 hover:text-terracotta-strong"
                   >
                     {body}
                   </button>
@@ -1657,7 +1682,7 @@ function OutboundBlock({ outbound, ctxAgents }: { outbound: NonNullable<SessionC
   // an agent message names a Silos agent (its id); a session wait names a session or
   // a subagent (a hex id the context's own agents can word)
   const who = (o: NonNullable<SessionContext['outbound']>[number]): string =>
-    o.kind === 'message' ? (agents.find((a) => a.id === o.to)?.name ?? o.to) : (ctxAgents.find((a) => a.id === o.to)?.description ?? o.to)
+    o.kind === 'message' ? agentNameIn(agents, o.to) : (ctxAgents.find((a) => a.id === o.to)?.description ?? o.to)
   // open waits first, then the agent messages; newest first within each
   const rows = [...outbound].sort((x, y) => (x.kind === y.kind ? Date.parse(y.since || '0') - Date.parse(x.since || '0') : x.kind === 'session' ? -1 : 1))
   return (
@@ -1698,6 +1723,60 @@ function OutboundBlock({ outbound, ctxAgents }: { outbound: NonNullable<SessionC
   )
 }
 
+// What each turn changed in the conversation's folder (server
+// turn-changes.ts): the turns that changed something, newest first; a row
+// opens that turn's review (ChangesReview). Read when the conversation
+// opens and again whenever its transcript moves (`stamp`: a turn just ended).
+function ChangesBlock({ folder, id, stamp }: { folder: string; id: string; stamp: number }) {
+  const [rows, setRows] = useState<TurnChange[]>([])
+  const [open, setOpen] = useState<TurnChange | null>(null)
+  const [all, setAll] = useState(false)
+  useEffect(() => {
+    let alive = true
+    Promise.resolve(api.changes(folder, id))
+      .then((r) => {
+        if (alive) setRows(r ?? [])
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [folder, id, stamp])
+  if (rows.length === 0) return null
+  const newest = [...rows].reverse()
+  const shown = all ? newest : newest.slice(0, 5)
+  return (
+    <Block title="Changes" count={rows.length} note="in the folder, per turn">
+      <ul className="space-y-0.5 text-[13px]">
+        {shown.map((c) => (
+          <li key={c.key}>
+            <button
+              type="button"
+              onClick={() => setOpen(c)}
+              data-testid="turn-change"
+              className="flex w-full items-baseline gap-2 rounded-md px-1 py-0.5 text-left hover:bg-panel"
+            >
+              <span className="min-w-0 flex-1 truncate text-ink">
+                {c.files} {c.files === 1 ? 'file' : 'files'}
+              </span>
+              <span className="shrink-0 font-mono text-[11px]">
+                <span className="text-emerald-600">+{c.additions}</span> <span className="text-rose-600">−{c.deletions}</span>
+              </span>
+              <span className="w-14 shrink-0 text-right text-[11px] text-ink-3">{relTime(c.endAt)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {newest.length > shown.length ? (
+        <button type="button" onClick={() => setAll(true)} className="mt-1 px-1 text-[11px] text-ink-2 hover:text-terracotta-strong">
+          Show all {newest.length}
+        </button>
+      ) : null}
+      {open ? <ChangesReview folder={folder} id={id} change={open} onClose={() => setOpen(null)} /> : null}
+    </Block>
+  )
+}
+
 function PublishedBlock({ artifacts }: { artifacts: SessionContext['links']['artifacts'] }) {
   const byUrl = new Map<string, SessionContext['links']['artifacts'][number]>()
   for (const a of artifacts) byUrl.set(a.url, a) // last write wins = the latest republish
@@ -1711,7 +1790,13 @@ function PublishedBlock({ artifacts }: { artifacts: SessionContext['links']['art
             {/* an explicit noopener, the same criterion as ArtifactsBlock/⌘K
                 — noreferrer alone already implies it in current browsers,
                 but the belt-and-suspenders gets written out in full. */}
-            <a href={a.url} target="_blank" rel="noopener noreferrer" title={a.url} className="block truncate text-[13px] text-terracotta hover:underline">
+            <a
+              href={a.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={a.url}
+              className="block truncate text-[13px] text-terracotta-strong hover:underline"
+            >
               {a.title ?? baseName(a.path)}
             </a>
             {a.title ? <div className="truncate font-mono text-[10px] text-ink-3">{baseName(a.path)}</div> : null}
@@ -1794,7 +1879,7 @@ function UsedBlock({
         <ul className="space-y-1 px-1 text-xs">
           {links.prs.map((pr) => (
             <li key={pr.url} className="truncate">
-              <a href={pr.url} target="_blank" rel="noreferrer" className="text-terracotta hover:underline">
+              <a href={pr.url} target="_blank" rel="noreferrer" className="text-terracotta-strong hover:underline">
                 #{pr.number} {pr.repo}
               </a>
             </li>
@@ -1874,7 +1959,7 @@ function UsedFileRow({ file: f, cwd, onOpenFile }: { file: SessionContext['files
       title={door.path}
       className="group/f flex w-full items-center justify-between gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-panel"
     >
-      <span className="min-w-0 flex-1 truncate font-mono text-ink-2 group-hover/f:text-terracotta">{baseName(f.path)}</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-ink-2 group-hover/f:text-terracotta-strong">{baseName(f.path)}</span>
       <span className="shrink-0 font-mono text-ink-3">{how}</span>
     </button>
   )
@@ -1895,7 +1980,7 @@ function UsedList<T>({ items, keyOf, render }: { items: T[]; keyOf: (item: T, i:
           type="button"
           aria-expanded={all}
           onClick={() => setAll((v) => !v)}
-          className="mt-1 px-1 text-[11px] font-medium text-ink-2 hover:text-terracotta"
+          className="mt-1 px-1 text-[11px] font-medium text-ink-2 hover:text-terracotta-strong"
         >
           {all ? 'Show less' : `Show all ${items.length}`}
         </button>
@@ -2018,7 +2103,7 @@ function ChipTerminal() {
       onClick={() => {
         if (!terminalOpen) toggleTerminalPanel()
       }}
-      className="mx-3 mt-3 flex w-fit items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+      className="mx-3 mt-3 flex w-fit items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
     >
       <Pulse />
       Terminal · running
@@ -2095,31 +2180,62 @@ export function useRunsOn(agent: AgentView): {
   return { runsOn, pinnedHere, pinnedMark, live, pinned, pinnedModel }
 }
 
-function RunsOnLine({ agent }: { agent: AgentView }) {
+// Why this conversation will not run, or runs on something nobody chose, in
+// the provider's own words; null when it runs as chosen.
+function useRunTrouble(agent: AgentView): { text: string; notAsChosen: boolean } | null {
   const providers = useStore((s) => s.providers)
-  const { runsOn, pinnedMark, pinned, pinnedModel } = useRunsOn(agent)
-  const diverted = agent.onFallback !== undefined && runsOn.endsWith('(fallback)')
-  // the conversation cannot run (the provider's own words: a refused turn,
-  // a key that is missing) → the line IS the alert, and a click opens the
-  // "Run on…" panel to fix it right here (ProviderPanel)
+  const pinned = useStore((s) => (s.selected ? s.convPrefs.provider : s.pendingConvPrefs.provider) ?? null)
+  const pinnedModel = useStore((s) => (s.selected ? s.convPrefs.model : s.pendingConvPrefs.model) ?? null)
   const turns = useStore((s) => s.detail?.turns)
+  // the conversation's engine (else the agent's), when its own login is empty
+  const engine = useHarness(useStore((s) => s.detail?.meta.harness) ?? agent.framework)
+  const emptyOwnLogin = useStore((s) => s.ownLoginEmpty.includes(engine.id)) ? engine.label : null
+  // what the server's launches drop: this conversation's answer; for a new
+  // one its agent's, until a pick is made here
+  const conversationLost = useStore((s) => s.detail?.lostChoice ?? null)
+  const isNew = useStore((s) => s.selected === null)
+  const lost = !isNew ? conversationLost : pinned === null && pinnedModel === null ? (agent.lostChoice ?? null) : null
+  const raw = cannotRun(turns ? { turns } : null, providers, pinned ?? agent.provider, pinnedModel ?? agent.model ?? null, emptyOwnLogin, lost)
+  // a dropped choice still runs (the machine's login, or the key's first
+  // model): it is said as such, not as a turn that cannot start
+  return raw === null ? null : { text: humanizeProviderIds(raw, providers), notAsChosen: lost != null && raw === lostChoiceText(lost) }
+}
+
+// The alert itself, and its own fix: a click opens the "Run on…" panel
+// (ProviderPanel). In the column it takes the runs-on line's place; where the
+// column is not on screen it is docked over the composer (WaitingDock).
+// Nothing at all while the conversation runs as chosen.
+export function RunAlert({ agent, className = '' }: { agent: AgentView; className?: string }) {
+  const trouble = useRunTrouble(agent)
   const openProviderPanel = useStore((s) => s.openProviderPanel)
-  const blockedRaw = cannotRun(turns ? { turns } : null, providers, pinned ?? agent.provider, pinnedModel ?? agent.model ?? null)
-  const blocked = blockedRaw === null ? null : humanizeProviderIds(blockedRaw, providers)
+  if (!trouble) return null
+  return (
+    <button
+      type="button"
+      onClick={() => openProviderPanel(trouble.text)}
+      data-panel-owned="run-on"
+      title={`${trouble.text} — pick another login or paste a key`}
+      className={`flex min-w-0 items-start gap-1.5 text-left font-mono text-[11px] leading-snug text-terracotta-strong hover:underline ${className}`}
+    >
+      <TriangleAlert size={12} aria-hidden="true" className="mt-px shrink-0" />
+      <span className="min-w-0 flex-1 break-words">
+        {trouble.notAsChosen ? 'Not as chosen' : <>Can&rsquo;t run</>} · {trouble.text}
+      </span>
+      <span className="shrink-0 font-medium">Fix ›</span>
+    </button>
+  )
+}
+
+function RunsOnLine({ agent }: { agent: AgentView }) {
+  const { runsOn, pinnedMark } = useRunsOn(agent)
+  const diverted = agent.onFallback !== undefined && runsOn.endsWith('(fallback)')
+  const openProviderPanel = useStore((s) => s.openProviderPanel)
+  // the conversation cannot run → the line IS the alert
+  const blocked = useRunTrouble(agent) !== null
   return (
     <div className="flex items-center gap-1.5 pl-6">
-      {blocked !== null ? (
-        <button
-          type="button"
-          onClick={() => openProviderPanel(blocked)}
-          data-panel-owned="run-on"
-          title={`${blocked} — pick another login or paste a key`}
-          className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md text-left font-mono text-[11px] leading-snug text-terracotta hover:underline"
-        >
-          <TriangleAlert size={12} aria-hidden="true" className="mt-px shrink-0" />
-          <span className="min-w-0 flex-1 break-words">Can&rsquo;t run · {blocked}</span>
-          <span className="shrink-0 font-medium">Fix ›</span>
-        </button>
+      {blocked ? (
+        <RunAlert agent={agent} className="flex-1 rounded-md" />
       ) : (
         // the line IS the control: a click opens "Run on…" — account and
         // model for this conversation, in chat and in console mode alike
@@ -2188,7 +2304,7 @@ const USAGE_FILL: Record<ReturnType<typeof usageTone>, string> = {
 const USAGE_TEXT: Record<ReturnType<typeof usageTone>, string> = {
   calm: 'text-ink-2',
   warn: 'text-amber-700 dark:text-amber-400',
-  out: 'text-terracotta',
+  out: 'text-terracotta-strong',
 }
 
 function PlanUsageBars({ agent }: { agent: AgentView }) {
@@ -2317,19 +2433,22 @@ function fmtBytes(n: number): string {
 // Per-model breakdown lives in the tooltip; a model without a price row is
 // NAMED («no price for claude-fable-5-2», one wording with Usage) and its
 // dollars are never shown as $0. No usage = no line (never an invented $0). A
-// plan-priced conversation (OpenCode on a coding plan: every message
-// reported $0 — a subscription paid, it was not free) says the tokens and
-// "plan-priced" where the dollars would be, same size, same ink.
+// plan-priced conversation (OpenCode or Pi on a plan: every message reported
+// $0 — a subscription paid, it was not free) says the tokens and what they
+// would cost at API price; "plan-priced" stands there only while the server
+// has no price list at all.
 function CostLine() {
   const cost = useStore((s) => s.detail?.context?.cost ?? null)
   if (!cost) return null
   const tokensIn = (m: (typeof cost.byModel)[number]) => m.inputTokens + m.cacheCreationTokens + m.cacheReadTokens
-  const noPrice = !cost.planPriced && cost.unknownModels ? (cost.unpricedModels ?? []) : []
+  const noPrice = cost.unknownModels ? (cost.unpricedModels ?? []) : []
   const isUnpriced = (model: string) => noPrice.includes(model)
+  // a plan's conversation nothing priced: no list on the server yet
+  const planOnly = cost.planPriced && cost.totalUsd === 0 && !cost.unknownModels
   const tip = cost.byModel
     .map(
       (m) =>
-        `${isUnpriced(m.model) ? noPriceWords([m.model]) : `${m.model}${cost.planPriced ? '' : ` $${m.usd.toFixed(2)}`}`} — ${fmtTokens(tokensIn(m))} in · ${fmtTokens(m.outputTokens)} out`,
+        `${isUnpriced(m.model) ? noPriceWords([m.model]) : `${m.model}${planOnly ? '' : ` $${m.usd.toFixed(2)}`}`} — ${fmtTokens(tokensIn(m))} in · ${fmtTokens(m.outputTokens)} out`,
     )
     .join('\n')
   const sumIn = cost.byModel.reduce((n, m) => n + tokensIn(m), 0)
@@ -2339,10 +2458,9 @@ function CostLine() {
   return (
     <div className="flex items-center gap-1.5 pl-6" title={tip || undefined}>
       <span className="min-w-0 flex-1 font-mono text-[11px] leading-snug text-ink-3">
-        {cost.planPriced
-          ? sumIn + sumOut > 0
-            ? `${fmtTokens(sumIn)} in · ${fmtTokens(sumOut)} out · plan-priced`
-            : 'plan-priced'
+        {cost.planPriced && sumIn + sumOut > 0 ? `${fmtTokens(sumIn)} in · ${fmtTokens(sumOut)} out · ` : ''}
+        {planOnly
+          ? 'plan-priced'
           : cost.unknownModels
             ? somePriced
               ? `~$${cost.totalUsd.toFixed(2)} · API price · ${noPriceWords(noPrice)}`
@@ -2609,7 +2727,7 @@ export function KnowsBlock({ agent, here }: { agent: AgentView; here?: KnowsHere
             />
           ) : null}
           {src.catalog && src.catalog.some(countsAsLoaded) ? (
-            <KnowsRow kind="Skills" summary={`${src.catalog.filter(countsAsLoaded).length} it can use`} empty="" onOpen={() => openDossier('skills')} />
+            <KnowsRow kind="Skills" summary={`${src.catalog.filter(countsAsLoaded).length} load`} empty="" onOpen={() => openDossier('skills')} />
           ) : null}
           {/* the agent's servers that do not depend on the login (project ·
             your machine); a conversation's claude.ai connectors are said in
@@ -2658,7 +2776,7 @@ export function KnowsBlock({ agent, here }: { agent: AgentView; here?: KnowsHere
             dismissKnowsToast()
             openKnows(knowsToast.kind, { openItem: knowsToast.name, openScope: knowsToast.scope })
           }}
-          className="modal-pop mt-2 block w-full truncate rounded-md border border-line bg-panel px-2 py-1 text-left text-[11px] text-ink hover:border-terracotta hover:text-terracotta"
+          className="modal-pop mt-2 block w-full truncate rounded-md border border-line bg-panel px-2 py-1 text-left text-[11px] text-ink hover:border-terracotta hover:text-terracotta-strong"
         >
           {knowsToast.action === 'removed' ? '−' : '+'} {knowsToast.kind} · {knowsToast.name}
         </button>
@@ -2901,13 +3019,13 @@ function TeamPlanBlock({
           </span>
           <span
             {...(inPlayLine ? { 'data-testid': 'team-plan-title' } : {})}
-            className="min-w-0 flex-1 truncate text-[12.5px] text-ink group-hover/k:text-terracotta"
+            className="min-w-0 flex-1 truncate text-[12.5px] text-ink group-hover/k:text-terracotta-strong"
           >
             {planHeading(p.plan.title, p.path)}
           </span>
           <ChevronRight size={12} aria-hidden="true" className="shrink-0 self-center text-ink-3 group-hover/k:text-terracotta" />
         </span>
-        {facts ? <span className={`block truncate pl-0.5 font-mono text-[10.5px] ${onYou(p) ? 'text-terracotta' : 'text-ink-3'}`}>{facts}</span> : null}
+        {facts ? <span className={`block truncate pl-0.5 font-mono text-[10.5px] ${onYou(p) ? 'text-terracotta-strong' : 'text-ink-3'}`}>{facts}</span> : null}
       </button>
     )
   }
@@ -2930,7 +3048,7 @@ function TeamPlanBlock({
             onClick={() => openTask(t)}
             className={`${ROW_BUTTON} flex items-baseline gap-2`}
           >
-            <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink group-hover/k:text-terracotta">
+            <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink group-hover/k:text-terracotta-strong">
               <span className="font-mono text-[10.5px] text-ink-3">{t.view?.label ?? t.ref}</span> · {t.title}
             </span>
             <span className="shrink-0 font-mono text-[10px] text-ink-3">no plan</span>
@@ -2954,7 +3072,7 @@ function TeamPlanBlock({
             className={`${ROW_BUTTON} flex items-baseline gap-1.5 text-[11px] text-ink-3`}
           >
             <span className="text-emerald-600 dark:text-emerald-400">✓</span>
-            <span className="group-hover/k:text-terracotta">{done.length} finished</span>
+            <span className="group-hover/k:text-terracotta-strong">{done.length} finished</span>
             <ChevronRight size={11} aria-hidden="true" className="self-center group-hover/k:text-terracotta" />
           </button>
         ) : null}
@@ -2994,7 +3112,7 @@ function OutgrewLine({ meta, agentName }: { meta: SessionView; agentName: string
           type="button"
           disabled={opener.o.state === 'opening'}
           onClick={() => void opener.go('console', lead.key, meta.id)}
-          className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta disabled:opacity-60"
+          className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong disabled:opacity-60"
         >
           Continue in a new conversation ›
         </button>
@@ -3005,7 +3123,7 @@ function OutgrewLine({ meta, agentName }: { meta: SessionView; agentName: string
             onClick={() => {
               if (useStore.getState().modal === null) setModal('palette')
             }}
-            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
           >
             Make this a task
           </button>
@@ -3307,6 +3425,7 @@ export function ContextColumn({ agent: viewAgent }: { agent?: AgentView } = {}) 
         {meta ? (
           <ProcessesBlock key={`${meta.folder}/${meta.id}`} folder={meta.folder} id={meta.id} awaited={shellLive} engine={context?.background ?? []} />
         ) : null}
+        {meta ? <ChangesBlock key={`changes:${meta.folder}/${meta.id}`} folder={meta.folder} id={meta.id} stamp={meta.mtime} /> : null}
         {context && context.links.artifacts.length > 0 ? <PublishedBlock artifacts={context.links.artifacts} /> : null}
         {context && (context.documents?.length ?? 0) > 0 && meta ? <DocumentsBlock documents={context.documents!} folder={meta.folder} id={meta.id} /> : null}
         {/* what the owner gave THIS conversation alone (its thread's own
@@ -3343,7 +3462,7 @@ export function ContextColumn({ agent: viewAgent }: { agent?: AgentView } = {}) 
             now={nowTick}
             onToggle={(a) =>
               void api.automations
-                .update(a.id, { paused: !a.paused })
+                .update(a.id, { paused: !isPaused(a) })
                 .then(() => useStore.getState().loadAutomations())
                 .catch((e: unknown) => useStore.setState({ error: e instanceof Error ? e.message : String(e) }))
             }

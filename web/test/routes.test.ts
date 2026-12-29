@@ -19,6 +19,14 @@ function snap(over: Partial<RouteSnapshot>): RouteSnapshot {
 describe('stateToRoute — every variant', () => {
   it('home (null) → /', () => {
     expect(stateToRoute(snap({ page: null }))).toBe('/')
+    // Home carries no sheet; the Console's start page is where the lists open
+    expect(stateToRoute(snap({ page: null, sheet: 'needs-you' }))).toBe('/')
+    expect(stateToRoute(snap({ page: { kind: 'console' } }))).toBe('/console')
+    expect(stateToRoute(snap({ page: { kind: 'console' }, sheet: 'digest' }))).toBe('/console?sheet=digest')
+    expect(routeToState('/console')).toEqual({ page: { kind: 'console' } })
+    expect(routeToState('/console?sheet=yours')).toEqual({ page: { kind: 'console' }, sheet: 'yours' })
+    expect(routeToState('/?sheet=yours')).toEqual({ page: null })
+    expect(routeToState('/console/extra')).toEqual({ page: null })
   })
   it('the agent dossier landing (threads) → /agent/<id>', () => {
     expect(stateToRoute(snap({ page: { kind: 'agent', id: 'a1' } }))).toBe('/agent/a1')
@@ -107,6 +115,9 @@ describe('routeToState — parsing', () => {
     // a task whose owner works in another project opens on «Give to…» — the address round-trips
     expect(routeToState('/task/plan%3Ap/t1?give=1')).toEqual({ page: { kind: 'task', plan: 'plan:p', task: 't1', give: true } })
     expect(stateToRoute(snap({ page: { kind: 'task', plan: 'plan:p', task: 't1', give: true } }))).toBe('/task/plan%3Ap/t1?give=1')
+    // the bare /app is where apps are added; one app's address hangs from it
+    expect(routeToState('/app')).toEqual({ page: { kind: 'add' } })
+    expect(stateToRoute(snap({ page: { kind: 'add' } }))).toBe('/app')
     // «Add a secret» opened from a project starts on it — the address round-trips
     expect(routeToState('/vault?add=project%3A%2Fhome%2Fuser%2Facme')).toEqual({ page: { kind: 'vault', add: 'project:/home/user/acme' } })
     expect(stateToRoute(snap({ page: { kind: 'vault', add: 'agent:builder' } }))).toBe('/vault?add=agent%3Abuilder')
@@ -249,6 +260,9 @@ describe('routeToState — unknown / invalid → home', () => {
     '/map/graph',
     '/constellation',
     '/settings/badtab',
+    '/settings/badtab/part',
+    '/settings/engines/Bad%20Part',
+    '/settings/engines/a/b',
     '/automation', // no id
     '/automation/x/extra',
     '/map/extra',
@@ -286,6 +300,7 @@ describe('round-trip state→url→state (every variant)', () => {
     '/settings',
     '/settings/accounts',
     '/settings/engines',
+    '/settings/engines/more-engines',
     '/automation/auto-7',
     '/automations',
     '/automations?agent=builder',
@@ -363,22 +378,13 @@ describe('contextKey — push vs replace', () => {
   // no aliases: the old tab ids and the old /silos address are gone —
   // an unknown path falls to Home
   it('the retired Settings addresses fall to Home', () => {
-    for (const old of [
-      '/settings/account',
-      '/settings/providers',
-      '/settings/agents',
-      '/settings/projects',
-      '/settings/memory',
-      '/settings/tools',
-      '/settings/sessions',
-      '/silos',
-    ]) {
+    for (const old of ['/settings/account', '/settings/providers', '/settings/agents', '/settings/memory', '/settings/tools', '/settings/sessions', '/silos']) {
       expect(routeToState(old).page, old).toBeNull()
     }
   })
-  it("a sheet over Home or a project's Now is a stop (⇒ push, Back closes it)", () => {
-    expect(contextKey('/')).not.toBe(contextKey('/?sheet=needs-you'))
-    expect(contextKey('/?sheet=needs-you')).not.toBe(contextKey('/?sheet=yours'))
+  it("a sheet over the Console's start page or a project's Now is a stop (⇒ push, Back closes it)", () => {
+    expect(contextKey('/console')).not.toBe(contextKey('/console?sheet=needs-you'))
+    expect(contextKey('/console?sheet=needs-you')).not.toBe(contextKey('/console?sheet=yours'))
     expect(contextKey('/project/%2Fp')).not.toBe(contextKey('/project/%2Fp?sheet=yours'))
   })
   it('filters, views and values riding along are the same stop (⇒ replace)', () => {
@@ -423,8 +429,8 @@ describe('returnSteps — a «back» link is Back when its origin is below', () 
     expect(returnSteps(trail, '/agent/a1/tools?from=f/s', '/agent/a1/c/f/s')).toBe(3)
   })
   it('walks back over the tasks stepped through (‹ n of N ›)', () => {
-    const trail = ['/?sheet=needs-you', '/task/p/t1?from=needs-you', '/task/p/t2?from=needs-you']
-    expect(returnSteps(trail, '/task/p/t3?from=needs-you', '/?sheet=needs-you')).toBe(3)
+    const trail = ['/console?sheet=needs-you', '/task/p/t1?from=needs-you', '/task/p/t2?from=needs-you']
+    expect(returnSteps(trail, '/task/p/t3?from=needs-you', '/console?sheet=needs-you')).toBe(3)
   })
   it('the conversation is recognised whichever agent its URL names', () => {
     expect(returnSteps(['/agent/a1/c/f/s'], '/agent/a1?from=f/s', '/agent/master/c/f/s')).toBe(1)
@@ -434,11 +440,11 @@ describe('returnSteps — a «back» link is Back when its origin is below', () 
     expect(returnSteps(trail, '/agent/a1/skills?from=f/s', '/agent/a1/c/f/s')).toBe(0)
   })
   it('a cold entry (no trail: a pasted link, a push notification) → 0', () => {
-    expect(returnSteps([], '/task/p/t1?from=needs-you', '/?sheet=needs-you')).toBe(0)
+    expect(returnSteps([], '/task/p/t1?from=needs-you', '/console?sheet=needs-you')).toBe(0)
   })
   it('closing a sheet: Back when the page under it is right below', () => {
-    expect(returnSteps(['/'], '/?sheet=yours', '/')).toBe(1)
-    expect(returnSteps(['/vault'], '/?sheet=yours', '/')).toBe(0)
+    expect(returnSteps(['/console'], '/console?sheet=yours', '/console')).toBe(1)
+    expect(returnSteps(['/vault'], '/console?sheet=yours', '/console')).toBe(0)
   })
   it('a filter of the origin still counts as the origin (the same stop)', () => {
     expect(returnSteps(['/tasks?view=untouched'], '/task/p/t1?from=tasks%3Aview%3Duntouched', '/tasks?view=untouched&layout=list')).toBe(1)
@@ -448,7 +454,7 @@ describe('returnSteps — a «back» link is Back when its origin is below', () 
 describe("taskOriginRoute — where a task's «back» leads", () => {
   it('each origin as its address', () => {
     expect(taskOriginRoute(undefined)).toBe('/tasks')
-    expect(taskOriginRoute({ kind: 'needs-you' })).toBe('/?sheet=needs-you')
+    expect(taskOriginRoute({ kind: 'needs-you' })).toBe('/console?sheet=needs-you')
     expect(taskOriginRoute({ kind: 'yours', folder: '/p' })).toBe('/project/%2Fp?sheet=yours')
     expect(taskOriginRoute({ kind: 'tasks', query: { view: 'untouched' } })).toBe('/tasks?view=untouched')
     expect(taskOriginRoute({ kind: 'org' })).toBe('/map/org')

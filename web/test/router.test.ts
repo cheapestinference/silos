@@ -2,9 +2,9 @@
 // location.pathname; popstate applies the URL to the store; booting with a
 // seeded URL restores the state. history/location are jsdom's.
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { useStore } from '../src/store'
+import { useStore, viewKeyOf } from '../src/store'
 import { api } from '../src/lib/api'
-import { connectRouter, restoreFromUrl, closeHomeSheet, goBackTo, replacing, routeOf, __resetRouterForTests } from '../src/lib/router'
+import { connectRouter, restoreFromUrl, closeHomeSheet, goBackTo, openConsole, replacing, routeOf, __resetRouterForTests } from '../src/lib/router'
 import type { AgentView, Automation, SessionDetail, SessionView } from '../src/lib/types'
 
 vi.mock('../src/lib/api')
@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   __resetRouterForTests()
   window.history.replaceState(null, '', '/')
+  sessionStorage.clear()
   useStore.setState({
     agents: [agent('a1'), agent('a2')],
     selectedAgentId: null,
@@ -241,6 +242,26 @@ describe('compound gestures → a single history entry', () => {
     await tick()
     expect(window.location.pathname).toBe('/agent/a1/c/%2Fhome%2Fx/s9')
     expect(useStore.getState().selected).toEqual({ folder: '/home/x', id: 's9' })
+  })
+
+  it('Back to a new chat returns to THAT new chat, not to a fresh one at the same address', async () => {
+    mockedApi.sessionDetail.mockResolvedValue({ meta: sessionView({ agentId: 'a1' }), turns: [], total: 0 })
+    useStore.setState({ agents: [agent('a1', { sessions: [sessionView({})] }), agent('a2')] })
+    await bootLive()
+    useStore.getState().selectAgent('a1')
+    useStore.getState().startNewConversation()
+    await tick()
+    // a second one at the same address: the entry is now this one's
+    useStore.getState().startNewConversation()
+    await tick()
+    const left = viewKeyOf(useStore.getState())
+    await useStore.getState().openSession('/home/x', 's9')
+    await tick()
+    window.history.back()
+    await tick()
+    await tick()
+    expect(window.location.pathname).toBe('/agent/a1/new')
+    expect(viewKeyOf(useStore.getState())).toBe(left)
   })
 
   it('TWO separate gestures (open agent, then click a session) → two entries; Back returns to the dossier, not home', async () => {
@@ -498,6 +519,8 @@ async function settle(): Promise<void> {
 describe('honest history — sheets, «back» links, redirects', () => {
   it('opening a sheet pushes; closing it is Back (the stack shrinks)', async () => {
     await bootLive()
+    useStore.getState().changePage({ kind: 'console' })
+    await tick()
     const before = window.history.length
     useStore.getState().setHomeSheet('needs-you')
     await tick()
@@ -505,19 +528,19 @@ describe('honest history — sheets, «back» links, redirects', () => {
     expect(window.history.length).toBe(before + 1)
     closeHomeSheet()
     await settle()
-    expect(window.location.pathname + window.location.search).toBe('/')
+    expect(window.location.pathname + window.location.search).toBe('/console')
     expect(useStore.getState().homeSheet).toBeNull()
   })
 
   it('a sheet opened cold (its URL pasted) closes by replacing — never a new entry', async () => {
-    window.history.replaceState(null, '', '/?sheet=yours')
+    window.history.replaceState(null, '', '/console?sheet=yours')
     cleanup = connectRouter()
     await restoreFromUrl()
     expect(useStore.getState().homeSheet).toBe('yours')
     const before = window.history.length
     closeHomeSheet()
     await tick()
-    expect(window.location.pathname + window.location.search).toBe('/')
+    expect(window.location.pathname + window.location.search).toBe('/console')
     expect(window.history.length).toBe(before)
   })
 
@@ -552,12 +575,12 @@ describe('honest history — sheets, «back» links, redirects', () => {
     useStore.getState().changePage({ kind: 'task', plan: 'p', task: 't1', from: { kind: 'needs-you' } })
     await tick()
     const before = window.history.length
-    goBackTo('/?sheet=needs-you', () => {
-      useStore.getState().changePage(null)
+    goBackTo('/console?sheet=needs-you', () => {
+      useStore.getState().changePage({ kind: 'console' })
       useStore.getState().setHomeSheet('needs-you')
     })
     await tick()
-    expect(window.location.pathname + window.location.search).toBe('/?sheet=needs-you')
+    expect(window.location.pathname + window.location.search).toBe('/console?sheet=needs-you')
     expect(window.history.length).toBe(before)
     // and the flag does not leak: the next gesture pushes as usual
     useStore.getState().changePage({ kind: 'background' })
@@ -584,6 +607,68 @@ describe('honest history — sheets, «back» links, redirects', () => {
     useStore.getState().changePage({ kind: 'vault' })
     await tick()
     expect(window.history.length).toBe(before + 1)
+  })
+})
+
+describe('openConsole — the door back into the Console', () => {
+  it('the first time it is the start page; then the last place inside it, Settings and Home not counted', async () => {
+    await bootLive()
+    openConsole()
+    await tick()
+    expect(window.location.pathname).toBe('/console')
+    useStore.getState().selectAgent('a1')
+    useStore.getState().changeTab('memory')
+    await tick()
+    useStore.getState().changePage({ kind: 'settings', tab: 'silos' })
+    await tick()
+    useStore.getState().changePage(null)
+    await tick()
+    openConsole()
+    await tick()
+    expect(window.location.pathname).toBe('/agent/a1/memory')
+    expect(useStore.getState().tab).toBe('memory')
+  })
+
+  it('returns to the very new chat left there, with its draft', async () => {
+    await bootLive()
+    useStore.getState().selectAgent('a1')
+    useStore.getState().startNewConversation()
+    await tick()
+    const left = viewKeyOf(useStore.getState())
+    useStore.getState().changePage(null)
+    await tick()
+    openConsole()
+    await tick()
+    expect(window.location.pathname).toBe('/agent/a1/new')
+    expect(viewKeyOf(useStore.getState())).toBe(left)
+  })
+
+  it('an agent deleted since: the start page, never a door that stays on Home', async () => {
+    await bootLive()
+    useStore.getState().selectAgent('a1')
+    await tick()
+    useStore.getState().changePage(null)
+    await tick()
+    useStore.setState({ agents: [agent('a2')] })
+    openConsole()
+    await tick()
+    expect(window.location.pathname).toBe('/console')
+    expect(useStore.getState().page).toEqual({ kind: 'console' })
+  })
+
+  it('on a phone: the start page the first time, the list from inside, else the last place', async () => {
+    await bootLive()
+    openConsole(true)
+    expect(useStore.getState()).toMatchObject({ page: { kind: 'console' }, mobileView: 'chat' })
+    useStore.getState().changePage({ kind: 'vault' })
+    await tick()
+    openConsole(true)
+    expect(useStore.getState()).toMatchObject({ page: { kind: 'vault' }, mobileView: 'list' })
+    useStore.getState().changePage(null)
+    await tick()
+    openConsole(true)
+    await tick()
+    expect(useStore.getState()).toMatchObject({ page: { kind: 'vault' }, mobileView: 'chat' })
   })
 })
 

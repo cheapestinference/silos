@@ -1,7 +1,9 @@
 // cron.ts — resident: minimal 5-field cron parser (minute hour dom month
 // dow), no new dependency. Standard cron semantics: lists ("1,15"), ranges
-// ("1-5"), steps ("*/n" and "a-b/n"), "*" = the whole range; if DOM and DOW
-// are BOTH restricted (≠ '*'), a day matches if either one matches (OR) — if
+// ("1-5"), steps ("*/n", "a-b/n", and "a/n" = from a to the field's maximum),
+// "*" = the whole range. Anything else (names, L, W, #, ?, @daily) is refused,
+// never read as something it does not say. If DOM and DOW are BOTH restricted
+// (neither is '*' nor '*/1'), a day matches if either one matches (OR) — if
 // only one is restricted, that one rules; if neither, every day matches.
 //
 // nextRun(expr, after) does NOT brute-force minute by minute: it jumps
@@ -28,7 +30,7 @@ const RANGES: Record<'minute' | 'hour' | 'dom' | 'month' | 'dow', [number, numbe
 
 function parseField(raw: string, kind: keyof typeof RANGES): { values: Set<number>; restricted: boolean } {
   const [min, max] = RANGES[kind]
-  const restricted = raw.trim() !== '*'
+  const restricted = raw !== '*' && raw !== '*/1' // the same thing, written twice
   const out = new Set<number>()
   for (const part of raw.split(',')) {
     const p = part.trim()
@@ -38,6 +40,7 @@ function parseField(raw: string, kind: keyof typeof RANGES): { values: Set<numbe
     const base = m[1] as string
     const step = m[2] !== undefined ? Number.parseInt(m[2], 10) : 1
     if (step <= 0) throw new Error('invalid cron')
+    const effectiveMax = kind === 'dow' ? 7 : max // dow accepts 7 as a synonym for 0 (Sunday)
     let lo: number, hi: number
     if (base === '*') {
       lo = min
@@ -48,9 +51,8 @@ function parseField(raw: string, kind: keyof typeof RANGES): { values: Set<numbe
       hi = b as number
     } else {
       lo = Number.parseInt(base, 10)
-      hi = lo
+      hi = m[2] !== undefined ? effectiveMax : lo
     }
-    const effectiveMax = kind === 'dow' ? 7 : max // dow accepts 7 as a synonym for 0 (Sunday)
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi || lo < min || hi > effectiveMax) {
       throw new Error('invalid cron')
     }
@@ -84,10 +86,23 @@ export function parseCron(expr: string): CronFields {
   }
 }
 
-// true if the validator doesn't throw — used by routes for a 400 'invalid cron'.
+// Whether an expression may be SAVED — used by routes for a 400 'invalid cron'.
+// Stricter than parseCron, which still reads what was saved before: a step
+// longer than its field never steps ("*/90" in minutes would run hourly, not
+// every 90 minutes), and a date that never comes ("0 0 30 2 *") never runs.
 export function isValidCron(expr: string): boolean {
   try {
     parseCron(expr)
+    const kinds = ['minute', 'hour', 'dom', 'month', 'dow'] as const
+    const oversteps = expr
+      .trim()
+      .split(/\s+/)
+      .some((raw, i) => {
+        const [min, max] = RANGES[kinds[i]!]
+        return raw.split(',').some((p) => Number(p.split('/')[1] ?? 1) > max - min + 1)
+      })
+    if (oversteps) return false
+    nextRun(expr, new Date(), 'UTC')
     return true
   } catch {
     return false

@@ -2,7 +2,11 @@
 // from GET /api/silos as the server sends it.
 import { describe, expect, it } from 'vitest'
 import { groupSilos, installedFacts, isEmpty, uninstalledAction, uninstalledFacts, waitingAction } from '../src/lib/silo-settings'
-import type { SiloDescriptor, SiloUninstalled } from '../src/lib/types'
+import { givenProviders, heldByKind, opens, usedBy, whatItIs, type Held } from '../src/lib/apps'
+import { consoleOff, goesOffWithConsole, hasSidebar, inConsole, railCurrent, railEntries } from '../src/lib/rail'
+import { byApp, headline } from '../src/lib/apps'
+import type { AppGiven, AppsGiven } from '../src/lib/api'
+import type { ProviderView, SiloDescriptor, SiloUninstalled } from '../src/lib/types'
 
 const d = (over: Partial<SiloDescriptor>): SiloDescriptor => ({
   id: 'invoices',
@@ -125,5 +129,166 @@ describe('the words', () => {
     expect(waitingAction(d({ state: 'pending', native: words }))).toEqual({ kind: 'none', says: words })
     expect(waitingAction(d({ state: 'pending' }))).toEqual({ kind: 'submit' })
     expect(waitingAction(d({ state: 'pending', submission: { at: '', submittedBy: 'finance', version: '0.1.0' } }))).toEqual({ kind: 'review' })
+  })
+})
+
+// what the silos' apps were given (lib/apps.ts): Home's shelf and Map › Apps
+describe('the apps and what the owner holds', () => {
+  const held = (over: Partial<Held>): Held => ({ id: 'default', label: 'This machine', kind: 'claude-account', agents: [], apps: [], ...over })
+  it('used by: each app once, the first agents by name and the rest counted; nobody is null', () => {
+    const name = (id: string): string => id.toUpperCase()
+    expect(usedBy(held({}), name)).toBeNull()
+    expect(usedBy(held({ apps: ['Notes', 'Notes', 'Board'] }), name)).toEqual({ apps: ['Notes', 'Board'], agents: [], more: 0 })
+    expect(usedBy(held({ agents: ['a', 'b', 'c'] }), name, 2)).toEqual({ apps: [], agents: ['A', 'B'], more: 1 })
+    expect(usedBy(held({ agents: ['a', 'b'] }), name, 2)).toEqual({ apps: [], agents: ['A', 'B'], more: 0 })
+  })
+  it('a login is a subscription, a key is a model provider — nothing held is left out', () => {
+    const all = ['claude-account', 'harness-native', 'anthropic-compatible', 'harness-provider', 'a-later-kind'].map((kind) => held({ id: kind, kind }))
+    const g = heldByKind(all)
+    expect(g.providers.map((h) => h.id)).toEqual(['anthropic-compatible', 'harness-provider'])
+    expect(g.subscriptions.map((h) => h.id)).toEqual(['claude-account', 'harness-native', 'a-later-kind'])
+  })
+  it('providers of one label are one, their models counted once each', () => {
+    const p = (id: string, models?: string[]): ProviderView => ({
+      id,
+      kind: 'anthropic-compatible',
+      label: 'gateway',
+      baseUrl: 'https://llm.example.com',
+      apiKey: '…',
+      createdAt: '',
+      window: null,
+      ...(models ? { models } : {}),
+    })
+    expect(givenProviders(['gateway', 'gateway', 'other'], [p('1', ['m1', 'm2']), p('2', ['m2', 'm3']), p('3')])).toEqual([
+      { label: 'gateway', models: 3 },
+      { label: 'other', models: 0 },
+    ])
+  })
+  it('opens only with a door and something running behind it', () => {
+    expect(opens({ door: true, state: 'running' })).toBe(true)
+    expect(opens({ door: false, state: 'running' })).toBe(false)
+    for (const state of ['absent', 'starting', 'unhealthy', 'stopped', 'failed']) expect(opens({ door: true, state })).toBe(false)
+  })
+  it('a description is cut at its first clause, versions and addresses left whole', () => {
+    expect(whatItIs('Notes', 'Notes, a place to write (upstream: example.com/notes), kept by Silos.')).toBe('A place to write.')
+    expect(whatItIs('Notes', 'Writes v1.2 files. And more.')).toBe('Writes v1.2 files.')
+    expect(whatItIs('Notes', '  ')).toBeNull()
+    expect(whatItIs('Notes', null)).toBeNull()
+  })
+})
+
+describe('the apps rail', () => {
+  const door = { app: 'main', prefixes: ['/x/'], paths: [], page: '/x/' }
+  const notes = d({ id: 'notes', name: 'Notes', doors: [door] })
+  const own = d({ id: 'console', name: 'Console', part: { app: 'console', name: 'Console', path: '/console' } })
+  const silos = [own, notes, d({ id: 'invoices' }), d({ id: 'later', name: 'Later', state: 'pending', doors: [door] })]
+  const given = (over: Partial<AppGiven> = {}): AppsGiven => ({
+    accounts: [],
+    apps: [
+      {
+        id: 'notes~main~this-machine',
+        silo: 'notes',
+        app: 'main',
+        name: 'Notes',
+        where: 'this-machine',
+        state: 'running',
+        version: '1.0.0',
+        door: true,
+        reach: 'owner',
+        engines: [],
+        providers: null,
+        secrets: [],
+        ...over,
+      },
+    ],
+  })
+  const ids = (g: AppsGiven | null, refused = false): string[] => railEntries(silos, g, refused).map((e) => e.id)
+  it('one entry per app with a door, of an active silo, between the Console and Add', () => {
+    expect(ids(given())).toEqual(['home', 'console', 'app-notes-main', 'add', 'settings'])
+    // before the first answer the doors are known, their state is not
+    expect(railEntries(silos, null, false)[2]).toMatchObject({ state: null, page: { kind: 'app', silo: 'notes', app: 'main' } })
+  })
+  it('a session the apps are refused to gets Home and the Console alone', () => {
+    expect(ids(null, true)).toEqual(['home', 'console'])
+    expect(ids(given(), true)).toEqual(['home', 'console'])
+  })
+  it('the Console turned off leaves the rail, and every page inside it goes off with it', () => {
+    const off = silos.map((s) => (s.id === 'console' ? { ...s, state: 'disabled' as const } : s))
+    expect([consoleOff(silos), consoleOff(off), consoleOff([notes])]).toEqual([false, true, false])
+    expect(railEntries(off, given(), false).map((e) => e.id)).toEqual(['home', 'app-notes-main', 'add', 'settings'])
+    for (const page of [
+      { kind: 'console' },
+      { kind: 'agent', id: 'builder' },
+      { kind: 'tasks' },
+      { kind: 'automations' },
+      { kind: 'map' },
+      { kind: 'project', folder: '/home/user/shop' },
+      { kind: 'settings', tab: 'engines' },
+    ] as const) {
+      expect(goesOffWithConsole(page, off)).toBe(true)
+      expect(hasSidebar(page, off)).toBe(false)
+    }
+    // Home, what is shared, the other apps and the silos' own pages stay
+    for (const page of [
+      null,
+      { kind: 'add' },
+      { kind: 'vault' },
+      { kind: 'settings', tab: 'silos' },
+      { kind: 'settings' },
+      { kind: 'app', silo: 'notes', app: 'main' },
+      { kind: 'silo', id: 'console' },
+      { kind: 'silo', id: 'invoices' },
+    ] as const) {
+      expect(goesOffWithConsole(page, off)).toBe(false)
+    }
+    // its own page is its entry's, not a place inside it
+    expect([railCurrent({ kind: 'silo', id: 'console' }, silos), hasSidebar({ kind: 'silo', id: 'console' }, silos)]).toEqual(['console', false])
+  })
+  it('one that runs opens; one that does not leads to its page; a newer release is carried', () => {
+    expect(railEntries(silos, given({ availableVersion: '1.1.0' }), false)[2]).toMatchObject({ state: 'running', newer: '1.1.0', page: { kind: 'app' } })
+    expect(railEntries(silos, given({ state: 'stopped' }), false)[2]).toMatchObject({
+      state: 'stopped',
+      newer: null,
+      page: { kind: 'silo', id: 'notes', recordKey: 'platform/notes~main~this-machine' },
+    })
+    expect(railEntries(silos, { apps: [], accounts: [] }, false)[2]).toMatchObject({ state: 'absent', page: { kind: 'silo', id: 'notes' } })
+  })
+  it("a second place without a door is the same app: its failure marks the entry, and its page is that app's", () => {
+    const two = given()
+    two.apps.push({ ...two.apps[0]!, id: 'notes~main~railway', where: 'Railway', door: false, state: 'failed' })
+    expect(railEntries(silos, two, false)[2]).toMatchObject({ state: 'running', trouble: expect.stringContaining('Railway') })
+    expect(railEntries(silos, given(), false)[2]).not.toHaveProperty('trouble')
+    const both = silos.map((s) => (s.id === 'notes' ? { ...s, doors: [door, { ...door, app: 'other' }] } : s))
+    expect(railCurrent({ kind: 'silo', id: 'notes', recordKey: 'platform/notes~other~railway' }, both)).toBe('app-notes-other')
+    // only what runs is counted as running, an app once however many places it has
+    expect(byApp(two.apps)).toHaveLength(1)
+    expect(headline([{ ...two.apps[0]!, state: 'starting' }])).not.toMatch(/runs? here/)
+    expect(headline(two.apps)).toMatch(/^1 app runs here\.$/)
+  })
+  it("every page is in exactly one entry; an app's own page is that app's, any other silo's is the Console's", () => {
+    expect(railCurrent(null, silos)).toBe('home')
+    expect(railCurrent({ kind: 'settings', tab: 'silos' }, silos)).toBe('settings')
+    expect(railCurrent({ kind: 'app', silo: 'notes', app: 'main' }, silos)).toBe('app-notes-main')
+    expect(railCurrent({ kind: 'silo', id: 'notes' }, silos)).toBe('app-notes-main')
+    for (const page of [{ kind: 'silo', id: 'invoices' }, { kind: 'map' }, { kind: 'agent', id: 'builder' }, { kind: 'vault' }] as const) {
+      expect(railCurrent(page, silos)).toBe('console')
+      expect(inConsole(page, silos)).toBe(true)
+      expect(hasSidebar(page, silos)).toBe(true)
+    }
+    expect([railCurrent({ kind: 'console' }, silos), inConsole({ kind: 'console' }, silos), hasSidebar({ kind: 'console' }, silos)]).toEqual([
+      'console',
+      true,
+      true,
+    ])
+    // the Console's sidebar is its own: nowhere outside it
+    for (const page of [
+      null,
+      { kind: 'add' },
+      { kind: 'settings' },
+      { kind: 'app', silo: 'notes', app: 'main' },
+      { kind: 'silo', id: 'notes', recordKey: 'platform/notes~main~this-machine' },
+    ] as const) {
+      expect(hasSidebar(page, silos)).toBe(false)
+    }
   })
 })

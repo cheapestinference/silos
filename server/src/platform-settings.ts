@@ -24,6 +24,12 @@
 // stored by checkProjectsDir. Changing it moves nothing: every existing
 // project stays where its agents' records say. Its house is Settings ›
 // Territory. Never an env var.
+//
+// And the TRUSTED PROXIES (`trustedProxies`): the addresses (IPs or CIDR
+// ranges) of the proxy the owner put in front of an install where it is not
+// loopback. The sign-in limit reads the visitor's address from it (silos-id.ts
+// signInClientKey) and NOTHING else does: locality, identity and auth never
+// trust it. Read per request. Its house is Settings › Access.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJson, backupCorruptJson } from './json-store.js'
@@ -31,6 +37,7 @@ import { providerPrices, type ProvidersStore } from './providers-store.js'
 import { providerIdError } from './providers-validate.js'
 import type { HarnessId, StartingSetClass } from './harnesses/contract.js'
 import { findHarness, harnessById, harnessOf } from './harnesses/registry.js'
+import { proxyRangeError } from './ip-range.js'
 import type { Agent } from './types.js'
 
 /** per engine, per class: loaded in a new project (true) or not */
@@ -40,6 +47,7 @@ export interface PlatformSettings {
   unattendedProvider: string | null
   startingSet: StartingSetChoice
   projectsDir: string | null
+  trustedProxies: string[]
 }
 
 export const NO_SUCH_PROVIDER = 'no such provider'
@@ -47,14 +55,14 @@ export const runsOnNoEngine = (label: string): string => `${label} runs on none 
 
 export class PlatformSettingsStore {
   private file: string
-  private value: PlatformSettings = { unattendedProvider: null, startingSet: {}, projectsDir: null }
+  private value: PlatformSettings = { unattendedProvider: null, startingSet: {}, projectsDir: null, trustedProxies: [] }
 
   constructor(dataDir: string) {
     this.file = join(dataDir, 'settings.json')
   }
 
   load(): void {
-    this.value = { unattendedProvider: null, startingSet: {}, projectsDir: null }
+    this.value = { unattendedProvider: null, startingSet: {}, projectsDir: null, trustedProxies: [] }
     if (!existsSync(this.file)) return
     const text = readFileSync(this.file, 'utf8')
     let raw: unknown
@@ -70,10 +78,17 @@ export class PlatformSettingsStore {
     // a hand edit's stray value (not an absolute path) is dropped: the default stands
     const d = (raw as { projectsDir?: unknown } | null)?.projectsDir
     if (typeof d === 'string' && d.trim().startsWith('/')) this.value.projectsDir = d.trim().replace(/(.)\/+$/, '$1')
+    const t = (raw as { trustedProxies?: unknown } | null)?.trustedProxies
+    if (Array.isArray(t)) this.value.trustedProxies = t.filter((x): x is string => typeof x === 'string' && proxyRangeError(x) === null)
   }
 
   get(): PlatformSettings {
-    return { unattendedProvider: this.value.unattendedProvider, startingSet: copySet(this.value.startingSet), projectsDir: this.value.projectsDir }
+    return {
+      unattendedProvider: this.value.unattendedProvider,
+      startingSet: copySet(this.value.startingSet),
+      projectsDir: this.value.projectsDir,
+      trustedProxies: [...this.value.trustedProxies],
+    }
   }
 
   /** the chosen Projects folder, or null (the default, `<home>/Silos`) —
@@ -86,6 +101,17 @@ export class PlatformSettingsStore {
    *  the default. Moves nothing. */
   setProjectsDir(path: string | null): void {
     this.value = { ...this.value, projectsDir: path }
+    this.save()
+  }
+
+  /** the declared proxies; [] = none, only loopback is one */
+  trustedProxies(): readonly string[] {
+    return this.value.trustedProxies
+  }
+
+  /** Stores an already-validated list (trustedProxiesError). */
+  setTrustedProxies(ranges: readonly string[]): void {
+    this.value = { ...this.value, trustedProxies: [...new Set(ranges.map((r) => r.trim().toLowerCase()))] }
     this.save()
   }
 
@@ -127,6 +153,7 @@ export class PlatformSettingsStore {
         unattendedProvider: this.value.unattendedProvider,
         ...(Object.keys(this.value.startingSet).length > 0 ? { startingSet: this.value.startingSet } : {}),
         ...(this.value.projectsDir !== null ? { projectsDir: this.value.projectsDir } : {}),
+        ...(this.value.trustedProxies.length > 0 ? { trustedProxies: this.value.trustedProxies } : {}),
       },
       { mode: 0o600 },
     )
@@ -170,6 +197,17 @@ export function startingSetError(raw: unknown): string | null {
       if (!declared.some((c) => c.id === id)) return `${h.label} has no class "${id}" (it has ${declared.map((c) => c.id).join(', ')})`
       if (v !== null && typeof v !== 'boolean') return `startingSet.${engine}.${id} must be true, false or null (back to recommended)`
     }
+  }
+  return null
+}
+
+/** PATCH /api/settings `trustedProxies`: a list of IPs or CIDR ranges, none
+ *  of them every address ([] = none). Returns the error (400) or null. */
+export function trustedProxiesError(raw: unknown): string | null {
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) return 'trustedProxies must be a list of IP addresses or CIDR ranges ([] for none)'
+  for (const x of raw as string[]) {
+    const err = proxyRangeError(x.trim())
+    if (err) return err
   }
   return null
 }

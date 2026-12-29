@@ -128,6 +128,6 @@ describe('the service worker', () => {
     expect(sw).toMatch(/addEventListener\('notificationclick'/)
     expect(sw).not.toMatch(/addEventListener\('fetch'/)
     expect(sw).not.toMatch(/caches\./)
-    expect(sw).toMatch(/openWindow\('\/'\)/)
+    expect(sw).toMatch(/openWindow\('\/console'\)/)
   })
 })

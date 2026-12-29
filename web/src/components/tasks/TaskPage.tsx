@@ -90,6 +90,7 @@ import { executionsOfTask } from '../../lib/executions'
 import type { AgentView, InboxRow, SiloRecordDetail, SiloJournalLine, TaskFeedCard } from '../../lib/types'
 import type { LimitsPlace } from '../../lib/limits'
 import { TurnLimitLine, useLimits } from '../limits/Limits'
+import { agentNameIn, knownAgentName } from '../../lib/agent-name'
 
 // what a task's page reads of the list it was opened from
 const ONLY_TASKS = { inScope: (k: string): boolean => k.includes('/tasks/') }
@@ -264,7 +265,7 @@ function ConversationRow({
               {a ? a.name : 'unassigned'} · {relTime(c.session.mtime, now)}
             </span>
           </span>
-          <span className="shrink-0 text-[12px] text-ink-3 group-hover:text-terracotta">Open ›</span>
+          <span className="shrink-0 text-[12px] text-ink-3 group-hover:text-terracotta-strong">Open ›</span>
         </button>
       </li>
     )
@@ -284,7 +285,7 @@ function ConversationRow({
               <span className={`block truncate text-[13.5px] ${history ? 'text-ink-3 group-hover:text-ink-2' : 'text-ink'}`}>{serverRef.title || c.id}</span>
               <span className="text-[11.5px] text-ink-3">{a ? a.name : 'unassigned'}</span>
             </span>
-            <span className="shrink-0 text-[12px] text-ink-3 group-hover:text-terracotta">Open ›</span>
+            <span className="shrink-0 text-[12px] text-ink-3 group-hover:text-terracotta-strong">Open ›</span>
           </button>
         </li>
       )
@@ -317,7 +318,7 @@ function ConversationRow({
             {c.state === 'working' ? (
               <LiveMark label="working" />
             ) : c.state === 'waiting' ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-terracotta">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-terracotta-strong">
                 <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-terracotta" />
                 waiting for you
               </span>
@@ -331,7 +332,7 @@ function ConversationRow({
               {a ? `${a.emoji ? `${a.emoji} ` : ''}${a.name}` : 'unassigned'} · {relTime(c.session.mtime, now)}
             </span>
           </span>
-          <span className="shrink-0 text-[12px] text-ink-2 group-hover:text-terracotta">Open ›</span>
+          <span className="shrink-0 text-[12px] text-ink-2 group-hover:text-terracotta-strong">Open ›</span>
         </button>
         {unlink}
       </div>
@@ -396,7 +397,12 @@ function NoteBody({ text, from, onOpen }: { text: string; from: Pick<TaskView, '
         <NoteText text={text} from={from} onOpen={onOpen} />
       </p>
       {long ? (
-        <button type="button" data-testid="task-note-more" onClick={() => setOpen((v) => !v)} className="mt-0.5 text-[11.5px] text-ink-3 hover:text-terracotta">
+        <button
+          type="button"
+          data-testid="task-note-more"
+          onClick={() => setOpen((v) => !v)}
+          className="mt-0.5 text-[11.5px] text-ink-3 hover:text-terracotta-strong"
+        >
           {open ? 'less' : `more (${text.length.toLocaleString('en-US')} chars)`}
         </button>
       ) : null}
@@ -422,7 +428,7 @@ function ReplyBody({ texts }: { texts: string[] }) {
           type="button"
           data-testid="task-reply-more"
           onClick={() => setOpen((v) => !v)}
-          className="mt-0.5 text-[11.5px] text-ink-3 hover:text-terracotta"
+          className="mt-0.5 text-[11.5px] text-ink-3 hover:text-terracotta-strong"
         >
           {open ? 'less' : `more (${whole.length.toLocaleString('en-US')} chars)`}
         </button>
@@ -458,7 +464,7 @@ function TaskLink({
       <button
         type="button"
         onClick={() => onOpen(t)}
-        className="flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-terracotta"
+        className="flex min-w-0 max-w-full items-center gap-1.5 text-left hover:text-terracotta-strong"
         data-testid="task-link"
       >
         <TaskGlyph t={t} plan={plan} agents={agents} now={now} />
@@ -552,7 +558,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   // going in (the door, «Send and open ›»): one opener for the page
   const opener = useTaskOpen({
     taskKey: key,
-    name: agents.find((a) => a.id === t?.owner)?.name ?? t?.owner ?? '',
+    name: agentNameIn(agents, t?.owner ?? ''),
     conversations: t?.conversations ?? [],
     onDone: () => {
       refreshTasks()
@@ -655,7 +661,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                     type="button"
                     data-testid="task-missing-door"
                     onClick={() => changePage({ kind: 'tasks', view: 'open', project: [missingFolder] })}
-                    className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+                    className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                   >
                     Open {basename(missingFolder)}&rsquo;s tasks ›
                   </button>
@@ -663,7 +669,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
               ) : null}
             </>
           ) : detail.state === 'error' ? (
-            <span role="alert" className="text-terracotta">
+            <span role="alert" className="text-terracotta-strong">
               The task could not be read: {detail.error}
             </span>
           ) : null}
@@ -696,7 +702,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   const waitsStart = stuckOn !== null && plan.get(stuckOn.id)?.flow?.waitsStart === true
   const cause = !finished && t.flow?.stalled ? t.flow.stalledCause : null
   const writer = d?.writtenBy?.[0] ?? null
-  const writers = [...new Set((d?.writtenBy ?? []).map((w) => w.agentId))].map((id) => agents.find((a) => a.id === id)?.name ?? id)
+  const writers = [...new Set((d?.writtenBy ?? []).map((w) => w.agentId))].map((id) => agentNameIn(agents, id))
   const version = d?.version ?? null
   const canWrite = d !== null && version !== null && d.outside !== true
   const due = dueWords(t.due, now)
@@ -751,7 +757,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   }
   const errorAt = (at: Place) =>
     actionError?.at === at ? (
-      <p role="alert" data-testid="task-action-error" className="text-[12px] text-terracotta">
+      <p role="alert" data-testid="task-action-error" className="text-[12px] text-terracotta-strong">
         {actionError.text}
         {/[.!?]$/.test(actionError.text) ? '' : '.'}
       </p>
@@ -816,7 +822,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   const unblocksWords = (() => {
     const u = t.flow?.unblocks ?? []
     if (u.length === 0) return null
-    const names = [...new Set(u.map((x) => agents.find((a) => a.id === x.owner)?.name ?? x.owner))]
+    const names = [...new Set(u.map((x) => agentNameIn(agents, x.owner)))]
     return `finishing it unblocks ${u.length === 1 ? '1 task' : `${u.length} tasks`} of ${names.join(' and ')}`
   })()
   // where the owner writes (give.ts writeVoice): the
@@ -849,11 +855,11 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
   const shownWait = t.flow?.waitsOn !== undefined ? t.flow.waitsOn : t.waitingOn
   const answering = !finished && canWrite && !answerAndDone && shownWait?.owner === 'owner' && !shownWait.action.startsWith('unstick ')
   const reviewing = answering && reviewWaitsOnYou(t, agentIdSet)
-  const ownerName = ownerAgent?.name ?? t.owner
+  const ownerName = agentNameIn(agents, t.owner)
   // the PRIMARY gesture of the box: on a gate of
   // yours it answers-and-closes; on a wait on you it answers; on an agent's
   // task it sends; only the pure-record case keeps a quiet «Add note».
-  const waiterNames = [...new Set((t.flow?.unblocks ?? []).map((x) => agents.find((a) => a.id === x.owner)?.name ?? x.owner))].join(' and ')
+  const waiterNames = [...new Set((t.flow?.unblocks ?? []).map((x) => agentNameIn(agents, x.owner)))].join(' and ')
   const boxVoice = answerAndDone
     ? {
         placeholder: waiterNames !== '' ? `Your answer — it lands on ${waiterNames} and closes this task` : 'Your answer — it closes this task',
@@ -913,7 +919,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
       data-testid={startOrOpen.testId}
       disabled={waking.busy || opener.o.state === 'opening'}
       onClick={startOrOpen.run}
-      className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-60"
+      className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-60"
     >
       {startOrOpen.label}
     </button>
@@ -938,7 +944,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
         <div className="mt-1 text-ink-2">
           {deadHere ? 'It waits on ' : 'Down the chain, a task waits on '}
           <TaskPeek task={deadOne}>
-            <button type="button" onClick={() => openTask(deadOne)} className="text-ink underline underline-offset-2 hover:text-terracotta">
+            <button type="button" onClick={() => openTask(deadOne)} className="text-ink underline underline-offset-2 hover:text-terracotta-strong">
               {deadOne.label} {deadOne.title}
             </button>
           </TaskPeek>
@@ -953,7 +959,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 data-testid="task-remove-dependency"
                 onClick={() => void removeDependency(deadHere.id)}
                 title={`Take ${deadHere.label} out of what this task waits on`}
-                className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-50"
+                className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-50"
               >
                 Remove the dependency
               </button>
@@ -964,7 +970,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
               data-testid="task-reopen-dependency"
               onClick={() => void reopenTask(deadOne, 'banner')}
               title={`Reopen ${deadOne.label} — this task waits on it again`}
-              className="rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+              className="rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
             >
               Reopen {deadOne.label}
             </button>
@@ -976,7 +982,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
       <div data-testid="task-banner" data-kind="waking" className="mt-4 rounded-lg border border-line bg-panel/60 px-3.5 py-2.5 text-[13px] text-ink-2">
         {/* the headline keeps the reason; where the wake stands is said once —
           by the live line under it, else by its row in Wakes */}
-        <span className="font-medium text-ink">Waking {ownerAgent?.name ?? t.owner}</span> — {causeWords(t)}
+        <span className="font-medium text-ink">Waking {ownerName}</span> — {causeWords(t)}
       </div>
     ) : !finished && t.flow?.idle && ownerAgent && !queued ? (
       // ready and nobody on it: its owner is an agent Silos wakes, and
@@ -1033,7 +1039,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                     setGiveTo(x.id)
                     setGiving(true)
                   }}
-                  className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+                  className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
                 >
                   {x.name}
                 </button>
@@ -1047,7 +1053,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 setGiveTo('owner')
                 setGiving(true)
               }}
-              className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+              className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
             >
               you
             </button>
@@ -1064,7 +1070,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                     const b = plan.get(stuckOn.id)
                     if (b) openTask(b)
                   }}
-                  className="text-ink underline underline-offset-2 hover:text-terracotta"
+                  className="text-ink underline underline-offset-2 hover:text-terracotta-strong"
                 >
                   {stuckOn.ref}
                   {stuckOn.title ? ` ${stuckOn.title}` : ''}
@@ -1096,7 +1102,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
             <span data-testid="task-turn-sentence">
               {head ? (
                 <>
-                  <span className={kind === 'yours' || kind === 'start' ? 'font-medium text-terracotta' : 'font-medium text-ink'}>{head}</span>
+                  <span className={kind === 'yours' || kind === 'start' ? 'font-medium text-terracotta-strong' : 'font-medium text-ink'}>{head}</span>
                   <span className="text-ink-2">{rest}</span>
                 </>
               ) : (
@@ -1116,7 +1122,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 disabled={busy}
                 data-testid="task-resume"
                 onClick={() => void write(() => act(key, 'resume'), 'resume')}
-                className="rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+                className="rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
               >
                 Resume — back into Needs you
               </button>
@@ -1209,7 +1215,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 disabled={busy}
                 data-testid="task-done-next"
                 onClick={() => void doneAndNext()}
-                className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+                className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
               >
                 Done and next
               </button>
@@ -1227,7 +1233,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
               type="button"
               disabled={busy}
               onClick={() => void doneIt()}
-              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
             >
               Done
             </button>
@@ -1333,7 +1339,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
       {/* the project's list has no name: a task in it has no plan to say */}
       {t.standingList ? null : (
         <Prop label="Plan">
-          <button type="button" onClick={openPlanView} className="text-left hover:text-terracotta">
+          <button type="button" onClick={openPlanView} className="text-left hover:text-terracotta-strong">
             {t.planTitle}
           </button>
           {t.file ? (
@@ -1344,7 +1350,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 data-testid="plan-source"
                 onClick={() => openFileViewer(t.file!)}
                 title={t.file}
-                className="text-[11px] text-ink-3 hover:text-terracotta"
+                className="text-[11px] text-ink-3 hover:text-terracotta-strong"
               >
                 Open file
               </button>
@@ -1379,7 +1385,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
       ) : null}
       {t.waitingOn ? (
         <Prop label="Waiting on">
-          {isYou(t.waitingOn.owner) ? 'you' : (agents.find((a) => a.id === t.waitingOn!.owner)?.name ?? t.waitingOn.owner)}
+          {isYou(t.waitingOn.owner) ? 'you' : agentNameIn(agents, t.waitingOn.owner)}
           {t.waitingOn.action ? <span className="text-ink-2"> — {t.waitingOn.action}</span> : null}
           {carry ? (
             // which of the two a wait on an agent is
@@ -1392,7 +1398,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                   : 'Silos does not carry this wait to the agent — tell it, or answer for it'
               }
             >
-              {carry.kind === 'beat' ? `${agents.find((a) => a.id === carry.to)?.name ?? carry.to} sees it at its next beat` : 'you relay'}
+              {carry.kind === 'beat' ? `${agentNameIn(agents, carry.to)} sees it at its next beat` : 'you relay'}
             </span>
           ) : null}
         </Prop>
@@ -1404,7 +1410,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
       ) : null}
       {due ? (
         <Prop label="Due">
-          <span className={due.startsWith('overdue') && !finished ? 'text-terracotta' : ''}>{due.replace(/^due /, '')}</span>
+          <span className={due.startsWith('overdue') && !finished ? 'text-terracotta-strong' : ''}>{due.replace(/^due /, '')}</span>
         </Prop>
       ) : null}
       <Prop label="Reference">
@@ -1508,7 +1514,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                   <button
                     type="button"
                     onClick={() => void openSession(writer.folder, writer.id)}
-                    className="min-w-0 truncate text-ink hover:text-terracotta"
+                    className="min-w-0 truncate text-ink hover:text-terracotta-strong"
                     title={writer.title}
                   >
                     {writers.join(' and ')}
@@ -1567,13 +1573,13 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 >
                   <LiveMark />
                   <span className="text-ink">
-                    <span className="font-medium">{agents.find((a) => a.id === live.agentId)?.name ?? live.agentId ?? 'An agent'}</span> is working on it now
+                    <span className="font-medium">{knownAgentName(agents, live.agentId) ?? live.agentId ?? 'An agent'}</span> is working on it now
                     {live.session?.title ? <> — in «{live.session.title}»</> : null}.
                   </span>
                   <button
                     type="button"
                     onClick={() => live.session && void openSession(live.session.folder, live.session.id)}
-                    className="text-[12px] text-terracotta underline decoration-terracotta/40 underline-offset-2 hover:decoration-terracotta"
+                    className="text-[12px] text-terracotta-strong underline decoration-terracotta/40 underline-offset-2 hover:decoration-terracotta"
                   >
                     Open ›
                   </button>
@@ -1586,7 +1592,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
               <div data-testid="task-to-sign" className="mt-4 max-w-[62ch]">
                 <BindingAskCard
                   ask={signAsk}
-                  nameOf={(id) => agents.find((a) => a.id === id)?.name ?? id}
+                  nameOf={(id) => agentNameIn(agents, id)}
                   onSign={() => changePage({ kind: 'vault', sign: key })}
                   onOpenVault={() => changePage({ kind: 'vault' })}
                 />
@@ -1662,7 +1668,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                                 setUnlinking(unlinking === c.id ? null : c.id)
                               }}
                               title="It stays in this task's history; it stops being the conversation working it"
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[12px] text-ink-3 hover:text-terracotta aria-expanded:text-ink"
+                              className="shrink-0 rounded px-1.5 py-0.5 text-[12px] text-ink-3 hover:text-terracotta-strong aria-expanded:text-ink"
                             >
                               Unlink…
                             </button>
@@ -1716,12 +1722,14 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                 title="Wakes"
                 testId="task-wake-history"
                 aside={
-                  mode.view.history.some((w) => w.state === 'queued') ? <span className="text-[11.5px] font-medium text-terracotta">waiting</span> : undefined
+                  mode.view.history.some((w) => w.state === 'queued') ? (
+                    <span className="text-[11.5px] font-medium text-terracotta-strong">waiting</span>
+                  ) : undefined
                 }
               >
                 <WakeHistory
                   view={mode.view}
-                  ownerName={ownerAgent?.name ?? t.owner}
+                  ownerName={ownerName}
                   stuck={t.flow?.stalled && t.flow.stalledCause === 'blocker-cancelled' ? stallLine(t, plan) : null}
                   onOpen={(sid) => {
                     const w = whereIs(sid)
@@ -1748,14 +1756,14 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                         />
                         <div className="max-w-[66ch] rounded-lg border border-line bg-panel px-3 py-2">
                           <div className="text-[11.5px] text-ink-3">
-                            <span className="text-ink-2">{agents.find((a) => a.id === it.by)?.name ?? it.by ?? 'An agent'}</span>
+                            <span className="text-ink-2">{knownAgentName(agents, it.by) ?? it.by ?? 'An agent'}</span>
                             {` · ${relTime(it.at, now)}`}
                             {' · '}
                             <button
                               type="button"
                               data-testid="reply-conversation-door"
                               onClick={() => void openSession(it.card!.folder, it.card!.sessionId, { exact: true })}
-                              className="underline decoration-line underline-offset-2 hover:text-terracotta"
+                              className="underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                             >
                               conversation ›
                             </button>
@@ -1771,7 +1779,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                           {it.undated ? ' · earlier' : ` · ${relTime(it.at, now)}`}
                           {/* the owner reads the note here — its provenance is said here */}
                           {'readOutside' in it && it.readOutside && it.readOutside.length > 0 ? (
-                            <span data-testid="note-read-outside" className="text-terracotta">
+                            <span data-testid="note-read-outside" className="text-terracotta-strong">
                               {' '}
                               — written after reading the web ({it.readOutside.join(', ')})
                             </span>
@@ -1790,7 +1798,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                                   const w = whereIs(convs[0]!.id)
                                   if (w) void openSession(w.folder, w.id)
                                 }}
-                                className="underline decoration-line underline-offset-2 hover:text-terracotta"
+                                className="underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                               >
                                 conversation ›
                               </button>
@@ -1822,9 +1830,9 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                           <button
                             type="button"
                             onClick={() => changePage(page)}
-                            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+                            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                           >
-                            {ref} ({agents.find((x) => x.id === a.owner)?.name ?? a.owner}) ›
+                            {ref} ({agentNameIn(agents, a.owner)}) ›
                           </button>
                         ) : (
                           ref
@@ -1927,8 +1935,8 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                                 }}
                                 className={
                                   isYou(t.waitingOn!.owner)
-                                    ? 'rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-50'
-                                    : 'rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink-2 hover:border-terracotta hover:text-terracotta'
+                                    ? 'rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-50'
+                                    : 'rounded-full border border-line px-2.5 py-0.5 text-[12px] text-ink-2 hover:border-terracotta hover:text-terracotta-strong'
                                 }
                               >
                                 {o}
@@ -1974,7 +1982,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                                   type="button"
                                   data-testid="task-held-open"
                                   onClick={() => void opener.open(to)}
-                                  className="self-start text-[12px] font-medium text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                                  className="self-start text-[12px] font-medium text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                                 >
                                   Open ›
                                 </button>
@@ -1996,7 +2004,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                                 })
                               }
                               title={`Your note lands on the task, then ${surface === 'console' ? 'its console' : 'a chat'} opens on it`}
-                              className="rounded-full border border-line px-3 py-1 text-[12px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta disabled:opacity-50"
+                              className="rounded-full border border-line px-3 py-1 text-[12px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta-strong disabled:opacity-50"
                             >
                               {boxVoice.secondary}
                             </button>
@@ -2018,7 +2026,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                             {...(answerAndDone ? { 'data-testid': 'task-answer-done' } : reviewing ? { 'data-testid': 'task-send-back' } : {})}
                             className={
                               boxVoice.reaches && !reviewing
-                                ? 'rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-50'
+                                ? 'rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-50'
                                 : 'rounded-full border border-line px-3 py-1 text-[12px] text-ink enabled:hover:border-ink-3 disabled:opacity-50'
                             }
                           >
@@ -2031,7 +2039,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                               data-testid="task-approve"
                               onClick={approve}
                               title="Closes the review — your words, if any, ride as its note"
-                              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-50"
+                              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-50"
                             >
                               Approve
                             </button>
@@ -2059,7 +2067,7 @@ export function TaskPage({ planKey, taskId, from, give: openOnGive = false }: { 
                         <button
                           type="button"
                           onClick={() => openFileViewer(f.path)}
-                          className="flex w-full min-w-0 items-baseline gap-2 text-left hover:text-terracotta"
+                          className="flex w-full min-w-0 items-baseline gap-2 text-left hover:text-terracotta-strong"
                           title={f.path}
                         >
                           <span className="min-w-0 truncate text-[13px] text-ink">{basename(f.path)}</span>

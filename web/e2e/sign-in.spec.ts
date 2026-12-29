@@ -16,7 +16,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
-import { startServer, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { startServer, openConsole, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('sign-in')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -57,7 +57,7 @@ test('no Silos ID: a local visit with NO token sees «Pair this browser»; a pas
   await expect(page.getByRole('heading', { name: 'Pair this browser' })).toBeVisible()
   await expect(page.getByText('Open the link the server prints at start, or paste the token from')).toBeVisible()
   await expect(page.getByText('Continue with Google')).toHaveCount(0)
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('apps-rail')).toHaveCount(0)
   await page.screenshot({ path: join(SHOTS_DIR, 'c-pair-this-browser.png') })
   // a wrong token is said, not swallowed
   await page.getByLabel('Token from ~/.silos/token').fill('not-the-token')
@@ -66,15 +66,15 @@ test('no Silos ID: a local visit with NO token sees «Pair this browser»; a pas
   // the right one opens the app — and the browser stays paired
   await page.getByLabel('Token from ~/.silos/token').fill(normal.token)
   await page.getByRole('button', { name: 'Pair this browser' }).click()
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('apps-rail')).toBeVisible()
   await page.reload()
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('apps-rail')).toBeVisible()
   await context.close()
   // the printed link pairs a fresh browser in one click
   const fresh = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const p2 = await fresh.newPage()
   await p2.goto(`${normal.url}/?token=${normal.token}`)
-  await expect(p2.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await expect(p2.getByTestId('apps-rail')).toBeVisible()
   await fresh.close()
 })
 
@@ -100,9 +100,9 @@ test('Silos ID from server.env: the public config says so; a LOCAL visit with no
   const page = await context.newPage()
   await page.goto(`${withLogin.url}/`)
   await expect(page.getByRole('button', { name: /Continue with Google/ })).toBeVisible()
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('apps-rail')).toHaveCount(0)
   await page.goto(`${withLogin.url}/?token=${withLogin.token}`)
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('apps-rail')).toBeVisible()
   await context.close()
 })
 
@@ -120,7 +120,7 @@ test('Silos ID on, "remote" visit without a token: login screen (screenshot) —
   await expect(page.getByRole('heading', { name: 'Silos' })).toBeVisible()
   await expect(page.getByText('?token=')).toBeVisible() // the escape hatch, documented on the door
   // the app is NOT mounted behind it
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('apps-rail')).toHaveCount(0)
   expect(leaks).toEqual([])
   await page.screenshot({ path: join(SHOTS_DIR, 'a-login-screen.png') })
   await context.close()
@@ -130,7 +130,7 @@ test('Silos ID on, "remote" with ?token= (manual escape hatch): gets in without 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: TUNNEL_HEADERS })
   const page = await context.newPage()
   await page.goto(`${withLogin.url}/?token=${withLogin.token}`)
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('apps-rail')).toBeVisible()
   await expect(page.getByText('Continue with Google')).toHaveCount(0)
   await context.close()
 })
@@ -144,7 +144,7 @@ test('Google identity in the sidebar footer (screenshot)', async ({ browser }) =
     localStorage.setItem('silos-google-identity', JSON.stringify({ email: 'owner@example.com', name: 'Owner', photo: null }))
   })
   await page.goto(`${withLogin.url}/?token=${withLogin.token}`)
-  await expect(page.locator('aside').getByLabel('Automations', { exact: true })).toBeVisible()
+  await openConsole(page)
   await expect(page.getByText('owner@example.com')).toBeVisible() // sidebar footer
   await page.screenshot({ path: join(SHOTS_DIR, 'b-sidebar-google-identity.png') })
   await context.close()

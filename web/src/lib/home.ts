@@ -26,6 +26,7 @@ import { countsOf } from './counts'
 import { territoriesOf } from './territory'
 import { mungeFolder } from './folder-key'
 import { sameProject } from '../../../server/src/project-scope'
+import { waitsOnOwner } from '../../../server/src/waits-on-owner'
 import { baselineWords } from './initiative'
 import { isStandingParent, isTaskRow, taskTitle } from './home-projects'
 import type {
@@ -125,6 +126,12 @@ export function scopeInbox(rows: readonly InboxItem[], folder: string, agentIds:
       // a newer Silos is the install's, not a project's: the global Home says it once
       case 'silosUpdate':
         break
+      // so is its trash
+      case 'trashLeftovers':
+        break
+      // an engine is the machine's: the global Home says it once
+      case 'engineUpdate':
+        break
       case 'integrity':
         if (r.agentId === null || agentIds.has(r.agentId)) out.push(r)
         break
@@ -219,7 +226,8 @@ export function stoppedWords(names: readonly string[]): string {
   return `${names.length} automations couldn't run: ${list}`
 }
 
-export function failedTimes(streak: number): string {
+export function failedTimes(streak: number, failure?: { class: string }): string {
+  if (failure?.class === 'missed') return "didn't run"
   return streak <= 1 ? 'failed' : streak === 2 ? 'failed twice' : `failed ${streak} times in a row`
 }
 
@@ -261,13 +269,23 @@ export function pruneAnswered(answered: Map<string, number>, needsYou: readonly 
 // engineCompatRow: `due`); an engine newer than Silos was built for stops
 // nothing — a quiet note beside the pulse (aheadEngines), never «stops work».
 export function isWaiting(i: InboxItem): boolean {
-  if (i.kind === 'taskLine') return false
-  if (i.kind === 'engineCompat') return i.urgency !== 'routine'
-  // an unwired engine stops nothing either: a quiet row with its door
-  if (i.kind === 'engineUnwired') return false
-  // a newer Silos stops nothing: the date line's quiet chip, never Needs you
-  if (i.kind === 'silosUpdate') return false
-  return !isTaskRow(i) || i.urgency !== 'routine'
+  return waitsOnOwner(i)
+}
+
+// «Holds someone up» (docs/product.md, moment 2): what waits on you that is
+// NOT a task you own — a question, an approval, a failed run, an agent's
+// task stopped on your answer. A task of your own that leads the list (its
+// date is near, or an agent's task comes after it) is «yours»: it waits in
+// Needs you, and is never counted as someone held up. The ONE predicate of
+// every count of Needs you — Home's head, its foot, the sheet it opens.
+export function holdsSomeoneUp(i: InboxItem, isOwnTask: (key: string) => boolean): boolean {
+  return isWaiting(i) && !(isTaskRow(i) && isOwnTask(i.item.key))
+}
+export const holdsWords = (n: number): string => `${n} ${n === 1 ? 'holds' : 'hold'} someone up`
+// the sheet's line: the same count as the head that opened it, then the
+// tasks of your own its list also carries
+export function needsYouWords(holds: number, own: number): string {
+  return [...(holds > 0 ? [holdsWords(holds)] : []), ...(own > 0 ? [`${own} of your own, due or with an agent waiting`] : [])].join(' · ')
 }
 
 // Home's ONE list («yours to do» and «needs you» are the same thing):
@@ -291,7 +309,17 @@ export interface HomeList<T> {
   hiddenHolds: number
   hiddenYours: number
 }
-export function homeList<T>(holding: readonly T[], yours: readonly T[], asks: (i: T) => boolean, max = HOME_LIST_MAX): HomeList<T> {
+// The counts are by what a row is CALLED, not by where it sits: a task of the
+// owner's that leads (a gate, a near date) is drawn first but reads «yours»,
+// so `own` counts it with the owner's own — the head never says a number its
+// rows contradict.
+export function homeList<T>(
+  holding: readonly T[],
+  yours: readonly T[],
+  asks: (i: T) => boolean,
+  max = HOME_LIST_MAX,
+  own: (i: T) => boolean = () => false,
+): HomeList<T> {
   let cards = 0
   const all: Array<HomeListRow<T>> = [
     ...holding.map((item, i) => {
@@ -302,8 +330,10 @@ export function homeList<T>(holding: readonly T[], yours: readonly T[], asks: (i
     ...yours.map((item) => ({ item, holds: false, card: false })),
   ]
   const rows = all.slice(0, max)
-  const shownHolds = rows.filter((r) => r.holds).length
-  return { rows, holds: holding.length, yours: yours.length, hiddenHolds: holding.length - shownHolds, hiddenYours: yours.length - (rows.length - shownHolds) }
+  const called = (r: HomeListRow<T>): 'holds' | 'yours' => (r.holds && !own(r.item) ? 'holds' : 'yours')
+  const holds = all.filter((r) => called(r) === 'holds').length
+  const shown = rows.filter((r) => called(r) === 'holds').length
+  return { rows, holds, yours: all.length - holds, hiddenHolds: holds - shown, hiddenYours: all.length - holds - (rows.length - shown) }
 }
 
 // What is true of one engine verdict, in a few words: who has to act.
@@ -602,13 +632,15 @@ function headlineCore(input: {
         head = `${siloSummaryWords(top)}${tail}`
         break
       case 'failedRun':
-        head = `${agentName(top.agentId)}'s ${top.automation.name} ${failedTimes(top.streak)}: ${top.failure.text}${tail}`
+        head = `${agentName(top.agentId)}'s ${top.automation.name} ${failedTimes(top.streak, top.failure)}: ${top.failure.text}${tail}`
         break
       case 'accountLimit':
         head = `${limitWords(top, now)}${tail}`
         break
       case 'missedRetry':
-        head = `${agentName(top.agentId)}'s ${top.automation.name} was due to retry ${ago(Date.parse(top.dueAt), now)} and didn't${tail}`
+        head = top.held
+          ? `${agentName(top.agentId)}'s ${top.automation.name} is paused — its retry is held${tail}`
+          : `${agentName(top.agentId)}'s ${top.automation.name} was due to retry ${ago(Date.parse(top.dueAt), now)} and didn't${tail}`
         break
       case 'territoryOff':
         head = `${agentName(top.agentId)}'s territory turned off — it is Only when told${tail}`
@@ -652,7 +684,13 @@ function headlineCore(input: {
       case 'engineUnwired':
         head = `${top.voice}${tail}`
         break
+      case 'trashLeftovers':
+        head = `${top.voice}${tail}`
+        break
       case 'silosUpdate':
+        head = `${top.voice}${tail}`
+        break
+      case 'engineUpdate':
         head = `${top.voice}${tail}`
         break
       case 'plansBaseline':
@@ -665,7 +703,7 @@ function headlineCore(input: {
         head = `${top.count} closed ${top.count === 1 ? 'plan still has' : 'plans still have'} open tasks${tail}`
         break
       case 'tasksUnreadable':
-        head = `${top.count} ${top.count === 1 ? 'task' : 'tasks'} in ${top.plan.title} can't be read${tail}`
+        head = top.whole ? `${top.voice}${tail}` : `${top.count} ${top.count === 1 ? 'task' : 'tasks'} in ${top.plan.title} can't be read${tail}`
         break
       case 'consoleIdle':
         head = `${agentName(top.agentId)}'s console is open and idle — ${top.count} ${top.count === 1 ? 'wake waits' : 'wakes wait'} for it${tail}`

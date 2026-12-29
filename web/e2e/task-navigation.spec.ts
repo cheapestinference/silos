@@ -35,7 +35,7 @@ const palette = async (page: Page, q: string) => {
 }
 
 test('⌘K: plan#id goes straight to the task; #id finds it; Enter opens it', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByTestId('home-needs-you')).toBeVisible()
   await palette(page, 'public-launch#l8')
   await expect(page.getByTestId('palette-task').first()).toContainText('Fix the RSS feed')
@@ -47,7 +47,7 @@ test('⌘K: plan#id goes straight to the task; #id finds it; Enter opens it', as
 })
 
 test('⌘K: an operator lists tasks alone and offers its view', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByTestId('home-needs-you')).toBeVisible()
   await palette(page, 'is:untouched')
   await expect(page.locator('[data-testid="palette-task"][data-task="public-launch#l5"]')).toBeVisible()
@@ -111,14 +111,14 @@ test("a plan's name in the sidebar opens its open tasks; the chevron only folds"
 })
 
 test('the origin: Needs you is the way back, Esc too, and a refresh keeps it', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   await inbox.locator('li', { hasText: 'Choose the docs theme' }).getByRole('button', { name: 'Open task' }).click()
   await expect(page.getByTestId('task-back')).toHaveText('Needs you')
   await page.reload()
   await expect(page.getByTestId('task-back')).toHaveText('Needs you')
   await page.keyboard.press('Escape')
-  await expect(page).toHaveURL(/\/\?sheet=needs-you$/)
+  await expect(page).toHaveURL(/\/console\?sheet=needs-you$/)
   await expect(page.getByTestId('sheet-needs-you')).toBeVisible()
   // Esc closes the sheet, and the address follows
   await page.keyboard.press('Escape')
@@ -168,7 +168,7 @@ test('a stuck blocked task wears the accent with its cause; the Blocked column s
 })
 
 test("Needs you leads with the task: the tile's line and the sheet's row", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const tile = page.getByTestId('home-needs-you')
   await expect(tile).toContainText('Proofread the post')
   await expect(tile).not.toContainText('Yours in the plan')

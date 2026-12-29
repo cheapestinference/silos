@@ -7,10 +7,10 @@
 // (one attended chat turn on the stub) and its answer comes back as a card;
 // then «What should Ana do first?» and «Give to Ana».
 // Evidence screenshots under web/test-results/shots/first-run/ when SILOS_SHOTS=1.
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { startServer, cleanupTempDirs, type E2EServer, shotsDir, STUB_AUTH_STATUS } from './helpers'
 
 const SHOTS = process.env.SILOS_SHOTS ? shotsDir('first-run') : null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -37,6 +37,10 @@ test('name + mission + Give in fewer than three screens — no commands, no deci
   await page.goto(`${srv.url}/?token=${srv.token}`)
   const welcome = page.getByTestId('welcome')
   await expect(welcome).toBeVisible()
+  // beside the apps the agent's question is one line; the tour is one click behind it
+  await welcome.getByTestId('welcome-give').click()
+  await expect(welcome.getByTestId('welcome-ask')).toBeVisible()
+  await welcome.getByRole('button', { name: 'Set it up yourself' }).click()
   await expect(welcome.getByTestId('tour-project')).toBeVisible()
   await expect(welcome).not.toContainText(/cp -r|claude plugin install|npm /)
   // the machine never signed in to Claude (an isolated HOME): the first step
@@ -81,4 +85,117 @@ test('name + mission + Give in fewer than three screens — no commands, no deci
   await give.getByTestId('give-primary').click()
   await expect(meeting.getByTestId('give-given')).toContainText('Given to Ana: Reconcile October', { timeout: 15_000 })
   await shot(page, 'given.png')
+})
+
+// the one question: a signed-in machine, one sentence, Start — the agent is
+// made with every default and the sentence is its first conversation
+test('one sentence and Start: an agent of its own, fenced to a new project, working on it', async ({ page }) => {
+  const own: E2EServer & { home?: string } = await startServer({ fresh: true, stubClaude: true, taskMode: false })
+  try {
+    mkdirSync(join(own.home!, '.claude'), { recursive: true })
+    writeFileSync(
+      join(own.home!, '.claude', STUB_AUTH_STATUS),
+      JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'owner@e2e.test', subscriptionType: 'pro' }),
+    )
+    await page.goto(`${own.url}/?token=${own.token}`)
+    await page.getByTestId('welcome-give').click()
+    const ask = page.getByTestId('welcome-ask')
+    await expect(ask).toBeVisible()
+    await expect(ask.getByTestId('welcome-ask-signin')).toHaveCount(0)
+    await shot(page, 'ask.png')
+    await ask.getByLabel('What do you want done?').fill('Tidy the README of this project')
+    await ask.getByRole('button', { name: 'Start' }).click()
+    // it lands in the conversation opened on that sentence, its first task
+    await expect(page.getByTestId('welcome')).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByTestId('first-meeting')).toHaveCount(0)
+    await expect.poll(async () => page.url(), { timeout: 30_000 }).toMatch(/assistant/)
+    await page.waitForTimeout(1500)
+    await shot(page, 'ask-sent.png')
+    expect(existsSync(join(own.home!, 'Silos', 'assistant'))).toBe(true)
+    const agents = (await (await page.request.get(`${own.url}/api/agents`, { headers: { 'x-token': own.token } })).json()) as
+      { id: string; folder: string }[] | { agents: { id: string; folder: string }[] }
+    const list = Array.isArray(agents) ? agents : agents.agents
+    expect(list.some((a) => a.id === 'assistant')).toBe(true)
+    // the sentence is a task of its project's list, owned by it
+    const plan = JSON.parse(readFileSync(join(own.home!, 'Silos', 'assistant', 'plans', 'tasks.plan.json'), 'utf8')) as {
+      tasks: { title: string; owner: string }[]
+    }
+    expect(plan.tasks.map((t) => [t.title, t.owner])).toEqual([['Tidy the README of this project', 'assistant']])
+  } finally {
+    await own.stop()
+  }
+})
+
+// a machine that already worked with its engine: the folders it worked in
+// are offered, and one button makes a project of each — their conversations
+// are then that agent's, read where they are
+test('folders already worked in: one button makes a project of each, with its conversations', async ({ page }) => {
+  const own: E2EServer & { home?: string } = await startServer({ fresh: true, stubClaude: true, taskMode: false })
+  try {
+    mkdirSync(join(own.home!, '.claude'), { recursive: true })
+    writeFileSync(
+      join(own.home!, '.claude', STUB_AUTH_STATUS),
+      JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'owner@e2e.test', subscriptionType: 'pro' }),
+    )
+    const shop = join(own.home!, 'code', 'shop')
+    const blog = join(own.home!, 'code', 'blog')
+    for (const [folder, id, said] of [
+      [shop, 'w1', 'add the checkout page'],
+      [shop, 'w2', 'fix the cart total'],
+      [blog, 'w3', 'draft the launch post'],
+    ] as const) {
+      mkdirSync(folder, { recursive: true })
+      const dir = join(own.root, folder.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        join(dir, `${id}.jsonl`),
+        [
+          { type: 'user', cwd: folder, timestamp: '2026-08-18T10:00:00.000Z', message: { role: 'user', content: said } },
+          { type: 'assistant', cwd: folder, timestamp: '2026-08-18T10:00:05.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
+        ]
+          .map((l) => JSON.stringify(l))
+          .join('\n') + '\n',
+      )
+    }
+    // …and one another engine wrote, in its own store and format: the list
+    // is of folders, whichever engine worked there
+    const notes = join(own.home!, 'code', 'notes')
+    mkdirSync(notes, { recursive: true })
+    const piDir = join(own.home!, '.pi', 'agent', 'sessions', '--notes--')
+    mkdirSync(piDir, { recursive: true })
+    writeFileSync(
+      join(piDir, '2026-11-03T11-00-00-000Z_0b5e9c1a.jsonl'),
+      [
+        { type: 'session', version: 3, id: '0b5e9c1a', timestamp: '2026-11-03T11:00:00.000Z', cwd: notes },
+        {
+          type: 'message',
+          id: 'u1',
+          parentId: null,
+          timestamp: '2026-11-03T11:00:00.000Z',
+          message: { role: 'user', content: [{ type: 'text', text: 'sort the meeting notes' }] },
+        },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join('\n') + '\n',
+    )
+    await page.goto(`${own.url}/?token=${own.token}`)
+    const worked = page.getByTestId('welcome-worked')
+    await expect(worked.getByRole('checkbox')).toHaveCount(3, { timeout: 30_000 })
+    await shot(page, 'worked.png')
+    await worked.getByRole('button', { name: 'Bring them in' }).click()
+    await expect(page.getByTestId('welcome')).toHaveCount(0, { timeout: 15_000 })
+    await shot(page, 'worked-home.png')
+    const got = (await (await page.request.get(`${own.url}/api/overview`, { headers: { 'x-token': own.token } })).json()) as {
+      agents: { id: string; folder: string | null; sessions: { id: string }[] }[]
+    }
+    const of = (id: string): string[] => (got.agents.find((a) => a.id === id)?.sessions ?? []).map((x) => x.id).sort()
+    expect(of('shop')).toEqual(['w1', 'w2'])
+    expect(of('blog')).toEqual(['w3'])
+    expect(of('notes')).toEqual(['pi_0b5e9c1a'])
+    expect(of('master')).toEqual([])
+    // the folder keeps what it had: the birth leaves only the fence's own file
+    expect(readdirSync(shop, { recursive: true }).map(String).sort()).toEqual(['.claude', '.claude/settings.local.json'])
+  } finally {
+    await own.stop()
+  }
 })

@@ -416,4 +416,19 @@ describe("homeList — Home's one list: what holds someone up, then the owner's 
     const late = homeList([...Array.from({ length: HOME_LIST_MAX }, (_, i) => `h${i}`), 'q'], [], (i) => i === 'q')
     expect(late.rows.some((r) => r.card)).toBe(false)
   })
+  it("counts a leading task of the owner's with the owner's own, shown or folded", () => {
+    for (const max of [HOME_LIST_MAX, 2, 4]) {
+      const l = homeList(
+        ['h1', 'own1', 'h2', 'own2'],
+        ['y1'],
+        () => false,
+        max,
+        (i) => i.startsWith('own'),
+      )
+      expect([l.holds, l.yours]).toEqual([2, 3])
+      const shownHolds = l.rows.filter((r) => r.holds && !r.item.startsWith('own')).length
+      expect(l.hiddenHolds).toBe(2 - shownHolds)
+      expect(l.hiddenYours).toBe(3 - (l.rows.length - shownHolds))
+    }
+  })
 })

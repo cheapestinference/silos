@@ -15,6 +15,7 @@
 // so any counter in the house can open exactly the tasks it counted.
 // Order: by last activity. Honest states: nothing is said before the plans
 // are read; the conversations no task names are counted, never hidden.
+import { SEG_GROUP, segItem } from '../segmented'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ChevronRight, Columns3, List, ListTree } from 'lucide-react'
 import { openFileViewer, openPlanDoor } from '../../lib/file-refs'
@@ -93,6 +94,7 @@ import { useExecutions } from '../../hooks/useExecutions'
 import { executionConversation, executionLine, executionsByTask, executionsWithoutTask, type ExecutionView } from '../../lib/executions'
 import { basename } from '../../lib/routes'
 import { SiloDoor } from '../silo/SiloDoor'
+import { agentNameIn } from '../../lib/agent-name'
 
 // What the view knows about its rows that a row cannot read from its task.
 // `hideYou`: in Mine the tab already says whose they are, so «you» is not
@@ -142,16 +144,16 @@ function TaskFacts({
       {below > 0 ? <span>{below} running below</span> : null}
       {stall ? <StallText>{stall}</StallText> : null}
       {stall && t.flow?.stalledCause === 'owner-outside-project' && (!t.flow.stalledBy || t.flow.stalledBy === t.id) ? (
-        <span data-testid="task-give-hint" className="text-terracotta">
+        <span data-testid="task-give-hint" className="text-terracotta-strong">
           Give to… ›
         </span>
       ) : null}
       {waits.map((w) => (
-        <span key={w.words} data-testid="task-wait" className={w.accent ? 'text-terracotta' : undefined}>
+        <span key={w.words} data-testid="task-wait" className={w.accent ? 'text-terracotta-strong' : undefined}>
           {w.words}
         </span>
       ))}
-      {due ? <span className={due.startsWith('overdue') ? 'text-terracotta' : ''}>{due}</span> : null}
+      {due ? <span className={due.startsWith('overdue') ? 'text-terracotta-strong' : ''}>{due}</span> : null}
     </div>
   )
 }
@@ -340,7 +342,7 @@ function BoardLayout({
                 </h3>
                 <span className="flex items-baseline gap-2">
                   {col.state === 'blocked' && needing > 0 ? (
-                    <span data-testid="board-blocked-need" className="text-[11px] text-terracotta">
+                    <span data-testid="board-blocked-need" className="text-[11px] text-terracotta-strong">
                       {needing} need you
                     </span>
                   ) : null}
@@ -439,7 +441,7 @@ function TreeLayout({
                       type="button"
                       onClick={() => onOpenPlan(plan.planKey)}
                       title={`${plan.title} — its tasks`}
-                      className="min-w-0 truncate text-left text-[13.5px] font-medium text-ink hover:text-terracotta"
+                      className="min-w-0 truncate text-left text-[13.5px] font-medium text-ink hover:text-terracotta-strong"
                     >
                       {plan.title}
                     </button>
@@ -515,7 +517,7 @@ function LensBody({
           type="button"
           aria-expanded={expanded}
           onClick={() => setOpen((o) => ({ ...o, [id]: !expanded }))}
-          className="flex w-full items-center gap-2.5 py-2.5 text-left hover:text-terracotta"
+          className="flex w-full items-center gap-2.5 py-2.5 text-left hover:text-terracotta-strong"
         >
           <ChevronRight size={13} aria-hidden="true" className={`shrink-0 text-ink-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
           {seal !== null ? (
@@ -532,7 +534,7 @@ function LensBody({
           </span>
           <span className="shrink-0 text-[12px] text-ink-2">
             {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
-            {live > 0 ? <span className="text-terracotta"> · {live} live</span> : null}
+            {live > 0 ? <span className="text-terracotta-strong"> · {live} live</span> : null}
           </span>
         </button>
         {expanded ? <div className="pb-3">{body(tasks)}</div> : null}
@@ -595,11 +597,11 @@ function LensBody({
         return group(
           g.root,
           root?.emoji ?? '',
-          mates > 0 ? `${root?.name ?? g.root}'s team` : (root?.name ?? g.root),
+          mates > 0 ? `${agentNameIn(agents, g.root)}'s team` : agentNameIn(agents, g.root),
           mates > 0
             ? g.members
                 .slice(1)
-                .map((m) => byId(m)?.name ?? m)
+                .map((m) => agentNameIn(agents, m))
                 .join(', ')
             : null,
           g.tasks,
@@ -751,6 +753,11 @@ function ClosedPlansStrip({
           {p.open > 0 ? (
             <>
               , <span className="text-[var(--health-amber)]">{p.open} still open</span>
+            </>
+          ) : null}
+          {p.unread > 0 ? (
+            <>
+              , <span className="text-[var(--health-amber)]">{p.unread} can’t be read</span>
             </>
           ) : null}
         </span>
@@ -979,7 +986,7 @@ export function TasksView() {
   const hasViews = reading.state === 'loading' || all.length > 0
   const layoutSwitch = (
     <>
-      <div role="group" aria-label="Layout" className="flex items-center gap-0.5">
+      <div role="group" aria-label="Layout" className={SEG_GROUP}>
         {(['list', 'board', 'tree'] as const).map((l) => {
           const label = LAYOUT_WORDS[l]
           const Icon = LAYOUT_ICON[l]
@@ -991,7 +998,7 @@ export function TasksView() {
               onClick={() => setLayout(l)}
               title={label}
               data-testid={`layout-${l}`}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[12px] ${layout === l ? 'text-ink' : 'text-ink-3 hover:text-ink'}`}
+              className={segItem(layout === l)}
             >
               <Icon size={14} aria-hidden="true" />
               <span className="max-sm:hidden">{label}</span>
@@ -1020,7 +1027,7 @@ export function TasksView() {
         aside={here.from ? <OriginBack words={origin.words} onBack={origin.go} testId="tasks-back" /> : null}
         title="Tasks"
         facts={
-          <span className="min-w-0 truncate" data-testid="tasks-pulse">
+          <span className="min-w-0 max-md:whitespace-normal md:truncate" data-testid="tasks-pulse">
             {reading.state === 'loading' ? (
               'Reading tasks…'
             ) : reading.state === 'absent' ? (
@@ -1038,7 +1045,7 @@ export function TasksView() {
               // Done holds the dropped too, said apart — dropped is finished, never done
               // «in N plans» covers only what is in plans; the rest is said «in no plan»
               <>
-                {preset === 'done' ? doneWords(shown) : `${head.open} open`}
+                {preset === 'done' ? doneWords(shown) : preset === 'mine' ? `${head.open} waiting on you` : `${head.open} open`}
                 {head.planCount === 0 ? null : head.noPlan === 0 ? (
                   <> in {plansWord(head.planCount)}</>
                 ) : (
@@ -1054,7 +1061,7 @@ export function TasksView() {
                 ) : null}
                 {head.live > 0 ? (
                   <>
-                    , <span className="text-terracotta">{head.live} live now</span>
+                    , <span className="text-terracotta-strong">{head.live} live now</span>
                   </>
                 ) : null}
                 .
@@ -1101,7 +1108,7 @@ export function TasksView() {
           {reading.state === 'absent' ? (
             <SiloDoor silo="plans" says="Tasks come with the Plans silo" className="text-[13px]" />
           ) : reading.state === 'error' && all.length === 0 ? (
-            <p role="alert" className="text-[13px] text-terracotta">
+            <p role="alert" className="text-[13px] text-terracotta-strong">
               The plans could not be read: {reading.error}
             </p>
           ) : null}
@@ -1151,7 +1158,7 @@ export function TasksView() {
                   type="button"
                   data-testid="tasks-empty-new"
                   onClick={() => setCreating((c) => c ?? { title: '', owner: null, n: 0 })}
-                  className="font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta/50"
+                  className="font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta/50"
                 >
                   Give an agent something to do.
                 </button>
@@ -1166,7 +1173,7 @@ export function TasksView() {
                     <Progress done={planHead.done} total={planHead.total} />
                   </div>
                   {planHead.waitsOnYou ? (
-                    <p data-testid="plan-head-wait" className="mt-1 text-[13px] text-terracotta">
+                    <p data-testid="plan-head-wait" className="mt-1 text-[13px] text-terracotta-strong">
                       {planHead.waitsOnYou}
                     </p>
                   ) : null}
@@ -1191,7 +1198,7 @@ export function TasksView() {
                   ) : (
                     <span
                       data-testid="lens-chip"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-terracotta-soft py-0.5 pl-2.5 pr-1 text-[12px] text-terracotta"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-terracotta-soft py-0.5 pl-2.5 pr-1 text-[12px] text-terracotta-strong"
                     >
                       Lens: {lensSilo.label ?? 'by team'}
                       <button
@@ -1208,14 +1215,14 @@ export function TasksView() {
                 ) : null}
               </div>
               {reading.state === 'error' ? (
-                <p role="alert" className="mt-2 text-[12px] text-terracotta">
+                <p role="alert" className="mt-2 text-[12px] text-terracotta-strong">
                   Showing the last reading — the plans could not be read again: {reading.error}
                 </p>
               ) : null}
 
               <RowMarksContext.Provider value={rowMarks}>
                 {keyError ? (
-                  <p role="alert" className="mt-2 text-[12px] text-terracotta">
+                  <p role="alert" className="mt-2 text-[12px] text-terracotta-strong">
                     {keyError}
                   </p>
                 ) : null}
@@ -1345,7 +1352,7 @@ export function TasksView() {
                   setSidebarList('conversations')
                   backToMobileList()
                 }}
-                className="text-ink underline-offset-2 hover:text-terracotta hover:underline"
+                className="text-ink underline-offset-2 hover:text-terracotta-strong hover:underline"
               >
                 Show them in the list
               </button>
@@ -1358,7 +1365,7 @@ export function TasksView() {
                 type="button"
                 onClick={() => setExecOpen((o) => !o)}
                 aria-expanded={execOpen}
-                className="text-ink underline-offset-2 hover:text-terracotta hover:underline"
+                className="text-ink underline-offset-2 hover:text-terracotta-strong hover:underline"
               >
                 {execOpen ? 'Hide them' : 'Show them'}
               </button>

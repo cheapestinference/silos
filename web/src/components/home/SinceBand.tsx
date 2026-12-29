@@ -13,6 +13,7 @@ import { sinceWhen, sinceWords, type HomeSince } from '../../lib/since'
 import type { AgentView } from '../../lib/types'
 import { Decided } from '../agent/Decided'
 import { Sheet } from '../Sheet'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function SinceBand({ since, now, nameOf, onOpen }: { since: HomeSince; now: number; nameOf: (id: string) => string; onOpen: () => void }) {
   const w = sinceWords(since, now, nameOf)
@@ -24,7 +25,7 @@ export function SinceBand({ since, now, nameOf, onOpen }: { since: HomeSince; no
           type="button"
           data-testid="home-since-decided"
           onClick={onOpen}
-          className="text-ink underline decoration-terracotta/40 underline-offset-[3px] hover:text-terracotta hover:decoration-terracotta"
+          className="text-ink underline decoration-terracotta/40 underline-offset-[3px] hover:text-terracotta-strong hover:decoration-terracotta"
         >
           {w.decided} ›
         </button>
@@ -52,7 +53,7 @@ export function SinceSheet({
   for (const c of since.decided) by.set(c.by, [...(by.get(c.by) ?? []), c])
   const nameOf = (id: string): string => {
     const a = agents.find((x) => x.id === id)
-    return a ? (a.id === MASTER_ID ? 'Anywhere' : a.name) : id
+    return a ? (a.id === MASTER_ID ? 'Anywhere' : a.name) : agentNameIn(agents, id)
   }
   const reread = (agentId: string): void => {
     Promise.resolve(api.agents.heartbeat?.(agentId))
@@ -84,7 +85,7 @@ export function SinceSheet({
         </section>
       ))}
       {error ? (
-        <p role="alert" className="mt-2 text-xs text-terracotta">
+        <p role="alert" className="mt-2 text-xs text-terracotta-strong">
           {error}
         </p>
       ) : null}

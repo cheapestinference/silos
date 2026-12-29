@@ -17,6 +17,8 @@ import { CLAUDE_CMD, claudeInstallDirs } from './binary.js'
 import { claudeFencePermission } from './fence.js'
 import { claudeProjectStores } from './stores.js'
 import { claudeExportSnippet } from './export.js'
+import { claudeIdentities, loginStateOf } from './auth-status.js'
+import { loginSpent } from './plan-usage.js'
 import { CLAUDE_UPDATE_LABEL, claudeVersions } from './version.js'
 import { ClaudeHeadless, claudeEngine, type ClaudeHeadlessDeps } from './headless.js'
 import { join } from 'node:path'
@@ -182,6 +184,43 @@ export const claudeCode: Harness = {
     // a Claude account never runs on another engine (Anthropic restricts
     // subscription OAuth to Claude Code); an engine-owned provider never reaches Claude
     kinds: ['claude-account', 'anthropic-compatible'],
+    // an account is its config dir, the machine's own login the one in the
+    // operator's home (an app has a HOME of its own). A keyed provider is its
+    // address and its key.
+    appChoiceEnv: ['CLAUDE_CONFIG_DIR'],
+    accountEnv: (p, home, model) => {
+      if (p.kind === 'claude-account') return { env: { CLAUDE_CONFIG_DIR: p.configDir ?? join(home, '.claude') } }
+      if (p.kind !== 'anthropic-compatible' || p.apiKey === '') return null
+      const env: Record<string, string> = { ANTHROPIC_BASE_URL: p.baseUrl, ANTHROPIC_AUTH_TOKEN: p.apiKey }
+      const models = p.models ?? []
+      // the gateway has none of Claude's own ids (a 404): the default model
+      // and every family alias name one of its own — the documented
+      // variables (code.claude.com/docs/en/model-config, «Environment
+      // variables»). SMALL_FAST is the deprecated name of the haiku one, for
+      // an older claude. They move aliases alone: an id passed whole
+      // (`--model claude-…`) is sent as it reads.
+      if (models.length > 0) {
+        const main = model !== undefined && models.includes(model) ? model : models[0]!
+        const small = models[1] ?? models[0]!
+        Object.assign(env, {
+          ANTHROPIC_MODEL: main,
+          ANTHROPIC_DEFAULT_OPUS_MODEL: main,
+          ANTHROPIC_DEFAULT_SONNET_MODEL: main,
+          ANTHROPIC_DEFAULT_FABLE_MODEL: main,
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: small,
+          ANTHROPIC_SMALL_FAST_MODEL: small,
+        })
+      }
+      return { env, key: p.apiKey, ...(models.length > 0 ? { models } : {}) }
+    },
+    // Claude's own answer first (auth-status.ts, the one every page reads); a
+    // «signed in» is then held against the login's file, which says when
+    // nothing usable is left in it (plan-usage.ts loginSpent)
+    loginState: async (p, home) => {
+      if (p.kind !== 'claude-account') return null
+      const state = loginStateOf(await claudeIdentities(home).read(p.configDir))
+      return state === 'ok' && loginSpent(p.configDir ?? join(home, '.claude')) ? 'signed-out' : state
+    },
     export: { target: 'claude', snippet: claudeExportSnippet },
   },
   ui: {
@@ -221,7 +260,8 @@ export const claudeCode: Harness = {
     return {
       reader: new ClaudeReader(ctx.root, join(ctx.dataDir, 'cache', 'sessions.json'), ctx.muted, ctx.ephemeral, join(ctx.dataDir, 'trash')),
       ...(ctx.modelCatalog ? { modelFetcher: fetchModelsWithSdk() } : {}),
-      versionOptions: {},
+      // its own auto-updater's documented switch lives in the operator's settings.json
+      versionOptions: { settingsPath: join(ctx.home, '.claude', 'settings.json'), backupDir: join(ctx.home, '.silos', 'claude-settings-backups') },
       ready,
       afterServer: (s) => {
         if (!start) throw new Error('claude-code: the transcript watcher is not loaded yet — await Booted.ready() before afterServer()')

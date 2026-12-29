@@ -243,7 +243,11 @@ export function scanSource(source: SourceSpec, locs: SiloLocations): SourceScan 
       let names: string[]
       try {
         names = readdirSync(dir).sort()
-      } catch {
+      } catch (err) {
+        // gone meanwhile: nothing to read; there and closed to Silos: said
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR')
+          out.unreadable.push({ location, path: dir, rel: [...prefix, ...relParts].join('/'), reason: `the folder can't be listed (${code})` })
         return
       }
       entries += names.length

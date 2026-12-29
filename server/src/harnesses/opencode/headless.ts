@@ -65,14 +65,13 @@ import type { AgentStateStore } from '../../agent-state.js'
 import type { ChatService } from '../../chat-service.js'
 import type { ChatTurnHooks, HeadlessEngine } from '../contract.js'
 import type { ChatEvent } from '../../chat-types.js'
-import { resolveCascade, validateTurnOverrides } from '../../cockpit.js'
+import { readsConversationPrefs, resolveCascade, validateTurnOverrides } from '../../cockpit.js'
 import type { ConversationPrefsStore } from '../../conversation-prefs.js'
 import { cleanEnv } from '../../env.js'
 import type { LineageStore } from '../../lineage.js'
 import type { NativeStore } from '../../native-store.js'
 import type { FenceOverlay } from '../../territory.js'
-import type { ResolvedProvider } from '../../providers-store.js'
-import type { Agent } from '../../types.js'
+import { modelToLaunch, type RunsOn } from '../../runs-on.js'
 import type { VaultStore } from '../../vault-store.js'
 import { harnessForId } from '../registry.js'
 import { assembleOpencode } from './assemble.js'
@@ -80,7 +79,7 @@ import { modeArgs } from './auto-mode.js'
 import { envFor } from './launch.js'
 import type { MessageReads } from '../../message-reads.js'
 
-const RATE_LIMIT_RE = /rate limit|429|quota|too many requests/i
+const RATE_LIMIT_RE = /rate limit|\b429\b|quota|too many requests/i
 const KILL_GRACE_MS = 5000
 // after the child exits, how long its stdout may stay open (a grandchild
 // that escaped the group) before Silos stops waiting for it
@@ -108,10 +107,9 @@ export interface OpenCodeHeadlessDeps {
   lineage?: LineageStore
   vault?: VaultStore
   territory?: { fenceFor(agentId: string): FenceOverlay | null }
-  /** The turn's provider through the Claude engine's cascade
-   *  (ChatService.providerForTurn: the pin — turn › conversation — else the
-   *  agent's own, with its declared fallback applied). Absent: none. */
-  providerFor?: (agent: Agent, pinnedId: string | undefined, turnId?: string) => ResolvedProvider | null
+  /** The turn's provider and model (ChatTurnHooks.runsOn). Absent: no
+   *  provider, and the cascade's model as stored. */
+  runsOn?: (...a: Parameters<ChatTurnHooks['runsOn']>) => RunsOn
   /** The agent's role prompt (ChatService.systemAppendFor) — the console's. */
   systemAppendFor?: (agentId: string, has: readonly string[]) => string | null
   /** The inbox's serving (message-reads.ts). */
@@ -182,18 +180,19 @@ export class OpenCodeHeadless {
         yield { ev: 'chat-error', turnId, error: `agent folder does not exist: ${cwd} — did it get moved or renamed? Update it in the agent settings.` }
         return
       }
-      // the cockpit cascade, as the Claude engine resolves it: an unattended
-      // run ignores the conversation level
+      // the cockpit cascade, as the Claude engine resolves it: a run or a
+      // wake ignores the conversation level (readsConversationPrefs)
       const turnOverrides = input.overrides !== undefined ? validateTurnOverrides(input.overrides) : undefined
-      const conv = !input.unattended && resume && this.deps.convPrefs ? this.deps.convPrefs.get(folder, resume.sessionId) : null
+      const conv = readsConversationPrefs(input) && resume && this.deps.convPrefs ? this.deps.convPrefs.get(folder, resume.sessionId) : null
       const cockpit = resolveCascade({ ...(agent.model ? { model: agent.model } : {}) }, conv, turnOverrides)
-      // the provider, by the same cascade as a Claude turn (the turn's pin,
-      // else the conversation's, else the agent's own — fallback applied);
-      // assemble turns it into config + SILOS_PROVIDER_KEY (launch.ts
-      // providerLaunch), and the model into a provider/model id (a Claude
+      // provider and model, resolved together (runs-on.ts); assemble turns
+      // the first into config + SILOS_PROVIDER_KEY (launch.ts
+      // providerLaunch), and the second into a provider/model id (a Claude
       // alias like `opus` with no provider of Silos's names nothing: the
       // operator's default stands)
-      const provider = this.deps.providerFor?.(agent, turnOverrides?.provider ?? conv?.provider, turnId) ?? null
+      const runsOn = this.deps.runsOn?.(agent, { turn: turnOverrides, conversation: conv }, turnId) ?? null
+      const provider = runsOn?.provider ?? null
+      const pickedModel = runsOn ? modelToLaunch(runsOn) : (cockpit.model ?? null)
       const bypass = cockpit.permissionMode === 'bypassPermissions'
       if (!bypass) console.warn(`opencode run: permission mode ${cockpit.permissionMode} — asks are auto-rejected by opencode in headless mode`)
       // bypass → `--auto`, plan → `--agent plan`; acceptEdits → nothing:
@@ -218,7 +217,7 @@ export class OpenCodeHeadless {
         cwd,
         {
           provider,
-          model: cockpit.model ?? null,
+          model: pickedModel,
           ...(input.turn?.class === 'heartbeat' ? { heartbeat: input.turn.regime?.tools === true ? ('tools' as const) : true } : {}),
           // what Silos keeps for this launch's places (loads-scopes.ts): the
           // folder's, then the agent's — every turn: chat, run, wake, round

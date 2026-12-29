@@ -369,11 +369,16 @@ describe('entry points', () => {
   it('a pinned model the key no longer lists is the alert too', () => {
     useStore.setState({
       convPrefs: { provider: 'ci', model: 'glm-9' },
-      detail: detail([turn({ role: 'user', text: 'hi' }), turn({ text: 'Hello', turnEnded: true })]),
+      detail: {
+        ...detail([turn({ role: 'user', text: 'hi' }), turn({ text: 'Hello', turnEnded: true })]),
+        lostChoice: { why: 'not-listed', provider: 'ci', label: 'cheapestinference · kimi-k3, qwen3.8-max', model: 'glm-9' },
+      },
     })
     render(<ContextColumn />)
-    fireEvent.click(screen.getByRole('button', { name: /Can’t run · cheapestinference · kimi-k3, qwen3.8-max no longer lists glm-9/ }))
-    expect(useStore.getState().providerPanel?.reason).toContain('no longer lists glm-9')
+    // the plain runs-on control is replaced by the alert, which names the lost model
+    expect(screen.queryByRole('button', { name: 'Change what it runs on' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /glm-9/ }))
+    expect(useStore.getState().providerPanel?.reason).toContain('glm-9')
   })
 
   it('with nothing wrong, the runs-on line is still the control: a click opens the panel without a reason', () => {

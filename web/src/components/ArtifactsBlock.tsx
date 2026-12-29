@@ -34,7 +34,7 @@ export function FilesParts({ count, folder, browseLabel = 'Browse the folder' }:
           type="button"
           onClick={() => changePage({ kind: 'files', folder })}
           title={folder}
-          className="ml-auto text-[12px] text-ink-2 hover:text-terracotta"
+          className="ml-auto text-[12px] text-ink-2 hover:text-terracotta-strong"
         >
           {browseLabel} ›
         </button>
@@ -94,7 +94,7 @@ export function ArtifactsBlock({ agentId, folder }: { agentId?: string; folder?:
                       paints entries from that response; noopener is explicit belt-and-suspenders. */}
                   <a href={a.url} target="_blank" rel="noopener noreferrer" title={a.path} className="flex w-full items-center justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-sm text-ink group-hover:text-terracotta">{a.title}</span>
+                      <span className="truncate text-sm text-ink group-hover:text-terracotta-strong">{a.title}</span>
                       <ExternalLink
                         size={11}
                         aria-hidden="true"

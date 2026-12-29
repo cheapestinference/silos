@@ -43,11 +43,30 @@ sentence.
 Its birth asks no decisions: `POST /api/agents`
 takes a name and, optionally, its project, a mission and one ask of how it
 works — the id is the name's slug (`server/src/slug.ts`, the one slugifier;
-the client sends none). Its folder is its project's folder itself
+the client sends none), always safe ASCII and always free
+(`AgentRegistry.freeId`: `-2`, `-3`… when another agent, archived included,
+has it or it is a word that means someone else — `shared`, `owner`, `peer`;
+`agent` when the name is in a script the slug can't spell, as with «財務»).
+A slug that keeps no more than half of what was typed is never used
+(`slugWorth`): when symbols are what was lost («C++», «!!!») the name is
+refused with what to type instead (`slugRefusal`: 400 at a birth, for the
+agent's name and the project's, and a problem in a role pack's preview; the
+same when an automation is saved as a template, whose id is its name's slug,
+`template` in another script, and when a memory note is written in Knows,
+whose file name is its title's: `PUT /api/memory/file` with `dir` + `title`,
+`note` in another script); the birth
+forms say it before sending. A rename keeps the id, so it takes any name; an
+exported pack falls back to its agent's id. Also refused
+is a **display name** another agent in play has, case and spacing aside
+(`nameRefusal`, the one rule: 409 at a birth, a rename, a role pack's
+install and an archived agent brought back — an archived agent holds no
+name; a save that leaves the name as it was always passes). Its folder is its project's folder itself
 (`server/src/birth-project.ts`, judged before anything is written):
 `project: { name }` is a new project at `<Projects folder>/<slug>` (made; refused,
 409, when that folder is already a managed project or exists with files in
-it — an empty one is taken), `project: { folder }` must be a project Silos
+it — an empty one is taken; a name the slug could not keep whole — cut,
+punctuation, another script — says nothing about the folder that has it, so
+it takes the next free one, `project` when its letters don't survive), `project: { folder }` must be a project Silos
 knows (`managed-folder.ts`: an in-play agent's folder or territory), a
 free `folder` is still taken for the callers that made or chose one (New
 project's door, the API) — never with a project —, and none is
@@ -140,7 +159,8 @@ Every account's login — signed in or not, email, plan, organization — is
 Claude's own answer to `claude auth status --json` (the PATH `claude`, env
 built from nothing: PATH/HOME/locale/user plus `CLAUDE_CONFIG_DIR` only for
 an extra account; 3 s timeout, non-0/bad JSON ⇒ signed out; kept 30 s per
-account, verify asks fresh — `harnesses/claude-code/auth-status.ts`); never
+account, verify asks fresh — `harnesses/claude-code/auth-status.ts`); who it
+is is never read from
 `.credentials.json` (macOS keeps it in the Keychain, an API key has none) nor
 `~/.claude.json`. Signed out, «Sign in to
 Claude ›» runs Claude's own `claude auth login` in a PTY with no
@@ -196,9 +216,49 @@ When Silos launches its `claude` it adds, by documented means only:
   the instance id, nonce = a single-use state bound to the browser by a
   cookie, 120 s); the instance verifies it against the broker's `/jwks` and
   its allowed emails, and mints its 7-day session (`session-tokens.ts`;
-  setup: `docs/deploy/railway-template.md`). The allowed emails:
+  setup: `docs/deploy/railway-template.md`). Sign-in attempts are limited to
+  10 a minute per visitor, the start and the callback each with its own
+  budget (`LoginRateLimiter`): behind a proxy, whose socket peer is the same
+  for everyone, the visitor is the address the proxy reports. A peer is a
+  proxy when it is loopback (a tunnel on the machine) or in the install's
+  `trustedProxies` — IPs or CIDR ranges, never every address —, which the
+  owner declares in Settings › Access (`PATCH /api/settings
+{ trustedProxies }`, `platform-settings.ts`) when their proxy is on another
+  address, as in a container. The reported address is the last
+  `X-Forwarded-For` hop that is neither loopback nor declared: a proxy appends
+  what it saw, so what a visitor wrote stays on the left, unread; with no such
+  hop, or a malformed one before it, the proxy itself is counted. Over
+  loopback `CF-Connecting-IP` is read first (Cloudflare's edge writes it); for
+  a declared proxy it never is, since a generic one passes on the visitor's
+  own. Any other peer is counted as itself, whatever
+  headers it sends; an IPv6 client is its /64 and a v4 carried in a v6 is that
+  v4 (`ip-range.ts`). This is for counting only: neither those headers nor a
+  declared proxy decide locality or identity (`signInClientKey`), and
+  Fastify's `trustProxy` stays off. An open websocket lives as long as the credential
+  that opened it (`socket-credentials.ts`): it is asked the auth hook's own
+  question — the static token, or a session still signed in, unexpired and
+  of an allowed email — on every frame it sends and every 5 s, and at once
+  on a sign-out; when the answer is no (a rotated static token included) it
+  is closed with code 4401, on which the web stops retrying and reloads into
+  its entry gate. A handshake that never opens makes the web ask
+  `/api/auth/me`, so a browser that slept through the close lands there too.
+  The allowed emails:
   `SILOS_OWNER_EMAIL` when set — the deployer's word always wins — else the
-  claimed owner (`owner-store.ts`, `<data>/owner.json`). Without either the
+  claimed owner (`owner-store.ts`, `<data>/owner.json`) — ∪ the people the
+  owner added (**People**, `people-store.ts`, `<data>/people.json`: 0600,
+  at most 50, sealed `restore`; `GET/POST /api/people`, `DELETE
+/api/people/:email`, `routes/people.ts`). An added person passes the same
+  guard as the owner; the one difference is managing people, which takes the
+  static token or a session under an OWNER email (the guard sets
+  `req.sessionEmail` beside `req.ownerCredential`) — an added person's
+  session and an agent's bearer get 403, a request with no identity the
+  guard's 401. That is a rule of the routes, not a wall: whoever has this
+  access also has a terminal on the server, the token file included.
+  Removing a person ends at once what their email was handed: its sessions,
+  the websockets those opened, streams and sockets held open through an
+  app's door, the door's pass (it names the email and its session, and is
+  checked on every request) and the push devices it subscribed. No email is sent: the
+  invitation is the instance's public address. Without an owner the
   instance is UNCLAIMED: `/api/auth/config` says `claim`, the login page
   asks for the access token besides the sign-in, and the start route mints
   a claim-marked state only for a request that carries that token (the
@@ -508,6 +568,10 @@ never pinned); exact, `*.domain` or `*-prefix` matching; not allowed = 403.
 An `open` agent calling it anyway is let through (open means open). Public
 addresses only for every caller (`net-guard.ts`, the literal and the
 connection's own lookup — the socket connects to the checked IP) = 502.
+Neither side outlives the other, forward and tunnel alike: every pipe is a
+`stream.pipeline` (an upstream that breaks mid-response cuts the client's),
+and a connection that moves nothing for `EGRESS_IDLE_MS` (15 min) is closed —
+504 when the upstream never answered.
 Each 403/502-private leaves `{at, agentId, host, port, reason}` in
 `egress/rejected.jsonl` (rotated at 2 MB), read by the owner at
 `GET /api/territory/egress/rejections`; `GET /api/territory/egress` lists the
@@ -552,7 +616,7 @@ legitimate writer (a test boots a server and walks its data dir):
   the same rules — «Keep the edit» validates and adopts one message), and
   `heartbeats/`, `plans-*.json`, `settings.json`, `live-turns.json` as they arrive): the server keeps the hash of its last
   write and a literal copy, IN MEMORY — the truth while it lives. A store
-  writes through `atomicWriteJson` (or `seals.write/append`, or the
+  writes through `atomicWriteJson` (0600, `replace-file.ts`; or `seals.write/append`, or the
   `stage/commit` hooks for an exclusive write) and the seal does it in the
   contract order: copy (`seals/copies/`) → file → cache (`seals.json`). A
   delta (10 s reconcile tick) is moved to `held/<ts>/`, the copy put back
@@ -751,6 +815,76 @@ it and never owns or embeds it. A conversation Silos launches gets its id
 as `SILOS_SESSION_ID` (stable across `/clear`); a `claude` the owner starts
 by hand has only Claude Code's `CLAUDE_CODE_SESSION_ID`.
 
+**A new console becomes its conversation** (`console-open.ts bornInConsole`,
+web `store/live.ts`) — a new console opens before its session exists, and the
+engine may name that session itself (OpenCode mints `ses_…`; Claude Code and
+Pi take the id Silos chose). So the server says which console a session was
+born in: `consoleKey` on every session view — the key its id is bound to
+(`TerminalService.bindNativeId`), or, where Silos chooses the id, the first
+session of its thread. A bind re-announces the session (`native-bound`), since
+the index may have listed it first. The web matches the open new console on
+`consoleKey`, never on the id: it lands the typed title and opens the
+conversation. A session that the console ON SCREEN now holds, with no parent
+to name (OpenCode's `/new`), is followed the same way, once. A console that
+moved on is no longer the first session's (`consoleKeyOf` answers null): that
+one is not busy, not reattached there, and its chat turn or deletion never
+closes it; opened again, it gets a console under a key of its own. Which
+session a console is on comes from the engine's own hooks (OpenCode's
+registrar binds it) or, where they do not tell Silos, from
+`HarnessConsole.sessionNow`, asked for each live console every 5 s
+(`console-moves.ts`) and bound once the engine's reader lists that session;
+the same pass rebuilds those bindings after a restart, and a session born
+inside the console gets its agent's native record. A console found gone takes
+its binding with it. Where a conversation is written down by a key (a task's
+list), `TerminalService.aliasOf` reads it: a key that names no session stands
+for the one bound to it; a key that is a session stays itself.
+
+**One engine process per session** (`console-handover.ts`) — every turn on an
+existing session enters ONE gate in `ChatService.send`, whoever starts it: an
+owner send (a queued one is the same send), the fallback retry, a turn resent
+at a limit's reset, a run on a kept thread, a task wake. It resolves the
+THREAD's console (the session's own, else the one under an ancestor's key:
+after a `/clear` tmux keeps the first id), reads whether the session that
+console writes is mid-turn, and then: the owner's chat turn (class `chat`)
+closes an idle console and takes the session; a working one refuses it
+(`ConsoleBusyError`; the chat route asks first and answers 409). A run or a
+wake never closes a console: it does not start beside one that writes its
+session (the run is `skipped`). While it waits at the gate a turn is alive
+and cancellable, and holds the session against a second turn. buildServer
+wires it (`useConsoleGate`). «Is a turn running or waiting on this
+conversation?» has one answer, `ChatService.isSessionActive` (`liveOn` names
+the turn): a turn holds the conversation it started from and, from the moment
+its engine names it (`chat-init`), the one it became — a new chat, a fork, an
+id of the engine's own. So a fresh fork cannot be trashed, nor take a second
+turn, during its first.
+
+**A turn the usage limit refused** (`routes/chat.ts`,
+`pending-resumes-store.ts`, `resident/resumes.ts`) — with a fallback armed it
+goes on at once there, under the SAME turn id: the refused half's
+`chat-done` is held back, so the client follows one turn, on screen and
+cancellable to its real end (Usage keeps two windows, one per provider).
+Otherwise a pending resume is stored and the resident resends the turn at the
+reset; a console mid-turn or another turn on the conversation makes it wait
+for the next tick, with no attempt spent. «Nobody is watching»
+(`unattended`) does not say whose settings apply (`cockpit.ts
+readsConversationPrefs`): a resent owner turn runs with the conversation's
+prefs plus the original turn's own overrides (kept on the record), and
+never with a broader permission mode than the original ran with
+(`permissionMode` on the record, `permissionCeiling` on the send). A turn the
+owner stopped is neither retried nor resent, by one rule in `ChatService`
+(`openResendable`): whoever may resend a turn opens it there, `cancel` marks
+it whoever asked, and a marked one is never started, retried or stored. A
+stored resume goes at the stop itself, and also when its banner is cancelled,
+its conversation is deleted or its console moves on to another session
+(`withdrawPendingOnLeave`: a `/clear`'s rotation, or `TerminalService`'s
+`session-left` when a console is bound to another session, whatever its
+engine); a resend already under way then never stores it again. Closing a
+console stops no chat turn, so it withdraws nothing. **Archiving an agent**
+stops its stored resumes there and then (`stopPendingOfAgent`): kept, like its
+automations, but `gaveUp` (`archived`), so the banner says it was not sent and
+restoring the agent sends nothing. A resend already running ends by itself; a
+limit it meets while the agent is archived is stored stopped too.
+
 **Steering a chat turn** (Claude Code; `harnesses/claude-code/input-channel.ts`,
 `headless.ts`, `routes/chat.ts`). An interactive chat turn hands the SDK its
 prompt as an open stream (streaming input), not a closed text: the first
@@ -762,11 +896,31 @@ console delivers what is typed while it works (verified on Claude Code
 first `result`; that does not keep it one engine turn: a steer that lands
 when the turn has no step left is answered as a second turn of its own,
 with a second `result`, before the process exits (measured on 2.1.332 and
-2.1.333; the web does not follow that second turn yet). A steer finds the turn through `ChatService.liveOn` (a continuation is
+2.1.333). Silos keeps it ONE turn: a turn that took a push holds its
+`chat-done` until the process stream ends (the last `result` wins) and drops
+the second init, so the web streams the answer in the same live block; the
+web counts a plain user record with a steered text as part of the active
+turn, like an interjection. A steer finds the turn through `ChatService.liveOn` (a continuation is
 live from its start, a new conversation from its `chat-init`); with no turn
 of the owner's there — ended, or unattended (a run, a wake) — it answers 409
 and starts nothing, and the web queues the message as before. A plain send
 keeps its 409 while a turn runs. Unattended turns keep a text prompt.
+
+In the web (`web/src/store/`), every turn, queued message and `!command`
+records the view it was sent from (`viewKeyOf`: the conversation, or that one
+new chat — two new chats of an agent are told apart). A late result
+(`chat-init`, a failure) changes the open view only while it is still that one
+(`turnInView`). At `chat-init` everything waiting under that view — the messages
+queued behind the turn, a `!command`'s output (`execOuts`), a command still
+running — is re-keyed to the conversation in one place (`landView`), so it is
+found there whatever is on screen. A new chat's history entry says which new
+chat it is (`silosNewChat`): Back to one left before its first answer returns to
+that same chat with its queue (`returnToNewConversation`), or to the
+conversation it became; «New chat» always opens a fresh one. So a follow-up to
+a starting new chat lands in the same conversation; a POST still on its way queues the next
+send too. A direct send that fails returns to its own conversation's composer
+(`failedDrafts`, by draft key), a queued one to the queue only. `queuedHere` is
+the one read of «queued for this conversation».
 
 Whose words go through that stream (t61): only what the owner sent by
 their own gesture — typed, or a pick Silos put into words. Each message is
@@ -1284,7 +1438,9 @@ lineWords`), or the door to the house. ONE filter row, «From»
   file, the engine version, a home folder, a name only a tool id carries).
   The writer: contained `<folder>/.claude` (a link out refused), a home
   folder refused, an unreadable / non-object file refused untouched,
-  atomic tmp+rename, the seal's read hash noticed and renewed, the file
+  atomic replace (`replace-file.ts`: the file's permissions kept, a new one
+  0600; a link at the name written through while it stays in the folder, 409
+  when it leads out), the seal's read hash noticed and renewed, the file
   kept git-ignored through `.git/info/exclude`. Project › Tools draws the
   switch on each row (or, in its place, what decides — «set in
   .claude/settings.json», «needs Claude Code 2.1.330 · Update ›»); a change
@@ -1593,6 +1749,35 @@ dir>/rules/<name>.md` (one plain name), the default auto-memory dir, the
   write under `memory-backups/<root segment>/<path relative to the root>`
   (`CLAUDE.md`, `.claude/CLAUDE.md` and `sub/CLAUDE.md` never share a
   folder), atomic write, owner only (agent-authz never lets a bearer write).
+  **A save says what it was edited from** (`file-version.ts`; here and in the
+  file viewer, `PUT /api/file`): the read answers the sha256 of the bytes it
+  served (`version`; `x-file-version` on `/api/file/raw`), the save sends it
+  back (`null` = there was no file), and a file that holds something else is
+  refused — 409 `file-changed` with the version on disk, nothing written, no
+  backup; checked again right before the rename. The editors show it
+  (`ChangedOnDisk`): reload the file, or overwrite it — the same save naming
+  the version the refusal gave, so one more change asks again. A save that
+  names no version (a tab older than this) never replaces a file; one whose
+  bytes are already on disk passes. **Atomic replace** (`replace-file.ts`,
+  every whole-file rewrite in the server): a temp file beside the target
+  renamed over it. `replaceFile` — a file that is not only Silos' — keeps its
+  permissions and writes through a link to the real file; a new one is 0600
+  unless the caller says otherwise (a project's instruction file: the
+  umask's). `replaceOwnFile` — Silos' records, and an extra login's
+  `settings.json` — always ends 0600 (or the store's mode) and replaces a
+  link at the name. Inside a folder an agent can reshape, `safe-file.ts
+writeContained` does the same in the pinned directory (a link replaced);
+  `keepMode` keeps the permissions of a plan or a context file already there.
+  **A write into a project needs the project's folder to be there**
+  (`contained-dir.ts`: the root is never made, only what goes inside it;
+  `FolderGoneError`, 409 for a context upload, a settings switch or an
+  instruction file): one that is gone was renamed or its disk is not mounted,
+  and the refusal names it. Only a birth makes it (`birth-project.ts`, a role
+  pack's install included).
+  **What the file viewer shows as text** (`file-service.ts classifyFile`):
+  known extensions, known whole names (`.env`, `Makefile`), and for any other
+  name the first 8 KB — valid UTF-8 without NULs; a save judges the whole
+  file. The bytes never leave the check; `/api/file*` is the owner's alone.
   The ignore line (`CLAUDE.local.md` in `<folder>/.git/info/exclude`) only on
   a create whose request says `ignoreLine: true`, and only where the place
   offers it — `<folder>/.git` a directory (a worktree's or a parent
@@ -2231,7 +2416,7 @@ transcript's own accumulator and puts the newest open tool on the meta
 (`DiskSubagent.toolSince`); OpenCode's meta carries `toolSince` from a
 running tool part (a `task` subagent runs inside its parent's tool call).
 Working ⇒ the column says Working («N subagents at work»), the sidebar dot
-blinks, Home's Working now lists it, its task says «X is working on it now»
+blinks, the start page's Working now lists it, its task says «X is working on it now»
 (`conversation-live.ts`), Task mode holds a wake (`busyWhy`:
 `BACKGROUND_BUSY`). An open question (AskUserQuestion unanswered, a plan
 awaiting approval) still outranks it; the question's tool_use id is kept in
@@ -2418,12 +2603,39 @@ they live in the main checkout (never edit a worktree's copy) and stay out
 of git. A task is said `<project>#t3` (or
 `<project>/tasks#t3` when a plan is named like the project) —
 `silos/task-ref.ts`, read back by the claim/release API with `<plan>#t3`.
+**An id on two tasks of one file** (two conversations each wrote «the next
+free id») names neither: the reader leaves both out (`reader.ts repeatedIds` —
+any sub-kind whose id is a field, at any depth, counted on the raw list; not
+an identity child, whose id is a reference), each with the remark «tasks[i] is
+not read: id "t84" is on 2 entries …», so Needs you's «N tasks in <plan> can't
+be read» says it with the file. Every verb by key refuses with that why, 409:
+the routes through `findTask` (which weighs unread ids beside read ones, so a
+task of the same name in another project is never taken for it), the kernel's
+writes through `SiloActions.locate`, and again in `writeFile` on the file as
+it is at the write. The rotation leaves such tasks, and what they name, where
+they are; the stamper judges nothing on that key. Agents edit the file with no
+lock, which is why it is detected; Silos' own births (`appendItem`, `newTask`)
+judge or assign the id INSIDE the write, against every id of the raw file,
+`retired` and the archives (`ownedIds`). An id both live and in `retired` is
+no conflict: the live one wins (the rotation's rule). A closed file — a
+finished plan or a monthly archive of the list — is held to the same rule and
+says it the same way (`plans-closed.ts`): the tasks are read by no one, the old
+key answers 409 with the why, Done's line counts them, Needs you has a row per
+file (of a closed file's tasks, only for a repeated id — an old shape there is
+history), and a rotation never writes over an id its archive has twice.
+A plan-shaped file that can't be read AT ALL — live, closed or a monthly
+archive; not JSON, not a plan, a link, too large, no permission — has the same
+`tasksUnreadable` row with its path and why (`whole`, from the reader's
+`unreadable`; a folder that can't be listed says so too), and a key under a
+closed one answers 409 with that why.
 A closed plan's tasks are in no reading; `plans-closed.ts` reads
 `plans/closed/` through the silo's own rules only to resolve old keys and,
 for Tasks › Done's Plans strip, to LIST the finished plans — `GET
 /api/tasks/closed-plans` (owner-only): key · title · folder · file · mtime
-(when it closed) · done/dropped/open counts, newest first, the project's
-list's monthly archives left out. Read-only; the web reads it per Plans WS
+(when it closed) · done/dropped/open/unread counts, newest first, the project's
+list's monthly archives left out. Every file of the folder is read, with no
+cap: each is parsed once per change, and a question after that costs one
+`lstat` per file. Read-only; the web reads it per Plans WS
 tick while Done is open (`hooks/useTasks.ts useClosedPlans`).
 
 **Task** — one entry of a plan's `tasks[]`: `owner` (an agent id, `owner`,
@@ -2489,9 +2701,9 @@ state, outside}` (below), each ONE write by
   record, `nowReady` with each owner's wakes) plus `already` and `holds`
   (what still holds it — the web's «Answered — but it still waits on …»).
   A task rotated out with its month is a 404 in those words. Only for a
-  kind declaring `roles.task`: another silo's Home rows keep their own
+  kind declaring `roles.task`: another silo's Needs you rows keep their own
   set-field/note (`web/src/lib/task-drop.ts`). In the web ONE function per
-  gesture, `lib/task-gesture.ts act` — the task page, Home's rows (Needs you
+  gesture, `lib/task-gesture.ts act` — the task page, the start page's rows (Needs you
   and Yours to do), Tasks' `d`, ⌘K, the column and the plan viewer — which
   marks the task seen; a refusal is said beside the control that caused it.
 - **Give to… — `hand`** (only on the
@@ -2557,7 +2769,7 @@ session?, give?}`** (the owner's only): the
 - **Respond** closes the gate FIRST (its Done judged on the painted `state`,
   no file version), then writes the answer on each waiter (whose note's
   own write reopens it); a note that fails answers `closed: true, missing`
-  and Home's row comes back with it; respond sent again over the done gate
+  and the start page's row comes back with it; respond sent again over the done gate
   writes only the missing ones. What an answer IS is one pure choice
   over the painted task (`lib/answer-wait.ts answerKind`): a person's gate
   that agents wait on is `record/respond` («Answer & done» — the notes on
@@ -2737,87 +2949,146 @@ works again or ends. Nothing is persisted: a restart ends every turn.
 **A fire while the last run lives** (`resident/runs.ts`
 `firedWhileRunning`) records one `skipped` run «still running since HH:MM»
 per live run and moves the clock — never a silent no-op; a `once` and the
-owner's «Run now» still wait.
-**The unattended line** (`task-mode/briefing.ts` `unattendedLine`) — every
-wake's text, just before the disposition, says the turn is unattended and
-the cap resolved for THAT turn («… and is cut at N minutes», or no cut):
-decide what is yours and say it in a note, write what is someone else's
-as a `waitingOn`, end the turn; note what exists before a long step. An
-attended claim, «Work on this» and a heartbeat never carry it. Every
-briefing (wake, claim, Work on this) is capped at `BRIEFING_MAX` (4,000
-chars): over it the OLDEST notes give way and one line says how many were
-left out («N older notes not shown here — read them in the plan»); the
-lines after the notes — where the task lives, the unattended line, the
-disposition — are never cut. The Task
-mode protocol (`docs/standard/reference/task-mode.silo.json`, 0.2.8) asks
-the same: a done with its evidence, and every note saying what was decided
-alone, why, and what it costs if wrong.
-**Rule 1 on screen** (`web/src/lib/give.ts`
-says every word): the owner's gestures say what will happen BEFORE the click
-and the live line says what happened AFTER it. New task is **Give**
-(`GiveDialog.tsx`): «Give to X» (own: create + assign), «Give and open
-console ›» / «Give and open chat ›» (told: create + open), «Add to my list»
-(yours), «Save for later» (the task alone). **Open** goes to the agent's
-console only when it HAS a console in the index (`SessionMeta.console`, the
-transcript's `entrypoint: "cli"`; the first console is always the owner's
-to open by hand) and its engine's console takes the briefing — chat
-otherwise (OpenCode: always chat); the button names the surface. One source
-of those facts: `server/src/open-surface.ts`, carried as `open` on
-`/api/overview` and `hasConsole` on the task door (`GET /api/tasks/mode`);
-the overview also carries `controlNow`, the derived control every web door
-reads. The task page's composer by control: own «Write to X» · Send (the
-note wakes it); told Send + «Send and open ›» (the note stays, then you go
-in); held «your note waits: …» + «Open ›»; closed «reopens it» (the
-server reopens it in the note's own write — the record page's box says the
-same). A task
-nobody is on: «Start X ›» (own, the assign gesture) or «Open console|chat ›»
-(told). **The live line** (`TaskLive.tsx`): the server's facts —
-`TaskModeEngine.liveOf` (`live` on `GET /api/tasks/mode`: a turn running,
-queued on the agent's cap or the fleet's — `TurnSlots.standing` —, a start
-that did not start, a console holding it) — read with what the WS stream
-says of the running turn (`store.turnPulse`, every `chat-*` event by
-turnId): «Starting X…» → «X is on it · <tool> · <n>s ago» · Stop (`POST
+owner's «Run now» still wait. File changes wait too (below).
+**Triggers without a clock** (`resident/watchers.ts`):
+
+- _files_ — the paths changed gather until the debounce window closes and go
+  in ONE run whose prompt names them all. While the automation can't run (its
+  run is alive or waits for a go, no slot, its engine refused) they go on
+  gathering and go in one run when it can: as that run ends, or on a tick.
+  _Who made a change_: the runs — of any automation, on any engine or none —
+  live at the moment the file itself says (its ctime; a deleted file's
+  folder's). When one of their conversations counts the path as written in
+  that run (`SessionContext.files`, against its count at the start), it is
+  that run's; else it may be any of them, so a shell's or a command's write
+  needs no other sign. No run live: an outside change, which always fires.
+  _Never a loop_ (`judge`): what the automation's own run is known to have
+  written is left out; the rest of what changed while it was live makes at
+  most ONE follow-up, marked `cause: FOLLOW_UP_CAUSE` (kept through its
+  approval and its retry) and said in its prompt; what changes during a
+  follow-up makes no run, and one `skipped` row names the paths. A change by
+  a run the watching automation had led to (_Chains_, below) never fires it:
+  one `skipped` row, as that run ends, names it and the paths. An unrelated run's change fires. A person's edit made during such a
+  run can't be told from its shell's: it is in the skip.
+  _What was seen_ (`resident/files-seen.ts`): each matching path's time and
+  size when its last change was handled, in `<dataDir>/runs/<id>.files.json`.
+  The watcher's own first pass (same depth) is compared with it at a start or
+  when the watch is rebuilt: what differs goes as one batch, by the same
+  rules — runs this process does not remember are read from the history.
+  First armed, or armed again after a pause or a new folder or glob, it
+  starts from what is there and tells nothing; a folder missing at start says
+  nothing of its files. Over `FILES_SEEN_MAX` (20,000) matching paths nothing
+  is kept on disk: a log line says so, and only a stop goes untold.
+- _conversation · finished_ — a chat turn's end is its `chat-done`; a console
+  turn's is `SessionMeta.turnEndedAt`, which every engine's reader says from
+  its own transcript (an end, never an interruption or an error). It counts
+  only for a conversation a console of Silos is writing (`inConsole`), only
+  what ended after the boot's baseline, and never an end its chat already
+  told — so a run's own turn, or a process it starts, never fires its trigger.
+- _Chains_ (`resident/chain.ts follow`) — whatever fired it, a run carries
+  `chain`: the automations whose runs led to it, all the way back, kept
+  through its approval, its retry and a restart. A cause Silos attributes to a
+  run adds that run's automation and its chain; an automation already in there
+  (the calling run's own included) does not fire, and one `skipped` row says
+  which run and why. Attributed: a file change (above); a webhook called with
+  the run's identity beside the secret — its bearer and its live turn, in
+  `x-silos-turn` or the body's `turn`, which never reaches the payload
+  (`webhookCaller`) — refused with a 409; a conversation that needs you when
+  the question was asked during a run, in that run's conversation
+  (`runAsking`). No run's turn end ever fires `finished`, so there is no chain
+  to follow there. A webhook called with only its secret, or with an identity
+  that is not a live run's, is an outside cause; `cron`, `once`, `period`,
+  `watch` and «Run now» start with no chain and are never held by one — a loop
+  through them is bounded by the daily budget alone.
+  **Schedules** (`cron.ts`): one parser for what fires, what the editor
+  previews and what the words say (`cron-summary.ts`). `a/n` runs from `a` to
+  the field's maximum. `isValidCron`, the judge of what is saved, is stricter
+  than the parser: a step longer than its field or a date that never comes is
+  a 400; an expression saved before such a rule still fires as it did.
+  **The unattended line** (`task-mode/briefing.ts` `unattendedLine`) — every
+  wake's text, just before the disposition, says the turn is unattended and
+  the cap resolved for THAT turn («… and is cut at N minutes», or no cut):
+  decide what is yours and say it in a note, write what is someone else's
+  as a `waitingOn`, end the turn; note what exists before a long step. An
+  attended claim, «Work on this» and a heartbeat never carry it. Every
+  briefing (wake, claim, Work on this) is capped at `BRIEFING_MAX` (4,000
+  chars): over it the OLDEST notes give way and one line says how many were
+  left out («N older notes not shown here — read them in the plan»); the
+  lines after the notes — where the task lives, the unattended line, the
+  disposition — are never cut. The Task
+  mode protocol (`docs/standard/reference/task-mode.silo.json`, 0.2.8) asks
+  the same: a done with its evidence, and every note saying what was decided
+  alone, why, and what it costs if wrong.
+  **Rule 1 on screen** (`web/src/lib/give.ts`
+  says every word): the owner's gestures say what will happen BEFORE the click
+  and the live line says what happened AFTER it. New task is **Give**
+  (`GiveDialog.tsx`): «Give to X» (own: create + assign), «Give and open
+  console ›» / «Give and open chat ›» (told: create + open), «Add to my list»
+  (yours), «Save for later» (the task alone). **Open** goes to the agent's
+  console only when it HAS a console in the index (`SessionMeta.console`, the
+  transcript's `entrypoint: "cli"`; the first console is always the owner's
+  to open by hand) and its engine's console takes the briefing — chat
+  otherwise (OpenCode: always chat); the button names the surface. One source
+  of those facts: `server/src/open-surface.ts`, carried as `open` on
+  `/api/overview` and `hasConsole` on the task door (`GET /api/tasks/mode`);
+  the overview also carries `controlNow`, the derived control every web door
+  reads, and `archived`: id and name of the agents out of play, listed nowhere,
+  so whatever still names one (a task's owner, a message's sender, a key's
+  author) says its name — `web/src/lib/agent-name.ts`, the one id → name rule.
+  An automation's answers carry its agent's own `agentName` and `agentArchived`
+  (`routes/automations.ts`). The task page's composer by control: own «Write to X» · Send (the
+  note wakes it); told Send + «Send and open ›» (the note stays, then you go
+  in); held «your note waits: …» + «Open ›»; closed «reopens it» (the
+  server reopens it in the note's own write — the record page's box says the
+  same). A task
+  nobody is on: «Start X ›» (own, the assign gesture) or «Open console|chat ›»
+  (told). **The live line** (`TaskLive.tsx`): the server's facts —
+  `TaskModeEngine.liveOf` (`live` on `GET /api/tasks/mode`: a turn running,
+  queued on the agent's cap or the fleet's — `TurnSlots.standing` —, a start
+  that did not start, a console holding it) — read with what the WS stream
+  says of the running turn (`store.turnPulse`, every `chat-*` event by
+  turnId): «Starting X…» → «X is on it · <tool> · <n>s ago» · Stop (`POST
 /api/agents/:id/stop {turns}`, its own live turns only) → or «X couldn't
-start: <why>»; «X is running <n> things already — it starts when one ends»
-/ «the fleet is running <n> things — X starts when one ends»; «Your console
-is on it · Open ›» (no Stop). **Silos never types into a console** for a
-gesture: Give, Write and Open never call `consoleSendLiteral` (only the
-explicit `POST /api/console/:key/send`, an answer to an open question and
-the `/model` pick do — `server/test/no-typing-into-consoles.test.ts`).
-And even those never press Enter into an open dialog: `consoleSendLiteral`
-is the one guard of every typed prompt — it reads the screen (tmux
-capture-pane) and asks the engine (`HarnessConsole.dialogOnScreen`, Claude
-Code's in `harnesses/claude-code/dialogs.ts`: «❯ n.» choice list + its known
-trust/permission/question/plan words, conservative — an unknown screen
-passes); on a dialog nothing is typed: `/send` answers 409 `{ dialog }`, the
-`/model` pick waits for the next launch. Only `/answer` (digit + Enter,
-`consoleSendKeys`) answers a dialog, on purpose.
-A note counts as the **owner's** only when Silos recorded the owner writing
-it (the kernel's append-item event on that task, `silos/events.jsonl` —
-`task-mode/owner-notes.ts`); a note an agent signs "owner" in the file is an
-agent's. A wake is **charged** (the day's ceiling, the throttle) only when its
-turn starts working (produces output — a turn that ends with nothing, such
-as an API error, never started): a turn refused by a usage limit or failing
-to start puts the wake back in the queue, held until the reset or a retry —
-never «delivered», never the stalled wake that «changed nothing». A start
-that keeps failing is retried with a backoff and, after 5 tries, escalates
-like a stall («Silos could not start X's turn»). An engine Silos refuses
-(outdated, missing) holds every unattended turn — task wakes, automation
-beats (they stay due and run once) —
-spending nothing; the one engine row in Needs you says it. Silos signs its
-own notes and messages `Silos` (`system-author.ts`), never the agent id
-`silos`. An escalation hop goes to an agent only when it is On its own,
-its next heartbeat falls in the window, and it is of the subject's project
-(the task's, the routed row's record location — `project-scope.ts
+  start: <why>»; «X is running <n> things already — it starts when one ends»
+  / «the fleet is running <n> things — X starts when one ends»; «Your console
+  is on it · Open ›» (no Stop). **Silos never types into a console** for a
+  gesture: Give, Write and Open never call `consoleSendLiteral` (only the
+  explicit `POST /api/console/:key/send`, an answer to an open question and
+  the `/model` pick do — `server/test/no-typing-into-consoles.test.ts`).
+  And even those never press Enter into an open dialog: `consoleSendLiteral`
+  is the one guard of every typed prompt — it reads the screen (tmux
+  capture-pane) and asks the engine (`HarnessConsole.dialogOnScreen`, Claude
+  Code's in `harnesses/claude-code/dialogs.ts`: «❯ n.» choice list + its known
+  trust/permission/question/plan words, conservative — an unknown screen
+  passes); on a dialog nothing is typed: `/send` answers 409 `{ dialog }`, the
+  `/model` pick waits for the next launch. Only `/answer` (digit + Enter,
+  `consoleSendKeys`) answers a dialog, on purpose.
+  A note counts as the **owner's** only when Silos recorded the owner writing
+  it (the kernel's append-item event on that task, `silos/events.jsonl` —
+  `task-mode/owner-notes.ts`); a note an agent signs "owner" in the file is an
+  agent's. A wake is **charged** (the day's ceiling, the throttle) only when its
+  turn starts working (produces output — a turn that ends with nothing, such
+  as an API error, never started): a turn refused by a usage limit or failing
+  to start puts the wake back in the queue, held until the reset or a retry —
+  never «delivered», never the stalled wake that «changed nothing». A start
+  that keeps failing is retried with a backoff and, after 5 tries, escalates
+  like a stall («Silos could not start X's turn»). An engine Silos refuses
+  (outdated, missing) holds every unattended turn — task wakes, automation
+  beats (they stay due and run once) —
+  spending nothing; the one engine row in Needs you says it. Silos signs its
+  own notes and messages `Silos` (`system-author.ts`), never the agent id
+  `silos`. An escalation hop goes to an agent only when it is On its own,
+  its next heartbeat falls in the window, and it is of the subject's project
+  (the task's, the routed row's record location — `project-scope.ts
 ofLocation`; a reporting line never widens the wall); otherwise up the
-chain, and at the end the owner. The chain walks only live edges: both
-ends in play and sharing a project (`relations.ts` — an edge whose ends
-drifted apart is kept, marked `apart`, out of every chain). A hop to an agent arms the same ask fact an agent's
-ask arms (below: `asked: ''`, Silos' own
-`unstick <ref>` action, its wait and `blocked` in one write the stamper
-expects): the hop sees it in its start briefing and its heartbeat packet
-instead of a message, and its answer (`POST /api/tasks/ask/answer`) takes the
-wait off the task — the case closes.
+  chain, and at the end the owner. The chain walks only live edges: both
+  ends in play and sharing a project (`relations.ts` — an edge whose ends
+  drifted apart is kept, marked `apart`, out of every chain). A hop to an agent arms the same ask fact an agent's
+  ask arms (below: `asked: ''`, Silos' own
+  `unstick <ref>` action, its wait and `blocked` in one write the stamper
+  expects): the hop sees it in its start briefing and its heartbeat packet
+  instead of a message, and its answer (`POST /api/tasks/ask/answer`) takes the
+  wait off the task — the case closes.
 
 **The free period** (`server/src/period.ts` — pure, the
 web imports the same file): `{ every, unit: minutes|hours|days|weeks, at?,
@@ -3050,17 +3321,47 @@ made after a `/clear` reaches the pin made before it. The live push
 listing — before this, a provider pick on a rotated console answered
 nothing and the console silently kept the old account.
 
+**What a launch runs on** (`runs-on.ts resolveRunsOn`; `ChatService.runsOnFor`,
+`consoleRunsOn`) — provider and model are resolved together, by one function,
+for every engine and every launch: chat turns, consoles, runs, wakes, resends
+and a model pushed to a live console. A model belongs to the provider stored
+at its own level of the cascade (turn › conversation › agent), else the
+nearest level below, and is launched only there or on a provider that runs it
+too: a key that lists it, another login of the same engine, the same engine
+provider id. Otherwise the next level's pair is tried, then the key's first
+listed model, then none (the engine's default). So a deleted provider takes
+its model with it, a model its key no longer lists is dropped, and a fallback
+or the unattended switch never inherits the model of the provider it stands
+in for. An engine that would start on another login when given no model
+refuses the launch instead (`modelToLaunch`: OpenCode, Pi). The dropped
+choice is the resolver's `lost`: session detail, `/api/overview` agents and
+the prefs PATCH carry it as `lostChoice`, and the column's «Can't run · …»
+(web `cannotRun`) words that answer without working out its own. Its `refusal`
+is why that provider can run nothing at all (below); reading what a console
+already runs on (`consoleReading`) refuses nothing.
+
+**A provider with no key runs nothing** (`providers-store.ts`
+`providerRefusal`). A key belongs to the endpoint it was pasted for:
+`PATCH /api/providers/:id` with a new `baseUrl` (or `providerId`) and no
+`apiKey` clears it, the answer carries `apiKey: ''`, and Settings and «Run on…»
+ask for it again. Until then ChatService refuses, on every engine and before
+anything launches, a turn (the `runsOn` hook) and a console
+(`consoleRunsOn`) with «provider <label> has no key — paste it again…»;
+«Check now» refuses the same way, and a fallback chain skips it. A console
+already running is reattached as it is.
+
 **The unattended provider** (`platform-settings.ts`) —
 `~/.silos/settings.json` (0600, restore seal) holds `unattendedProvider`: a
-provider id, or `null` = each agent's own account. Settings › Accounts & providers
-«Unattended turns run on» (`GET/PATCH /api/settings`, owner only; 400 «no
+provider id, or `null` = each agent's own account. Settings › Engines › Unattended
+turns, «Unattended turns run on» (`GET/PATCH /api/settings`, owner only; 400 «no
 such provider», or «<provider> runs on none of your agents' engines» when no
 engine in use can run it). `ChatService.send` applies it to every
 `unattended` turn that names no provider of its own — an automation's
 `runsOn.provider` wins — and is not the owner's own chat resent at its
 reset (class `chat`): it rides as the TURN level of the cascade, so both
 engines honor it and the agent's `fallback` chain applies to the effective
-provider. Per engine: an agent whose engine cannot run it (or an id that
+provider; a model the turn names without a provider rides along only if that
+provider runs it. Per engine: an agent whose engine cannot run it (or an id that
 no longer exists) keeps its own cascade, and Settings names those engines.
 The conversation's column says «on <provider> · unattended setting» for the
 last unattended turn the switch placed (session detail `unattendedOn`,
@@ -3095,6 +3396,63 @@ its DELETE (turn in `x-silos-turn`) withdraws it to
 `~/.silos/trash/automations/` (`action:'withdrew'`, the owner's Restore ›).
 The owner's DELETE moves it to the same trash (`{ok, trashed}`); the same
 restore route is the «Undo» after «Clear ended».
+**An archived agent's automations wait** (`ResidentCore.archivedWhy`):
+derived from the roster on every fire, never written on the automation, so
+restoring the agent brings each back as it was. No trigger fires them, no run
+is recorded; «Run now», a webhook and an approval answer 409 with the reason,
+and the web says «archived». A recurring clock passes its slots unsaid; a
+`once` still due and a run waiting for its reset stay due.
+**A watch's check** (`resident/schedule.ts boundedCheck`) — a command, a url
+or a path, no LLM: at most one in flight per automation (a tick that finds one
+does nothing) and a total deadline — 30 min for a command, 2 min for a url
+(redirects and body included, `net-guard.ts FETCH_DEADLINE_MS`) or a path — and
+2 MB of output or answer. A command leads its own process group, killed by PID
+at the deadline, over the cap or when the server stops. A check that fails
+(deadline, cap, a refused or broken connection) has no exit code and no text:
+`nonzero`, `zero` and `matches` don't fire on it, `changed` does, once, as on
+any other change. The history says it — a `skipped` row «the check failed:
+…», once while the same failure repeats. A check belongs to the definition it
+was started for: when the trigger changes, the automation is paused or deleted
+or its agent is archived — whichever door did it (`AutomationsStore.onChange`,
+`AgentRegistry.onChange`) — it is cancelled at once (`dropStaleChecks`: the
+command's group killed, the fetch aborted), records nothing, and its place is
+free for the new definition. What its checks remember belongs to it too: a
+write that changes the trigger drops `lastFingerprint` and `lastCheckFailure`
+(`AutomationsStore.update`, so every door does), and the new definition's first
+check is a baseline — `changed` can't fire against the old one's output, and a
+failure is said even in the words the old one's had. An edit that leaves the
+trigger as it was leaves the check and its memory alone.
+Three states are kept apart (`resident/schedule.ts`, `resident/core.ts`):
+
+- _paused_ — an explicit switch, a person's or `autoPaused`
+  (`automations-types.ts ownerPaused`);
+- _spent_ — a `once` whose slot reached its end: `spent: true`, written with
+  `paused: true` so nothing fires it. `settleOnce` reads it from the slot's
+  newest run that was not skipped (any run from its `at` on): ok or failed →
+  spent; cut by a restart → still due; waiting for approval or a reset →
+  that run carries it on;
+- _a run waiting for a reset_ (`waiting_reset`) — it drives its own retry
+  (`AutomationsStore.waitingRuns`, `Schedule.retryWaiting`): at its
+  `retryAt`, with its own `promptOverride` and `cause`, never asking for
+  approval again, whether or not its automation is spent and whatever ran
+  since. One retry per tick, oldest first; `retriedBy` names the run that
+  took it up (its retry, or — for a run of the plain prompt — a newer one);
+  if that run is skipped at the last moment or cut by a restart, it waits
+  again (`waitAgain`).
+  While one waits, the automation's clock does not fire beside it. Only a
+  pause holds it.
+  A skip never consumes a `once` or a retry (territory off, daily budget,
+  ceiling, spend cap, conversation open in a terminal): it stays due, the
+  reason written once, and runs when the cause clears. A slot is lost only when
+  no run can come of it — missed by more than 6 h with nothing run or held in
+  it, or cut by restarts `CRASH_LOOP_CAP` times: a `skipped` run with
+  `slotLost`, and a row in Needs you. The owner's Skip ends the slot with no
+  row. Needs you says (`inbox.ts`): a failed or lost `once` at once
+  (`failedRunRow`, Seen by run id), a retry held by a pause once its time comes
+  or one nothing took up (`retryRow`, Seen under its own `retry` kind).
+  A `once` parked before `spent` existed is read as spent at load
+  (`parkedBeforeSpent`), and a waiting run without `retryAt` waits only while
+  it is its automation's newest.
 
 **Proposals** (Silos, `server/src/proposals.ts` + `routes/proposals.ts`) — what an agent proposes and only the owner
 decides: `POST /api/proposals` `{ kind: automation | skill | mission,
@@ -3144,7 +3502,13 @@ off — a skipped run, «its own automation waits for it» (`resident/runs.ts`) 
 unless it is a command run with `onFailure: 'inbox'`: no turn of the agent
 stands behind it, and the fence limits an agent's tools, never an approved
 argv, so waiting would protect nothing.
-A `once` whose `at` already passed (`oncePassed`) is created `paused`
+A command run that fails with `onFailure: 'agent'` hands over to ONE agent
+turn inside the same run: the automation's prompt, the command, how it
+failed, the last 40 lines of its redacted log — and a line telling it to
+check that nothing else is already running the command before it runs it
+again (the conversation that set the automation up may be retrying it:
+two runs of the same work at once is the failure).
+A `once` whose `at` already passed (`oncePassed`) is created `paused` and `spent`
 with no `nextRunAt` — else the scheduler would fire it at the next tick, a
 run nobody chose — and the 201 says so (`oncePassed`: kept paused, or runs
 now with `run: true`); the card says it before the touch
@@ -3178,7 +3542,7 @@ a continuation still finds them); the conversation column's «Proposed here»
 (`ContextColumn.tsx ProposalsBlock`) reads it, refetched as the transcript
 moves, and decides through the same accept/dismiss routes and the same
 sheet (`ProposalDetail`) as Needs you.
-Home's rows carry the server's words (`proposals-view.ts`: the brake of the
+the start page's rows carry the server's words (`proposals-view.ts`: the brake of the
 effective provider, «it starts when X's territory is on», «written after
 reading the web») and fold per agent past `AGENT_INBOX_BUDGET`. The
 end-of-turn audit's hooks are `restampRun`, `dismissTainted`, `byRun`.
@@ -3250,12 +3614,24 @@ disk» (no copy in v1), both ways. Restore (`POST
 files) never replaces: `link` + `unlink` for a non-directory (`symlink`
 of its text off Linux for a link), `mkdir` a placeholder + `rename` onto
 it for a directory; the destination is judged again with the row's asker
-and its parent pinned. The boot reconciles every row (`moving`, `restoring`)
+and its parent pinned. That it was inside home or a project — and, in the
+checkout, the asker's own — is taken from the row (it was judged when it was
+trashed): a folder setting changed since does not undo it. Every other never
+still binds: a place that is a project root now, or an engine's settings, is
+the owner's to fill by hand. A refusal that leaves it in the trash
+says why, where it is there, and what the owner can do. The boot reconciles every row (`moving`, `restoring`)
 by its two inode pairs, settles a pending trash proposal a `moved` row
 names, and aligns the requests file — before the first purge and the
-resident's first tick. The purge is unchanged: `trash/files/<id>` goes 30
+resident's first tick. The purge (`trash-purge.ts`): `trash/files/<id>` goes 30
 days after its own ctime (the moment of the move); there is no early
-delete. Caps: 3 pending requests per agent (checked before the twin), 500
+delete. An entry leaves its place in one rename, to `trash/.purging/<hex>`,
+before anything of it is removed: from then on it is neither listed nor
+restorable, a read-only directory in it is made writable, a crash is finished
+by the next pass, and what the disk still refuses is set aside as
+`<hex>.failed`, reported once in the server log and never retried. What the
+disk refused and is still there (`trashLeftovers`: those, and an entry past its
+30 days that could not leave its place) is one routine `trashLeftovers` row in
+Needs you with the paths to remove by hand; it leaves when they are gone. Caps: 3 pending requests per agent (checked before the twin), 500
 own+desk rows per agent whose container exists. `GET
 /api/trash/requests/:id` (the asker's own, or the owner) says only the
 state. The briefing (`plugin/context/briefing.d/base.md`) tells every
@@ -3301,14 +3677,14 @@ before Silos watched this folder — Keep them all ›», kind `plansBaseline`),
 a plan task's question marked «asked after reading the web (<tool>)» from
 its run's 'ask' mark (the `silo` row's `readOutside`), and the cut row.
 
-**Needs you** (Silos, Home; composed in the server, `server/src/inbox.ts`)
+**Needs you** (Silos, the Console's start page; composed in the server, `server/src/inbox.ts`)
 — what blocks on the owner: owner tasks, `waitingOn` the owner (quoting
 `asked`, `options` as one-tap answers — and «Answer and open ›» for an
 agent Only when told; also from ⌘K), messages that need the owner, what
 sits untouched, an unattended turn gone quiet (`quietTurn`, above);
 «Coming to you» names what is on its way.
 
-**Since** (Silos, Home; `server/src/home-since.ts`, `GET /api/home/since`) — what moved while the owner was away, counted
+**Since** (Silos, the Console's start page; `server/src/home-since.ts`, `GET /api/home/since`) — what moved while the owner was away, counted
 from the server's own records at zero tokens: plan tasks done (the kernel's
 journal), automation runs, tasks stuck after their one wake (task mode),
 what agents decided alone (the creations ledger — creations and lone acts
@@ -3352,6 +3728,16 @@ worst loop stall 32 ms on the heavy-lines bench.
 OpenCode has no census (its reader is not file-backed: a `task` subagent is a
 child session inside its parent's tool call): it lists them from the session's context in the same «Subagents» block, without tokens and without a door to a transcript the server cannot serve.
 
+**The conversation's cost line** — `~$X · API price` under runs-on. An
+engine prices what it can (Claude Code's own table; OpenCode's and Pi's
+per-message cost). What it left at $0 — a plan, a pool key — is priced when
+the detail is served (`list-prices.ts`, `withListPrices`): the public
+models.dev catalogue, read once a day without a key and kept reduced in
+`cache/list-prices.json`; one model has many vendors, so its price is the one
+most of them publish, a plan's $0 rows not counted. A model nobody prices is
+named. Display only: neither Usage nor a spend cap reads it.
+`SILOS_NO_MODEL_CATALOG=1` turns the read off.
+
 **Usage** (Silos, `/usage`) — what the fleet spent,
 from two sources never summed twice. The TOKENS come only from the
 transcript: the harness contract's `usageRecords(folder, id)` gives a
@@ -3370,8 +3756,18 @@ stamped first by the resident, which decides it); a boot closes what a
 dead process left open `interrupted` at the conversation's last record; a
 console's window (`TerminalService` `consoleLife`) lives while its tmux
 does — consoles survive a restart — and matches by THREAD, so a `/clear`
-stays inside it (the thread root walks the WHOLE chain, cycle-guarded); a
-live console found without a window at a listing (boot and every periodic
+stays inside it (the thread root walks the WHOLE chain, cycle-guarded); where
+the engine mints its own session ids the window opens under the console's key,
+and each `native-bound` writes a `bind` line — the session the console writes
+from then on — so the window is read by the sessions it became, after the
+console closes too, never by a key no transcript has. The binding is a fact
+`TerminalService` holds (`boundSessionOf`: the live map, else the console's
+record), so a window whose ledger lacks it gets the line at any listing of the
+live consoles (boot included) and at the close. A console that closes without
+ever having had a session — never typed in, or gone before its engine
+reported one — gets an `unused` line, decided at the close (later, «never
+written» and «gone» look the same): nothing to measure, so no row and no lost
+transcript; a live console found without a window at a listing (boot and every periodic
 one) gets one opened then, under the agent Silos knows it by — what it
 used before stays unattributed. The ledger's append starts a fresh line if
 the file ends mid-line, and its loader salvages every whole event of a
@@ -3455,12 +3851,42 @@ with the inbox into one list (`web/src/lib/messages-view.ts`: direction,
 filters, date bands; a settle lands in the recipient's inbox). Same readers as the inbox (owner or the agent
 itself), and a pure read: it marks nothing.
 
+- _Size_: one limit, `messages.ts MESSAGE_MAX_BYTES` (256 KB a file): a send
+  that would not fit, with 16 KB kept free for its answer and stamps, is a
+  400 that says the limit and to put the report in a file; the loader and
+  «Keep the edit» accept the same constant, and whatever the loader skips is
+  logged by name, never by content.
+- _States_ (`messages.ts NEXT`, the one table, enforced by the store):
+  nothing returns to `new`; an agent moves `new`/`read` to `read`,
+  `answered` or `needs_owner`; what waits on the owner it can only answer,
+  with words; an `answered` one takes only a newer answer. The owner may
+  also settle a `needs_owner` as `read` (Seen). A refusal is a 409 with the
+  current state and the next step.
+- _The outcome comes back_ (`outcome` on the message, `answersFor`): an
+  answer, and whatever the owner settles of what was handed to them, is told
+  to the agent that sent the message — and, when the owner settled it, to
+  the recipient that handed it over — through that agent's own inbox: the
+  inbox text («Answers to messages you sent or handed to the owner»),
+  `answers` beside `messages` in its GET, and `answer:<id>.<when>` lines in
+  its heartbeat packet (told, never a `signal` for new work). It is no new
+  message. Each agent leaves `outcome.tell` once told whole; an answer
+  replaced later is told again; one still to be told is not pruned.
+  Served by the project boundary's rule (`project-scope.ts answerServable`).
 - _The reader_: a turn WITH hooks (a console, the owner's chat, an
   `inheritHooks` run) lists its inbox at SessionStart (`inbox.py`); a Claude
   turn WITHOUT hooks (wakes, runs, heartbeats) gets the same text in its
   append (`claude-code/headless.ts withBriefing`, `harnesses/inbox-text.ts`
   — the byte-for-byte twin of `inbox.py`), and every OpenCode launch in its
   context file (`opencode/assemble.ts`) — never twice.
+  A Claude Code console also asks on EVERY prompt: a second
+  UserPromptSubmit hook in its launch `--settings`
+  (`claude-code/console.ts inboxHookCommand` → `plugin/hooks/prompt-inbox.sh`
+  → `inbox.py --new`) prints the messages and answers it has not been
+  delivered whole — a console lives for days, and a message used to wait for the
+  agent's next conversation. No asks (they stay open, so every
+  prompt would repeat them); a row printed whole is marked and announced
+  once, a cut or unlisted one is announced until the agent reads it; no answer from Silos prints nothing. It never opens a
+  turn: an idle console hears of it at the owner's next prompt.
 - _Read is the server's mark, by the CLASS of the turn served_
   (`message-reads.ts`): a console or the owner's chat marks
   `read` at serving (the GET's `$SILOS_TURN`, or an attended OpenCode launch
@@ -3468,7 +3894,13 @@ itself), and a pure read: it marks nothing.
   WITHOUT marking — its briefing, its packet's `message:` keys and its GETs
   are noted on the live turn and marked only when the turn ends WITH output
   (`ChatService.send`, both engines); a bare bearer, the owner or an unknown
-  reader never marks. The recipient still closes a message itself
+  reader never marks.
+- _Only what was delivered WHOLE is marked_, on every path: the agent's own
+  GET marks all it returned; a preview — the inbox text (`inbox.py` asks with
+  `&preview=1`; `inbox-text.ts shownWhole`: 5 messages of 140 characters, 3
+  answers of 400) and the heartbeat packet — only the rows it did not cut.
+  A cut row ends in «… [cut]» and the text names the GET that has it whole.
+  The recipient still closes a message itself
   (`answered` with its answer / `needs_owner`).
 - _Provenance_: a bearer's message carries its turn's `run` (stamped by the
   server); at the end of that turn its `readOutside` is re-stamped
@@ -3489,8 +3921,8 @@ itself), and a pure read: it marks nothing.
 rules and producer agents (`~/.silos/silos/registry/`). Silos is built of
 silos, every one removable, in two tiers (`silos/native.ts` + `catalog.ts`
 `shippedLineup`, sent as `lineup` on `GET /api/silos`): **recommended** —
-Plans, Task mode, System: the `builtin` rows, installed at boot
-(`installBuiltins`), each with a `loses` sentence the uninstall confirmation
+Plans, Task mode, System: `builtin` rows, installed at boot
+(`installBuiltins`; the Console is one more, see «A part of Silos»), each with a `loses` sentence the uninstall confirmation
 and the first run say; an uninstall is respected forever. A row may name
 the silos it `needs` (Task mode needs Plans: it wakes agents on their
 tasks): an uninstall of one of those answers with `stops` — every active
@@ -3504,6 +3936,11 @@ own (submitted or pasted). A recommended silo that is not active is named
 where its feature would be by ONE quiet door (`web/src/components/silo/SiloDoor.tsx`:
 Tasks, the new agent's «also on its own», System's Vitals) landing on its
 install dialog; an installed silo's feature is never labelled as a silo.
+What is shipped and not offered yet is `reference/catalog.json`
+`notOffered` (`catalog.ts`; today Roam, while it is alpha): `availableSilos`
+marks it `unlisted`, `GET /api/silos` leaves it out of `available` unless its
+add is half done, and submitting it by id still works; installed copies are
+updated like any.
 The standard's tests use the shipped manifests plus generic fixtures
 (`server/test/fixtures/silos/`) for what no shipped silo exercises (a sync
 producer with an owner overlay, a project-anchored source). A manifest's `producer.role` is a word, never
@@ -3512,12 +3949,12 @@ an agent id: who produces is only the binding — the owner's at approval
 its files (an install that had Support or Executions while they were
 built in keeps them, provenance and all; the boot no longer visits them).
 A silo nobody is bound to has no producer yet: its page says
-«No producer yet · Bind ›», Home never routes its rows, «Make it a task»
+«No producer yet · Bind ›», the start page never routes its rows, «Make it a task»
 has nobody to give it to. With several bound, the
 producer of a RECORD is the agent that wrote it while bound and in play,
 else the first in play — either way an agent of the record's location
 (`folder:<f>` an agent of that project, `agent:<id>` that agent; none there
-→ no producer, the owner keeps the row) (`surfaces.ts` `recordProducer`, read by Home's
+→ no producer, the owner keeps the row) (`surfaces.ts` `recordProducer`, read by the start page's
 board, `GET /api/board`, and by the record's message and make-task): one silo serves several
 projects with one bound agent each. The binding is changed on the silo's
 page («Change who writes it») and named on each bound agent's Who card
@@ -3533,7 +3970,12 @@ only while its silo is active and only if it still holds the rule, the
 installer's consequences carry `derived.look` (name + resolved colours) and
 an update's line for it (`validator.ts lookChange`); the web imports the same
 module (`web/src/lib/theme-contrast.ts` re-exports it) to measure its
-built-in themes. The words become theme.css's names in ONE place,
+built-in themes. The accent has two tokens on the web: `--terracotta` draws
+(dots, borders, icons, large display text) and `--terracotta-strong` is read
+or carries a label (small accent text, a solid button's fill, its ink
+`--on-terracotta`) — the rule measures the second. Only Silos' own
+terracotta needs a step between them; any other look or accent uses its own
+accent for both (`lookOverrides`). The words become theme.css's names in ONE place,
 `web/src/lib/themes.ts` (`WEB_TOKEN`, `siloTheme`: shimmer, dark console
 frame and selection derived; never fonts, status colours or the ANSI
 palette). Choosing stays per browser (`lib/look.ts`): a silo look's id is
@@ -3693,6 +4135,60 @@ no poll of its own), Stop on the System list's rows and record page, and the
 sidebar's Delete, which names the live ones and offers «Also stop them»
 unchecked.
 
+**Engines added as data** (`server/src/harnesses/acp/`). Besides the engines
+Silos ships, the operator can add any agent that speaks the Agent Client
+Protocol (JSON-RPC over the agent's stdio): each entry of
+`<dataDir>/added-engines.json` — `{id, label, command, env?}` — is registered
+when the server starts as an engine of its own, under its own name, by the
+same adapter. Such an engine is chat only. A turn starts the agent's command
+as a child, opens or reloads the agent's session (`session/new`,
+`session/load`), sends the prompt and maps the agent's `session/update`
+notifications to chat events; the conversation itself is kept by Silos, one
+JSONL per conversation under `<dataDir>/added-engines/<engine>/`, because the
+agent's own store is opaque (the record holds the agent's session id, which a
+resume reloads). The agent runs on its own login: Silos holds no key and
+passes no model. Silos' briefing, the role and the inbox ride the first
+prompt of an agent session, since the protocol has no system prompt. The
+fence is partial and says so in Settings › Territory: Silos answers the
+agent's permission requests and its file reads and writes, and refuses there
+what the fence denies, what it cannot classify (a call that names neither a
+path nor a command) and, in plan mode, everything but a read; what the agent does
+with its own tools without asking is outside Silos' reach. The door is
+Settings › Engines › More engines (`GET /api/engines/addable`, `POST
+/api/engines/added {id}`, `DELETE /api/engines/added/:id`, the owner's
+alone): the list is the protocol's public registry
+(`harnesses/acp/catalog.ts`, read at most once a day, kept in
+`<dataDir>/cache/addable-engines.json`), an entry is offered when it is a
+package run through `npx` or `uvx` and that runner is installed, and the
+request names an id — the command is always the registry's, never the
+client's. An add registers the engine, boots its reader into the running
+index and gives the chat service its engine, so it works without a restart;
+a remove is refused while an agent runs on it. An engine Silos ships is not
+offered again.
+
+**What a turn changed** (`server/src/turn-changes.ts`). The index says when
+a conversation's turn opens and closes (`SessionMeta.turnOpen`, the same
+on every engine and on a console as on a chat); on each edge Silos takes a
+snapshot of the folder's git work tree, and the difference of the two is the
+turn's change. Nothing is written in the user's repository: each work tree
+has a shadow bare repository under `<dataDir>/turn-changes/<hash>.git`, used
+with `GIT_DIR=<shadow> GIT_WORK_TREE=<work tree>` — its own index (seeded from
+the user's, so a first snapshot hashes only what differs) and its own refs,
+with the user's object store as a read-only alternate. A snapshot is
+`git add -A` (in-tree `.gitignore` and the repo's `info/exclude` honoured),
+`write-tree`, `commit-tree`, and a ref `refs/silos/<session>/<startAt>/before`
+then `…/after`, whose commit message carries the totals — listing reads refs
+alone. A turn that changed nothing leaves nothing; a session first seen
+mid-turn starts none (a restart mid-turn closes the `before` it left); a
+folder that is no git work tree has none. One git runs at a time per shadow.
+Snapshots are dropped after 30 days (at start and daily) and with their
+conversation. `GET /api/sessions/:folder/:id/changes` lists the thread's
+turns that changed something and `…/changes/<session>:<startAt>` answers one
+turn's files and unified patch (cut at 2 MB) — the owner's, like every
+session read. The web reads the patch with `web/src/lib/patch.ts` and draws
+it in `ChangesReview.tsx`; comments leave through the conversation's own
+send (`POST /api/console/:key/send`, or a chat message).
+
 System's second kind (System 0.3.0 — its manifest has TWO kernel
 sources, each feeding the kind named like the kernel kind it presents,
 `kernel-kinds.ts kernelFeeds`; the page switches between `list` views by
@@ -3725,6 +4221,624 @@ machine's processes). It raises nothing in Needs you:
 a silo's needs-you entries read ONE kind (the pulse's, `voice.ts
 needsYouKind` — System's is `process`) and System declares none, so «N
 worktrees hold unmerged work nobody touched» stays on the view (its `first`).
+
+**Apps a silo has the kernel keep alive** (25-12, `spec.apps` — the
+standard's «Apps»; `server/src/apps/`). A manifest declares an app as STEPS
+from a closed catalog per TARGET of a closed catalog (`apps/steps.ts`:
+`TARGETS`, the placeholders, check 14's words, `appsChange` — the update's
+apps lines, one per difference). `spec.apps` is restrictive: `manifest.ts
+RESTRICTIVE_SUBTREES` makes every unknown under it refuse the silo, never a
+want. The kernel kind `instance` (`kernel-kinds.ts`, `scoped`: its convention
+is `kernel:instance~<silo>` and the reader asks `kernelKinds(kind, silo)`, so a
+silo reads its own instances only) is written by `apps/instances.ts
+InstanceRecords` (`<dataDir>/silos/kernel/instance/instances.json`, 0600):
+one record `<silo>~<app>~<target>` per app, on the target it is born on
+(`homeTarget`: `this-machine` when declared, else its one target), published
+`absent` by the installer's `apps.approved` hook at approval (nothing runs),
+retired by `apps.uninstalled` at uninstall; an update re-snapshots the steps,
+retires a dropped app or target and starts a running instance again under
+changed steps. Every further declared target is an OFFER on the instance's
+page («Also run it on Railway»: `GET /api/silos/:id/record/offers`,
+`POST …/record/place`, the owner's alone — `InstanceRecords.offers`/`place`):
+taking it publishes one more `absent` record (internal `placed`, kept across
+approvals), taken back while still `absent`. A non-placed `absent` record of
+a further target (what a kernel before this rule published) is dropped at the
+next approval. Every record carries its approved-steps snapshot and hash;
+each verb re-checks it against the silo's active manifest before running
+anything. The kernel-verbs (owner only — the route refuses a bearer; a
+`local` flag rides from `isLocalRequest` because a this-machine address opens
+from this machine only): `start-instance` refuses in words with nothing
+touched (a required secret missing — another target's credential never
+counts —, no runtime, steps not approved now), then answers `starting` at once
+and works in the background: release (the last one when its install is still
+there, else the newest stable in `upstream.line`, an anonymous registry read),
+`npm install` into `releases/<v>.partial-*` renamed into place only on success
+(`--ignore-scripts`, the public registry, empty user/global npmrc, its own
+cache), the bin the package itself provides (realpath confined),
+`data/` 0700 (refused inside a project or a territory), a free loopback port
+(the old one when free), ONE process: the runtime running that bin, argv the
+resolved `run.args`, cwd and HOME = data, env = PATH (runtime bin + system
+bins), LANG/LC_ALL/TZ, XDG_RUNTIME_DIR and the declared secrets (global owner
+Vault entries, never a target's credential), `detached` (own session: it outlives the
+kernel). Its output goes through a small pump of the kernel's (`node -e`, its
+own group) that masks secret values and the sign-in match before the capped
+log (`log/output.log`, 256 KiB + one old) and forwards raw lines while the
+kernel lives — the app never writes into a pipe that broke when the kernel
+restarted. Health is polled within `health.within`; then `/proc` says what the
+process group listens on, and a listener beyond loopback fails the start.
+The first `signin.match` of the output (a 50 ms vm budget per line) is kept in
+`InstanceRecords`' memory alone: `signin-instance` hands it once (the answer's
+`url`; the event says only that the owner signed in), dropped after 10 min or
+at a stop. With none waiting and `signin.mint` declared (Roam 0.3.0:
+`pi-roam start --dir {data}/roam`, which prints a fresh owner link while its
+server runs), the same verb runs that bin of the installed release
+(`MachineHost.once`: same runtime, env and cwd as `run`, own process group,
+`MINT_MS` 20 s, output in memory only) after a health check, and the link goes
+straight into the answer; `signable` is then true whenever the instance is
+running. `stopProcess` cuts a mint in flight before it signals the app.
+
+**An app released on GitHub that starts engines (27-12, Orca 0.1.0).**
+`upstream.github` + `install.release`: `apps/github-release.ts` asks GitHub's
+API anonymously (`newestRelease`: stable tags of the line), downloads the
+assets the manifest names for this platform, checks each against the
+`sha256` digest GitHub publishes, and lays the folder `take` of each as
+`releases/<v>/<into>` — a tarball through `tar`, a `.deb` through its own `ar`
+reader (`debData`), never `dpkg`. `install.bins` maps the names `run` and
+`signin.mint` use to scripts inside the release (`scriptIn`, confined); the
+kernel starts its downloaded Node on them. `run.env` adds literal or
+one-placeholder variables (`steps.ts runEnv`; kernel names and loader names
+refused), `{release}` is the release's folder, and `{origin}` — `mint` only —
+is the address the request came to (`door.ts originOf`, from the same
+forwarded headers the door trusts), so an app whose link must name where the
+browser is can print it. `door.mount` (`door.ts askedAt`/`mounted`) strips
+the mount before forwarding, adds `X-Forwarded-Prefix`, and re-prefixes a
+`Location` of the app's. The step `engines` (`apps/engines.ts`): for each
+engine id the harness registry holds with a `binary`, `layEngines` writes a
+small `sh` launcher under the engine's command name in `<data>/.silos/bin`,
+put at the head of the app's PATH, with the absolute path of the binary found
+on the kernel's PATH in it (written again at every start); the account is the operator's choice, kept on the
+instance's record (`accounts`, internal, never served), set from the
+instance's page (`POST /api/silos/:id/record/account`, owner only; listed
+with `GET …/record/offers` as `engines`) and decided at each launch of the
+engine: `writeChoice` puts the environment the engine's own
+`HarnessProviderRules.accountEnv` answers — for Claude Code
+`CLAUDE_CONFIG_DIR`, the account's folder or `~/.claude` of the operator's
+home for the machine's own login, never a credential — in
+`<data>/.silos/engines/<engine id>.env` (0600, `NAME=value` per line, tmp +
+rename; no choice, no file), and the launcher reads it as data — never
+sourced —, exports those names and `exec`s the binary with its arguments. It
+leaves a launch alone when a variable of `appChoiceEnv` (Claude Code:
+`CLAUDE_CONFIG_DIR`) is already set: the app chose for itself. The app's own
+environment carries none of it. `GIT_CONFIG_GLOBAL` points at the
+operator's `~/.gitconfig`, since the app has a `HOME` of its own. Neutral code
+names no engine: the manifest does. Changing the account of a running app
+(`giveAccount`) rewrites the file and touches no process: the next agent it
+starts runs on the new one, one already running keeps its own. The file is
+also written at every start from the record, and goes at retire. A keyed provider the engine can use is offered
+beside the accounts (`accountEnv` answers `{env, key}`: for Claude Code the
+address, the key as `ANTHROPIC_AUTH_TOKEN` and its models: `ANTHROPIC_MODEL`
+and the aliases `ANTHROPIC_DEFAULT_{OPUS,SONNET,FABLE}_MODEL` on the main one,
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` and its deprecated name
+`ANTHROPIC_SMALL_FAST_MODEL` on the gateway's second, or its only one). The
+main one is the gateway's first unless the operator picked another (`model`
+on the account route, checked against the gateway's list, kept in the
+record's internal `models`; a list that loses it falls back to its first, and
+a list that moves rewrites the choice). Those variables move aliases only: an
+app that passes a whole id (`--model claude-…`) has it sent as it is — Claude
+Code maps whole ids with the `modelOverrides` setting alone, and the launcher
+never rewrites arguments. What an engine runs on is served as `runsOn`, a
+list with one account at most today, so an order of accounts needs no other
+shape. `HarnessProviderRules.loginState` says whether an account's login
+stands (`ok`, `signed-out`, `unknown`; `InstanceRecords.readLogins`, asked by
+`GET /api/apps` and `…/record/offers`): for Claude Code its own `auth status`
+answer (`claudeIdentities`, the reader Settings verifies with; no answer is
+`unknown`), and a «signed in» whose `.credentials.json` holds no token in date
+and no refresh token (`plan-usage.ts loginSpent`, presence alone) is
+`signed-out`. A keyed provider's key is in that file, which the app can read — said in the selector
+(`handsKey`), never served, and masked in the app's log: a `# key NAME` line
+of the file names its variable, and the log's pump reads the files as it
+writes (`SpawnSpec.choices`), so a key picked after the app started is masked
+too. `stopProcess` and every launch also
+stop what the app left outside its process group (`stopStrays`:
+`MachineHost.strays`/`signalStray` — processes of the kernel's user whose
+`HOME` is the instance's data directory or `<data>/home`, both looked for
+whatever the steps say now; measured with Orca, whose terminal
+daemon outlived a stop and kept the environment of its first start). An engine with no account to give
+(Codex: one login, the machine's) is only found on PATH and signs in inside
+the app, in the app's own data. A keyed provider is not offered for Codex
+either: it reads one only from `model_providers` in its `config.toml`, a file
+Codex and Orca both append to.
+
+**An account that comes as files (28-12).** `accountEnv` may also answer
+`files` (name → text). `writeChoice` puts them, 0600, in
+`<data>/.silos/engines/<engine id>/` beside the `.env`, `{dir}` in a text or in
+a value of `env` standing for that folder; it writes them in the order given,
+then the `.env`, then removes what an earlier choice left, and all of it goes
+with the choice. A file that holds the key holds it alone (anything else is
+refused) and is named in a `# key-file NAME` line of the `.env`, by which the
+log's pump masks it. OpenCode's (`harnesses/opencode/launch.ts appAccount`):
+`OPENCODE_CONFIG={dir}/opencode.json`, a config with the one provider entry its
+own conversations get (`providerInjection`), `apiKey: {file:key-<hash of the
+provider's id>}` — relative to the config, read at each start of OpenCode; a
+name per provider, so a launch in the middle of a change never sends one's key
+to another's address — and `model` on the operator's pick, else the gateway's
+first; for a key of a provider OpenCode catalogues, that provider's id and no
+`model`. The machine's own OpenCode login is not offered: it lives in the
+operator's data folder. `OPENCODE_CONFIG_CONTENT` is left to the app (Orca's
+chats set it). OpenCode merges both, with the global config of the app's home.
+
+**A home apart, and the projects in it (28-12, Orca 0.5.0).** `home: "apart"`
+(`steps.ts homeOf`) makes the process's `HOME`, `signin.mint`'s too,
+`<data>/home` (0700); cwd, `{data}` and `.silos` do not move, and npm's own
+`HOME` at install is the instance's folder as before. Orca's folder browser
+starts at `os.homedir()` and nothing moves it: with `ORCA_USER_DATA` on the
+data and the home apart, it no longer opens on Orca's databases and keys.
+`projects` (`apps/projects.ts layProjects`) links each project there; the list
+is `projectFolders` over the roster (agents in play, main checkouts, the
+outermost of folders that nest, never one that holds the operator's home or
+Silos' data), wired as `InstanceRecords`' `projects`. The note
+`<data>/.silos/projects.json` (`{into, links: name → folder}`) is written before
+the links; a link is Silos' while it still leads where the note says.
+`refreshProjects` runs on every write of the roster (`AgentRegistry.onChange`)
+and at each supervision pass (30 s: a folder made after its agent), and lays
+again only when what there is to link changed. A symlink is listed and entered
+by Orca, which keeps a repo added through it by its real path. A folder that
+cannot take the links stops no start: the record's `why` says it.
+
+**The machines an app says it has (28-12, Orca 0.5.0).** `machines`
+(`apps/machines.ts`: the mapping, pure) is one bin of the release that prints
+JSON. `InstanceRecords.commandOn` runs it as it runs `signin.mint`, without
+laying the engines (that writes the owner's picks again). `GET /api/apps`
+calls `readMachines()`, which starts a reading for each running app whose last
+one is a minute old (`MACHINES_EVERY_MS`) and waits for none; one that is not
+due, and the first of all, is taken by the supervision pass. The list
+lives in memory under the step that read it; a new one is told
+by `onSaid` (the `silos` event: no record moved, so the kernel's own signature
+would not send it), so an open page reads the apps again; a failed one changes
+nothing. `endProcess` cuts a reading before it signals the app, and none
+starts while it is `halting`. `given()` drops each machine's state when the
+app is not running. Orca: `orca host list --json` answers `result.hosts` —
+`kind: "local"` is this machine (left out by `here`), then `environment` (a
+paired Orca server; Orca says no state of it) and `ssh` (with
+`connectionStatus`); the headless server Silos runs refuses to add SSH hosts
+(1.4.325). It answers from Orca's files, running or not, in about 0.2 s.
+`AppMachines.tsx` lists them on the app's panel and page; `lib/apps.ts
+worksOn` is the card's line. The readings stay asked for by pages: one that
+shows the machines of an app that declares the step (`saysMachines`) calls
+`GET /api/apps` once a minute while the document is visible, and again when
+it comes back to the front (`hooks/useMachinesCurrent.ts`); the server has no
+loop of its own for it.
+
+**The kernel's sign-in in front of the door (27-12).** The owner's credential
+is a header a page sends by hand, which a frame's own requests never carry; so
+`apps/door-pass.ts` signs a pass (HMAC, key derived from the owner's static token; handed to a login session it names that email, and admits only while the email may sign in —
+nothing new on disk, and rotating the token ends every pass; 7 days) that `POST /api/apps/pass` (owner only) sets as an HttpOnly
+SameSite=Strict cookie before `AppFramePage` shows the frame. A pass handed
+under a sign-in names the SESSION too (a hash of its token): it never outlives
+it and stops admitting when it is signed out or revoked. `POST
+/api/auth/logout` takes the cookie back and closes what that browser holds open
+through a door; open door connections are judged again as websockets are
+(`Door.sweep`, on the sockets' timer and when `reach` narrows). Admitted by the
+cookie — not from this machine, the app not `open` — a write or a WebSocket
+upgrade must carry no `Origin` or one at the address it came to: `SameSite` is
+same-site, not same-origin. `createDoor`'s
+`admits` (server.ts: a local request per `isLocalRequest`, or a valid pass)
+gates every request and upgrade to an app that is not `open`; refused: one
+line, 401, the app never asked. `open` is the instance's `reach: 'app'`
+(internal on the record, `POST /api/silos/:id/record/reach`, owner only —
+the page's «Reached by»). No route of `/api` reads the pass.
+
+**Adding an app in one gesture** (`web/src/components/AddAppSheet.tsx`, its
+steps in `web/src/lib/add-app.ts`; opened from Home, the Add page
+`AddPage.tsx` at `/app`, Welcome and an app's tile in Settings › Silos). The
+kernel's rules stand as they are — approving a silo installs and starts
+nothing, and `start-instance` is the only way an instance starts — and the
+sheet chains them behind one button that says both. On open it submits the
+catalog's manifest (`POST /api/silos/available/:id/submit`) and reads what
+approving means (`…/submissions/:id/consequences`) and what each engine the
+app would start could run on (`GET /api/silos/submissions/:id/engines`, the
+owner's alone: `InstanceRecords.enginesOffered`, the options an instance's
+page gives once it exists, with nothing chosen). Per engine it starts on the
+first account whose login stands and that hands no key; none, «a login of
+its own». «Add and start» then approves, gives each engine the account
+picked (`…/record/account`), calls `start-instance` and follows the record
+until it runs, then opens the app. Closed before the button, the sheet
+rejects the submission it made; approved but not started, it says so and
+leaves the app's page as the way on. The review a silo's page shows is the
+same component, folded (`silo/SiloReview.tsx`).
+
+**Apps a deploy declares** (`SILOS_APPS=orca`, `silos/declared-apps.ts`).
+Whoever deploys may say which apps a new Silos starts with: the owner's word,
+given before there is a screen to give it on. So it is narrow. It is read
+from the environment alone (not `server.env`, which a process on the machine
+can write; no request reaches it), removed from `process.env` at boot so no
+console or agent inherits it, and names only ids of apps Silos ships (a
+reference manifest with a door — today `orca`, `roam`): never a manifest, a
+URL or a path. It acts at the FIRST start of a data folder, the one where
+nobody has decided on any silo yet, and on no later one: an app the owner
+retired or uninstalled is not added back, and a variable set afterwards is
+answered with one line in the boot log. After the listen each app goes through
+the add gesture's own two functions (catalog submit, then approve with
+`start`, `routes/silos.ts` `addDeclaredApp`), with no account picked — each
+engine keeps a login of its own until the owner gives it one —, and the
+silo's events say it was declared. What came of each id is logged and kept in
+`<data>/deploy-apps.json`; a first start cut short is finished by the next one
+only while the variable still names the app. An id that cannot be added (not
+shipped, refused) is said in the log and stops nothing. A start refused (a
+platform its publisher ships no files for, a missing Vault entry) leaves the
+app added, with its page saying why when started.
+
+**An add cut short is the same add.** The catalog's submit marks its
+submission `catalog` (`SiloInstaller.submit`), and while that one waits and
+the silo is not installed the id stays in `available`, with `pending: true`
+(the button says «Finish adding»). Asking the catalog again for it answers
+the same submission (200), or replaces it when the shipped manifest moved;
+a submission of the id that did not come from the catalog is answered 409
+and never written over. So a reload, a second tab or a second press leaves
+one submission per app. The sheet asks once more at the press (another tab
+may have taken it back), and when the approval or the start is refused
+because the app is already added or starting, follows it instead.
+
+**An approval names what was shown.** `consequences` answers a `digest` of the
+pending submission (manifest and author); `approve` requires it and answers 409
+when it differs or is missing (every web door sends the one it painted). One
+author never writes over another's pending submission: an agent gets 409 over
+the owner's or another agent's, and the offer of a shipped version waits while
+somebody else's is pending; the owner submitting over an agent's is said in the
+event and the agent told. The Add and Update sheets give their one press only
+to the catalog's submission and to what Silos ships; anything else is named by
+its submitter and read on the silo's review page.
+
+**Updating an app from the app** (`UpdateAppSheet.tsx`, `AppUpdate.tsx`).
+`GET /api/apps` puts `update: {from, version}` on an app whose silo waits for a
+higher version that Silos itself ships (`SiloInstaller.shippedUpdates`,
+offered by `offerOptionalUpdates` at boot). The sheet shows the submission's consequences and approves it; it
+starts nothing. The approval itself is what moves a running instance:
+`InstanceRecords.approved` refreshes each record's approved steps and, when
+their hash changed, stops a `starting`, `running`, `unhealthy` or `upgrading`
+instance and starts it under the new steps (`restart`, which says `starting`,
+persisted, before anything is awaited) — same release while it is
+installed, same data directory, same accounts. A stopped, failed or absent
+one is only rewritten. A start that fails under the new steps leaves it
+`failed`; the approval is not undone. Steps that move the app's `HOME`
+(`home: "apart"`) move nothing on disk: what the app wrote in its old home
+stays in the data and is not looked for there.
+
+**The stage of a start.** While `starting` or `upgrading` the instance record
+says `stage` — `download` or `install`, `start`, `health` — and, for a
+release the kernel fetches itself from GitHub, `stageDone` of `stageTotal`
+bytes (the sizes the release lists), written at most twenty times. They leave
+with the state. A platform target says none. `AppStages.tsx` follows the
+record and draws them.
+
+**Home and the Console's start page.** `/` mounts `components/home/Home.tsx`:
+it reads `GET /api/apps` (the apps, what each was given — `takesProjects`
+when its steps link your project folders — and the accounts), `GET
+/api/people` (the public address, who reaches it), `GET /api/update`, `GET
+/api/vault` (names). The Console's row is the same `AppRow`; its count of what
+needs you is the
+inbox rows that wait, counted on the server — `waits-on-owner.ts`, the one
+predicate the web reads too — and sent as the Console's `part.needs`). Its Start is the same
+`start-instance` kernel-verb the app's page calls. `/console` (`console` in
+`server/src/page-segments.ts`, so no app's door may hold it) mounts
+`HomePage.tsx`, the Console's start page; its lists are sheets at
+`/console?sheet=`, and the doorbell's notifications open it
+(`web/public/sw.js`).
+
+**A part of Silos (the Console).** `docs/standard/reference/console.silo.json`
+declares one app with `part: {path: '/console', holds}` and nothing else
+(`apps/part.ts`): no steps, instance or process. It is a `builtin` row of
+`silos/native.ts`, so `installBuiltins` installs it at boot — an install from
+before it gets it on, with nothing to approve. Only the shipped file is valid
+(validator check 14 compares it whole with `shippedPart`), `submit` refuses
+the form from everyone and `uninstall` refuses it. `GET /api/apps` builds its
+entry from the silo (`routes/silos.ts`): Silos' version, the distinct accounts
+of the agents as `runsOn`, `part.needs` and `part.agents`; the web draws it
+with the same components as any app and reads the difference from the `part`
+field (also on the `GET /api/silos` descriptor). The switch is the kernel's
+`PATCH /api/silos/:id/operator {disabled}`; for a part every operator verb
+also asks for the owner himself (`isOwner`: a person he added and an agent are
+refused). Off is only the operator's decision `disabled`: no server code of
+the Console reads it, so agents, automations, heartbeats, their API and every
+file stay as they are. The web does the hiding: `lib/rail.ts` (`consoleOff`,
+`goesOffWithConsole`) drops the rail entry and the sidebar and `App.tsx`
+mounts `ConsoleOff.tsx` in place of any page inside it; a push notification or
+an old link lands there because it opens one of those pages.
+
+**The apps rail** (`web/src/components/AppRail.tsx`, its rules in
+`web/src/lib/rail.ts`): the entries come from the active silos' `doors`, the
+state and the newer release (`availableVersion`) from `GET /api/apps`; a 403
+there leaves Home and, while it is on, the Console (its entry comes from the
+active silos, so it needs no apps read). Home, the rail and a page share one
+request in flight (`hooks/useAppsGiven.ts`). A `retired` instance is left out
+of every listing (`lib/apps.ts listed`); a retired one with a door is offered
+again (`removed`), and adding it is its `start-instance`: the silo is still
+approved, the record keeps its accounts and `data/` is where it was. `router.ts` notes the last address inside the
+Console in `sessionStorage` each time one settles (`noteConsole`) and
+`openConsole` returns to it, else the Console's start page. `hasSidebar` is
+`inConsole`: only the Console's pages mount the sidebar — not Home, Add,
+Settings, an app's frame or an app's own pages. On an app's page (`panelApp`) its entry opens
+`AppPanel.tsx` instead of navigating: a portal over a transparent shade that
+starts at the rail's edge (the frame would swallow the outside click), with
+`useModalBehavior`. It reads the app from the same `GET /api/apps` and its
+engines from `…/record/offers`; `silo/EngineRow.tsx` is the one engine
+control, there and on the record page, and `AppFacts.tsx` the read-only rows,
+there and on Home.
+
+**Map › Apps.** `GET /api/apps` (owner only): `InstanceRecords.given()` —
+per instance its state (a `retired` one with `dataKept` while its `data/` is
+there, and no longer counted as a user of any account), release, door, reach
+(retiring closes it to «only you»), engines with the account's
+label, the keyed providers' labels when it declares `providers`, its
+secrets by name and whether the Vault holds each — beside the accounts and
+providers held, each with the agents whose default it is and the apps given
+it. It also answers `projects`: the folders the step `projects` links
+(`InstanceRecords.projects`, `apps/projects.ts`), each with its name,
+whether it is on the machine and the agents that work in it (a worktree
+counted at its main checkout) — Settings › Projects (`settings/Projects.tsx`)
+and Home's Projects row read it. Labels and paths only. `stop-instance` signals the group after verifying pid AND start
+(SIGTERM, 5 s grace, SIGKILL); `retire-instance` moves `releases/` into
+`~/.silos/trash/apps/<moment>-<id>/` and keeps `data/`. Supervision every 30 s
+(`SILOS_NO_APPS_SUPERVISION=1` off): a live process is taken back by pid and
+start after a kernel restart; a gone one is started again after a growing
+wait (5 tries, forgotten only once it stayed up 10 minutes; instances are
+looked at side by side); 10 unanswered health checks stop it as `failed`; the keepers
+(the silo's bound producers) get ONE message per failure, secrets masked.
+XDG_RUNTIME_DIR is the instance's own short directory,
+`<tmpdir>/silos-app-<12 hex of a hash of its folder>` (a Unix socket's path
+is capped at 108 bytes; a deep `data/` would break an app that keeps sockets
+there — Roam falls back to it for a short link): made 0700 before the first
+start and refused when it is not a directory of the kernel's user, the same
+across restarts; at retire it goes to the trash beside `releases/` when it
+holds anything and is removed when empty. What the owner consents to:
+`consequences()` carries `derived.apps` (`steps.ts appsDialog`) — per app,
+per target, the target's `says` and `keepsBilling`, every step as written
+(argv whole, placeholders kept) and each secret with where it goes (a
+target's credential to that target alone) — drawn by `SiloReviewPage`'s
+«What it runs»; the update's apps lines are `derived.update.lines`. The
+uninstall door reads `retires` from the silos list (`installer.lineup` →
+`InstanceRecords.retiresAt`): each live instance, where its data stays, what
+its target keeps billing for. The runtime (`apps/node-runtime.ts`): a Node of the step's major at or above
+its release — the kernel's own copies under `<dataDir>/apps/runtimes`, the one
+the kernel runs on, `~/.nvm`, PATH — else the newest matching release fetched
+from nodejs.org, checked against its SHASUMS256, unpacked there. A verb whose
+answer is an address carries `opens` in the descriptor; the page opens the tab
+at the click and sends it to the answer's `url` (`web/src/lib/verb-tab.ts`).
+Versions (`InstanceRecords.checkUpstreams`, `upgrade`, `rollback`): each
+upstream (npm package × line) is asked at most once a day from the
+supervision pass — an anonymous GET of the registry document; the answer is
+the publisher's `latest` when it is a stable release inside the line, else the
+newest stable of the line (`steps.ts upstreamNewest`); silent on failure,
+`checkedAt` on an answer, never with `SILOS_NO_UPDATE_CHECK`. The registry is
+the public one, or `SILOS_APPS_REGISTRY` (a mirror or a test bench's local
+one) — one setting for the check and the install. The switch (`manual` ·
+`auto` · `pinned`) lives in the operator's store (`operator.ts` `upgrades`,
+by instance id; absent = manual) and is set on the app's page
+(`POST /api/silos/:id/record/upgrades`, the owner's alone). A record the kernel
+creates is born `auto` (`InstanceRecords.bornWith`): a newly added app updates
+by itself; a place added to it takes its app's switch; a record that already
+exists keeps what it has, and approving a newer version of its silo leaves the
+switches as they are.
+
+**Adding is one request.** `POST /api/silos/submissions/:id/approve` takes
+`start: true` and `accounts: {<app>: {<engine>: {account, model?}}}` (the
+owner's credential alone): the picks are judged before anything is written —
+ids the manifest declares, accounts the operator holds —, then the silo is
+approved, each record given its account and `start-instance` run; the answer
+says per app `started` or `refused`. Nothing of the gesture lives in the
+browser. `GET …/:id/engines` also says which required secrets the Vault holds.
+
+**What tells the web.** `persist()` moves a record's `touchedAt` on any change
+(state, switch, reach, account, stage), which moves the kernel's content stamp
+and broadcasts `silos`; after a WebSocket drop the UI re-reads silos and apps
+(`store/live.ts resync`). `upgrade-instance`
+re-reads upstream, installs the new release beside the running one, stops the
+old, runs the new over the same data and asks health; not up → the old is put
+back (`lastUpgrade: rolled-back`, `failedVersion`, one message to the
+keepers), and if that fails too, `failed`. `auto` takes the same path from
+`running` in the supervision pass, never for `failedVersion`.
+`rollback-instance` runs `previousVersion` over the same data and writes the
+switch `pinned`. After a successful start of a new release, those that are
+neither `version` nor `previousVersion` go to the trash. `version` is the
+release that last CAME UP: one that never did is not kept, so the next start
+looks for the newest again. The Needs you rows are the kernel's (`apps/rows.ts`,
+composed in `surfaces.ts` with reason `kernel`, slots or not): «X 1.2.0
+available» (manual), «X's upgrade to 1.2.0 did not come up — back on 1.1.0»,
+«X is not answering», «X failed — … it waits for you»; pinned raises none.
+**One holder per instance** (`InstanceRecords.claim`). Start, upgrade,
+rollback, the restart under new steps, stop, retire and supervision's own start
+again claim the instance before their first await. A claim cancels the holder
+before it (its signal aborts the npm install, the release download or the wait
+for a runtime) and supervision's look, and begins touching only once that holder
+has ended; a cancelled holder writes nothing more. A retire is never
+superseded. So Stop and Retire are accepted in every state where something is
+under way (`upgrading` included), and a second start is refused. A silo that
+stops being active (turned off: `operatorPatch` → `standing`; anything else: the
+next pass) has its instances stopped, never started again by itself. A half
+download or install is removed by whoever was doing it, and at boot.
+
+**After a restart of the kernel** (`recover`, before the first supervision
+pass). The record keeps what was under way: `retiring` is finished; `pending`
+(`{kind, from, to}` of an upgrade or rollback) is carried out again, so the
+put-back and Rollback hold; a `starting` instance is stopped and started again
+through health and the loopback check, never adopted. Records are held against
+the approved manifests: uninstalled (the operator's decision) → retired, a
+dropped app or target → retired, changed steps → started under them, a silo not
+active → stopped.
+
+**The door** (`apps/door.ts`; catalogs «Targets», `this-machine`, the door).
+An app whose steps declare `door` answers on Silos' own address. The
+server's listener is built by Fastify's `serverFactory` and wrapped by
+`frontDoor`: it intercepts the server's `request` and `upgrade` events, so a
+request at an address an installed app holds never reaches Silos' auth hook,
+routes or websocket endpoints. `InstanceRecords.doorApps()` lists every
+declared instance whose steps carry a door (it holds its addresses whatever
+its state; its loopback port only while started). `routeOf` matches the path
+as it arrived (no decoding, no case folding, query left out): a declared
+prefix or exact path, or — the frame rule — a `GET /` marked
+`Sec-Fetch-Dest: iframe` when an app's page is the root. Forwarded with
+`Host: 127.0.0.1:<port>`, `X-Forwarded-Host` (the proxy's, else the request's
+Host) and `X-Forwarded-Proto` (the proxy's or CF-Visitor's, else http); every
+other `Forwarded`/`X-Forwarded-*`, `x-token`, `?token=`, `silos_*` cookies and a
+bearer that is Silos' (owner token, session, agent token) are dropped. The
+answer loses `X-Frame-Options` and `Service-Worker-Allowed` and its CSP's
+`frame-ancestors` becomes `'self'`; a worker script at an exact path is 403;
+a stopped instance answers 503 — one line, or, to somebody opening the address
+(`Sec-Fetch-Dest: document|iframe`), a bare page with the doors to `/app/…`,
+where Start is, and Home (the 401 from outside likewise, with the door to sign
+in). An upgrade is forwarded only when it
+is a GET to `websocket`, and nothing the client sends reaches the app before
+the app answers 101: only then are the two sockets joined; any other answer
+is relayed once with `Connection: close`. An `onSend` hook gives Silos' own
+HTML `frame-ancestors 'none'`. The kernel's own first segments
+(`kernelSegments`) are read from what exists: every route registered
+(`onRoute` → `noteRoute`), the top of `web/dist`, and the UI's pages
+(`server/src/page-segments.ts`, the list the web router also requires — a
+page missing there does not route). Check 14 refuses a door address under
+one of them, one overlapping another installed silo's door (`heldDoors` from
+the registry, the silo it replaces excepted; re-run at approval) and a second
+root page; at request time a segment Silos came to use is skipped and the
+instance's `why` says so. Health of an app with a door carries the forwarded
+headers of a request that came to `127.0.0.1:<SILOS_PORT>` (`doorHost`).
+`open-instance` answers `/app/<silo>/<app>` (`framePage`) and
+`signin-instance` the link as a path under the app's addresses (kept only
+then) — from anywhere Silos is reached. The web's `AppFramePage` (route
+`app`) draws the iframe alone, full height, beside the
+apps rail (what its engines run on is in the app's panel, «The apps rail» above); the record page skips
+the new tab for a record with `door` and navigates there, the sign-in link
+handed in memory (`lib/frame-src.ts`) as the frame's first address. The
+app's page is read from the silo's descriptor (`doors`, from the manifest),
+never from the URL; page and link are both checked (`frameAddress`): this
+origin, one of the app's declared addresses.
+`providers` (`server/src/apps/providers.ts`, Roam 0.4.0) writes the operator's
+keyed gateways (`ProvidersStore`, kind `anthropic-compatible`; never an
+account, an engine's login or a key for an engine's catalogue) to
+`{data}/<into>` before every start, format `pi-models` (`api:
+anthropic-messages`, `apiKey: !cat '<file>'`), each key alone in
+`{data}/.silos/providers/<id>.key` (0600). `<instance>/providers.json` keeps the
+hash of what was written: a file that differs is left and the record's `why`
+says so. An entry's key is `silos-`, the label's letters and digits, and a few
+characters of a hash of the provider's id (Roam shows that key, ignores the
+entry's `name`, and derives its own id for the provider from it): it reads,
+two providers with one label stay two, and a renamed provider is a new entry
+for the app. A label with nothing to show leaves the hash alone. The label
+also shows in the name of a model two providers give. Roam
+left alone falls back to the provider whose id sorts last and its first model
+by name, so `pi.json` beside the file states the default, by position: the
+first model of the first provider. The keys are masked in the app's log like its secrets, and removed at
+retire. A change in Settings reaches the app at its next start. Its spend there
+is not in Silos' usage. Roam reads `<--dir>/models.json`, never `~/.pi/agent`.
+`add` lays each package's files in `{data}/<into>` before `run`
+(`InstanceRecords.layAdded`): `bundled` from Silos' own `apps/<name>`
+(`steps.ts BUNDLED_DIR`; shipped in the npm package and the image), `npm`
+via `npm pack` + `tar` (`MachineHost.fetchAlone`, scripts off); a note
+`added.json` beside `data/` says what was laid and its tree hash — a changed
+folder is laid again (the old one to the trash), one Silos did not lay fails
+the start untouched, one for a dropped entry goes to the trash. Roam's relay
+plugin is `apps/roam/door` (bundled `roam/door`).
+
+The targets are hands behind one seam (`apps/target.ts`: `prepare`, `put`,
+`run`, `switchOver`, `halt`, `live`, `healthy`, `takeDown`, `dataGone`,
+`ran`): the record, the state machine, the guards, the versions, the sign-in
+capture and the keepers' messages are the engine's, one for every target;
+`this-machine` is built inside it over the `MachineHost`. `railway`
+(`apps/railway.ts`) drives Railway's GraphQL API with `fetch` from the
+server (never the CLI, which does not take a workspace token), RAILWAY_TOKEN
+read from the Vault per call and sent only as the `Authorization` header.
+`run`: creates — or reuses, by the ids the record keeps in its internal
+`platform` (project, environment, service, volume and its name, domain, the
+deployment that runs) — the project (`apiToken.workspaces`: exactly one, else
+refused in words), a bare service, the volume at `data.mount`, the service
+domain (`targetPort` = the declared port; `{host}` is that domain), the
+variables (`variableCollectionUpsert`, `replace`, `skipDeploys`: the declared
+values resolved, `PORT`, the delivered secrets — `steps.ts imageEnv`, never
+a credential or a reserved name), then the image as the service's source
+with `healthcheckPath`, then `serviceInstanceDeployV2`. Each id is persisted
+the moment it is given: a refusal halfway leaves everything made on record
+and the next start goes on from there. Health: the NEW deployment's status
+`SUCCESS` AND a GET of the path at `https://<domain>` below 400; a status
+that ended (FAILED, CRASHED, REMOVED) fails at once; not up within the
+window, the deployment is removed. The deployment's log
+(`deploymentLogs`) feeds the engine's output sink — the sign-in match into
+memory, the masked tail — during the health wait and on supervision ticks
+for 10 minutes after the deploy. `halt` (stop, and a failed start)
+removes every live deployment of the service; the service, volume and
+domain stay. `takeDown` (retire) deletes the domain and keeps project,
+service and volume (`data` names the volume; `dataGone` is never true: the
+kernel cannot see the owner delete it on Railway). `switchOver` is nothing: a
+service with a volume never overlaps deployments, so an upgrade's new
+deployment replaces the old one and a failed one is followed by a deploy of
+the previous `{version}`. `live` is the recorded deployment's status (ended
+⇒ the supervision deploys it again after its growing wait). Railway's
+errors become the record's `why` in plain words (`railwayWords`: an expired
+trial, a token refused, rate limits — 429 is waited out three times).
+`SILOS_RAILWAY_API` points the target at another GraphQL endpoint (a test
+bench).
+
+**What an update says it widens** (`apps/consent.ts`, the one rule). What
+an app is given, can reach, runs and downloads is one list read from its
+declared steps and secrets (`STEP_RULES`, a rule per step kind): the sheet
+that adds an app says the words of that list (`targetWords`), and an update is
+the difference between the installed manifest's list and the pending one's —
+each difference `widens`, `narrows` or `changes`, with a sentence from the
+owner's side, plus what stays («Orca still runs Claude Code…»). It fails
+closed: a step, a key of a step or of an app with no rule widens when it
+differs, added, changed or removed (`appsChange` gives it a line too, so the
+floor holds it). A new step kind needs its rule (a test walks `STEP_KINDS`).
+`GET …/consequences` answers it as `derived.update.summary {widens, lines}`,
+with the silo's own loosenings (`loosening`) in the same list; the web
+computes nothing and says «nothing it may do widens» only when `widens` is
+false. A word of that list is `minor` when it hands the app nothing of the
+owner's and reaches nowhere (its own home folder, the machines it is asked
+about, the two lines of where its door answers, a package Silos ships): the
+add sheet folds exactly those (`AppTargetDialog.minor`), and anything no rule
+marks stays in the open. The digest an approval sends covers the submission and the installed
+manifest it replaces (`digestOf`): 409 if either is not what was read.
+
+**The other upgrade switches** — the same three words for every thing that
+has versions, one control per thing:
+
+- _A silo Silos ships_ (`installer.ts` `updateBuiltin`, `siloSwitch`): its
+  upstream is the release of Silos. The switch lives in the operator's store
+  (`operator.ts` `versionSwitch`; absent = auto, the kernel's default), set on
+  the silo's page (`POST /api/silos/:id/version-switch`, the owner's alone;
+  409 for a silo with no upstream). At boot a newer shipped manifest is
+  applied only under `auto` and only when `floorLines` is empty — a loosening
+  of fence or authorization (`loosening`), a difference under `spec.apps`
+  (`appsChange`), a change to `producer.instructions` (`instructionsChange`) or
+  to the conduct texts (`conductChange`). Otherwise (`manual`, or a floor
+  line) it lands as a pending submission of the kernel's (`source: 'shipped'`,
+  by `silos`), reviewed with its diff like any update; it is offered once
+  (a pending one of that version, or an owner's own pending submission, is
+  left alone) and a rejected version (the `rejected` event's
+  `detail.version`) is never offered again. `pinned` keeps the installed
+  one. A version submitted through the door lands pending whatever the
+  switch says.
+- _An engine_ (`harness.ts` `switchOf`/`setSwitch`/`updates`, contract
+  `HarnessVersions.selfUpdate`): the switch is written only in the engine's
+  own documented setting — Claude Code's `DISABLE_AUTOUPDATER` under `env` in
+  `~/.claude/settings.json` (absent = it updates itself; `"1"` = it does
+  not, `claude update` still works; `DISABLE_UPDATES` reads as pinned and is
+  never written), OpenCode's `update` in its global config (`auto`,
+  `notify`, `disable`). The engine's file is read first, so a hand edit wins;
+  where one setting serves manual and pinned, Silos keeps which one in
+  `<dataDir>/engine-switches.json`. Silos never runs an updater for the
+  switch; Pi declares no setting and offers none. A manual engine whose
+  published latest is newer raises one routine row (`inbox.ts`
+  `engineUpdateRow`, door Settings › Engines), warmed with the verdicts.
+  Set in Settings › Engines (`POST /api/harness/switch`, the owner's alone).
+- _Silos itself_ (`self-update.ts`, `<dataDir>/self-update.json`): manual by
+  default (the `silosUpdate` row), pinned (none), and `auto` only for an npm
+  global install running as the service (`underService`: the systemd user
+  unit's cgroup or the LaunchAgent's `XPC_SERVICE_NAME`); anywhere else
+  (`autoRefusal`: source checkout, npx, Docker or Railway image, no service)
+  the switch leaves auto out and says how. Auto, once an hour, starts the
+  documented `silos update --version <to>` detached (output to
+  `logs/self-update.log`), and `silos update --version <from>` when it
+  fails; the next boot compares the running version with the attempt —
+  still on the old one → `failedVersion`, one row, never retried by the
+  switch. Set in Settings › About (`POST /api/update/switch`, the owner's
+  alone; `GET /api/update` carries `switch`).
 
 **The machine's vitals** (`server/src/machine-sampler.ts`, `GET /api/system`
 in `routes/system.ts`) — disk and RAM cannot be
@@ -3898,7 +5012,7 @@ review?, turn}`, the bearer of the task's OWNER (another's task 403; the
 **Read once per pass** (`server/src/pass.ts` — the event loop the
 owner's consoles ride on must never freeze for seconds): a task's flow is evaluated ONCE
 per synchronous pass, whichever readers ask — the inbox's lines, Task mode's
-snapshots and look, the escalation, Home's board, a records page (`taskFlow`
+snapshots and look, the escalation, the start page's board, a records page (`taskFlow`
 memoizes on the reading's own objects, the clock, the agent test and the
 live facts; `taskFlowEvaluations()` counts the work). A pass ends at the next
 microtask, so nothing survives an await; a writer of what a flow reads ends
@@ -3953,30 +5067,37 @@ and carry no compatibility promise, with two exceptions that are contracts:
   route `/api/egress/<NAME>/…`. The plugin's hooks and skills use only this
   subset.
 - **Webhooks** — `POST /api/hooks/<automation id>`, authenticated by the
-  automation's secret in `x-hook-secret` (no token, no session).
+  automation's secret in `x-hook-secret` (no token, no session). An agent's
+  bearer and turn beside it are not needed and never refused: they only say
+  which run called (_Chains_).
 
 **Environment.** Everything is optional; the defaults are a local install.
 
 _Operator settings:_
 
-| Variable                            | Default                              | What                                                                                                                                                       |
-| ----------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SILOS_DATA_DIR`                    | `~/.silos`                           | Silos' own state (agents, token, trash, cache, silos…)                                                                                                     |
-| `SILOS_ROOT`                        | `~/.claude/projects`                 | where Claude Code's transcripts are read                                                                                                                   |
-| `SILOS_HOST`                        | `127.0.0.1`                          | bind address (`0.0.0.0` only in a container behind its proxy)                                                                                              |
-| `SILOS_PORT` / `PORT`               | `3210`                               | listening port; `PORT` is the PaaS fallback, `SILOS_PORT` wins                                                                                             |
-| `SILOS_TOKEN`                       | generated into `<data>/token`        | fixes the owner's access token (and rotates it when changed)                                                                                               |
-| `SILOS_PUBLIC_URL`                  | Railway's domain, if any             | this instance's public origin (its Silos ID registration); may also live in `<data>/server.env`                                                            |
-| `SILOS_ID_URL`, `SILOS_OWNER_EMAIL` | —                                    | remote sign-in through a Silos ID broker (`docs/deploy/railway-template.md`); may also live in `<data>/server.env` (the environment wins)                  |
-| `SILOS_TELEMETRY`                   | on                                   | `off` stops telling the Silos ID broker this instance's daily use (hours open, turns, version — `instance-usage.ts`); may also live in `<data>/server.env` |
-| `SILOS_OPENCODE_BIN`                | `opencode` on `PATH`                 | the OpenCode binary                                                                                                                                        |
-| `SILOS_OPENCODE_DATA`               | `$XDG_DATA_HOME` or `~/.local/share` | where OpenCode's database is read                                                                                                                          |
-| `SILOS_TMUX_SOCKET`                 | `silos`                              | the tmux socket name the consoles live on                                                                                                                  |
+| Variable                            | Default                                                                                          | What                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SILOS_DATA_DIR`                    | `~/.silos`                                                                                       | Silos' own state (agents, token, trash, cache, silos…)                                                                                                     |
+| `SILOS_ROOT`                        | `~/.claude/projects`                                                                             | where Claude Code's transcripts are read                                                                                                                   |
+| `SILOS_HOST`                        | `127.0.0.1`                                                                                      | bind address (`0.0.0.0` only in a container behind its proxy)                                                                                              |
+| `SILOS_PORT` / `PORT`               | `3210`                                                                                           | listening port; `PORT` is the PaaS fallback, `SILOS_PORT` wins                                                                                             |
+| `SILOS_APPS`                        | —                                                                                                | apps a NEW Silos starts with (`orca`), read at its first start only — _Apps a deploy declares_                                                             |
+| `SILOS_TOKEN`                       | generated into `<data>/token`                                                                    | fixes the owner's access token (and rotates it when changed)                                                                                               |
+| `SILOS_PUBLIC_URL`                  | Railway's domain, if any                                                                         | this instance's public origin (its Silos ID registration); may also live in `<data>/server.env`                                                            |
+| `SILOS_ID_URL`, `SILOS_OWNER_EMAIL` | —                                                                                                | remote sign-in through a Silos ID broker (`docs/deploy/railway-template.md`); may also live in `<data>/server.env` (the environment wins)                  |
+| `SILOS_TELEMETRY`                   | on                                                                                               | `off` stops telling the Silos ID broker this instance's daily use (hours open, turns, version — `instance-usage.ts`); may also live in `<data>/server.env` |
+| `SILOS_OPENCODE_BIN`                | `opencode` on `PATH`                                                                             | the OpenCode binary                                                                                                                                        |
+| `SILOS_OPENCODE_DATA`               | `$XDG_DATA_HOME` or `~/.local/share`                                                             | where OpenCode's database is read                                                                                                                          |
+| `SILOS_TMUX_SOCKET`                 | `silos` for the account's own `~/.silos`; `silos-<8 hex of the data dir>` for any other data dir | the tmux socket name the consoles live on — one per data dir, so an instance on throwaway data never lists, sleeps or ends the consoles of another         |
 
 _Test-harness switches_ (the e2e harness and isolated servers; not product
 settings): `SILOS_HOME` (the home whose `~/.claude` is read),
 `SILOS_CLAUDE_MANAGED_DIR` (Claude Code's managed-settings dir),
 `SILOS_WEB_DIST` (the served bundle), `SILOS_PROC_ROOT` (a fixture `/proc`),
+`SILOS_APPS_REGISTRY` (the npm registry app instances are checked against and
+installed from — a mirror, or a test bench's local one; the public registry
+otherwise), `SILOS_NO_APPS_SUPERVISION=1` (no supervision pass over app
+instances),
 `SILOS_NO_EPHEMERAL=1` (show sessions under the tmp folders: the OS tmpdir and `/tmp`, as written and resolved — `ephemeral.ts`),
 and the background readers each turned off with `=1`:
 `SILOS_NO_AUTOTITLES`, `SILOS_NO_DIGEST`,
@@ -4002,7 +5123,7 @@ an operator never sets them.
 | limits by place, asked or own, quiet turns                                                                                            | `server/src/limits-store.ts`, `routes/limits.ts`, `limits.ts`, `initiative.ts` (`taskWorkClass`, `runWorkClass`), `quiet-turns.ts`, `task-mode/briefing.ts` (`unattendedLine`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Needs you                                                                                                                             | `server/src/inbox.ts`, `harnesses/inbox-text.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Usage                                                                                                                                 | `server/src/usage.ts`, `usage-ledger.ts`, `usage-attribution.ts`, `routes/usage.ts`, `harnesses/claude-code/usage-records.ts`; web `components/UsagePage.tsx`, `lib/usage.ts`, `lib/usage-door.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Home's Since, Welcome and an agent's first minute                                                                                     | `server/src/home-since.ts`, `routes/board.ts`, `slug.ts`, `routes/agents.ts`; web `lib/since.ts`, `components/home/SinceBand.tsx`, `components/Welcome.tsx`, `components/agent/FirstMeeting.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| the start page's Since, Welcome and an agent's first minute                                                                           | `server/src/home-since.ts`, `routes/board.ts`, `slug.ts`, `routes/agents.ts`; web `lib/since.ts`, `components/home/SinceBand.tsx`, `components/Welcome.tsx`, `components/agent/FirstMeeting.tsx`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | fence                                                                                                                                 | `server/src/territory.ts` (the other-projects group: `project-scope.ts`, `Harness.projectStores`; smoke: `scripts/territory-smoke-files.mts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | project boundary                                                                                                                      | `server/src/project-scope.ts`, `plugin/hooks/roster.py` + `harnesses/roster-text.ts`, `silos/bearer-scope.ts`, `agent-authz.ts`, `test/project-boundary.test.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | skills MCP servers serve (the listing record, placement, the catalog's `mcp` entries)                                                 | Claude Code `harnesses/claude-code/loads/skill-names.ts`, `context.ts` (`served`, `servedEver`), `reader.ts` (`servedOf`, `servedSkillNames`), `loads/inventory.ts` (`served`, `servedUnplaced`), `started-with.ts` (`servedDrafts`); neutral `folder-loads.ts` (`cachedFolderLoads`, `ServedSeam`), `complete-service.ts` (`withServed`, `servedSkillsOf`, R8 in `visibleSkills`), `routes/skills.ts`; web `lib/knows.ts` (`countsAsLoaded`), `components/knows/KnowsLibrary.tsx` («Served by MCP servers»), `lib/loads-view.ts` (`servesWords`)                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

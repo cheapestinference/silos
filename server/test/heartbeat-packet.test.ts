@@ -62,6 +62,28 @@ describe('the packet is a delta with keys', () => {
     expect(p.keys.sort()).toEqual(['message:m1', 'proposal:p1', 'row:ceiling:x:2026-11-16', 'row:s:0:r', 'run:a1/r1', 'task:k1', 'wait:k2'].sort())
     expect(p.lines.join('\n')).toContain('message:m1 from Y: «hello»')
   })
+  it('an answer enters on its own key; what is cut says where it is whole, and nothing cut says nothing', () => {
+    const answer = {
+      key: 'answer:m9.k1',
+      id: 'm9',
+      from: 'x',
+      to: 'y',
+      by: 'y',
+      at: new Date(NOW - 1000).toISOString(),
+      text: 'paid?',
+      state: 'answered' as const,
+      answer: 'yes',
+      mine: true,
+    }
+    const message = { id: 'm1', from: 'y', fromName: 'Y', text: 'hello', at: NOW - 1000 }
+    const whole = composePacket(base({ messages: [message], answers: [answer] }))
+    expect(whole.keys).toEqual(['message:m1', 'answer:m9.k1'])
+    expect(whole.lines.join('\n')).not.toContain('messages?state=new')
+    expect(composePacket(base({ messages: [{ ...message, text: 'x'.repeat(141) }] })).lines.at(-1)).toContain('messages?state=new')
+    expect(composePacket(base({ answers: [{ ...answer, answer: 'x'.repeat(401) }] })).lines.at(-1)).toContain('messages?state=new')
+    expect(signalMatches({ class: 'heartbeat', unattended: true, packetKeys: whole.keys }, 'message:m1')).toBe(true)
+    expect(signalMatches({ class: 'heartbeat', unattended: true, packetKeys: whole.keys }, 'answer:m9.k1')).toBe(false)
+  })
   it('a dropped idea does not come back without a new change; a message still new always does (m6)', () => {
     const considered = [
       { at: new Date(NOW - 500).toISOString(), idea: 'run:a1/r1 — the sync', decision: 'dropped' as const, why: 'known' },
@@ -106,7 +128,7 @@ describe('the packet is a delta with keys', () => {
     const p = composePacket(base({ messages }))
     expect(p.keys).toHaveLength(PACKET_PER_SOURCE_MAX)
     expect(p.keys[0]).toBe('message:m0')
-    expect(p.lines.at(-1)).toBe('…and 3 more')
+    expect(p.lines).toContain('…and 3 more')
   })
   it("last listed is read from earlier heartbeat runs' packet.keys; considered ideas name their keys", () => {
     const m = lastListedOf([

@@ -13,8 +13,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
-import { inboxText, INBOX_UNFETCHED } from '../src/harnesses/inbox-text.js'
-import type { AgentMessage } from '../src/types.js'
+import { inboxText, INBOX_UNFETCHED, shownWhole } from '../src/harnesses/inbox-text.js'
+import type { AgentAnswer, AgentMessage } from '../src/types.js'
 import type { AskLine } from '../src/task-asks.js'
 
 const SCRIPT = fileURLToPath(new URL('../../plugin/hooks/inbox.py', import.meta.url))
@@ -22,6 +22,7 @@ const SCRIPT = fileURLToPath(new URL('../../plugin/hooks/inbox.py', import.meta.
 let server: Server
 let api: string
 let served: AgentMessage[]
+let servedAnswers: AgentAnswer[]
 let servedAsks: AskLine[] | null
 let seen: IncomingMessage[]
 let home: string
@@ -29,6 +30,7 @@ let home: string
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'silos-inbox-text-'))
   served = []
+  servedAnswers = []
   servedAsks = []
   seen = []
   server = createServer((req, res) => {
@@ -44,7 +46,7 @@ beforeEach(async () => {
       res.end(JSON.stringify({ asks: servedAsks }))
       return
     }
-    res.end(JSON.stringify({ messages: served }))
+    res.end(JSON.stringify({ messages: served, answers: servedAnswers }))
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -68,11 +70,12 @@ function python(agentId: string, env: Record<string, string> = {}): Promise<stri
 }
 
 /** The script's stdout is the text plus print()'s newline; nothing → ''. */
-async function expectSame(messages: AgentMessage[], asks: AskLine[] = []): Promise<string> {
+async function expectSame(messages: AgentMessage[], asks: AskLine[] = [], answers: AgentAnswer[] = []): Promise<string> {
   served = messages
+  servedAnswers = answers
   servedAsks = asks
   const out = await python('a1')
-  const text = inboxText(messages, asks)
+  const text = inboxText(messages, asks, answers)
   expect(text === '' ? '' : `${text}\n`).toBe(out)
   return text
 }
@@ -84,6 +87,19 @@ const msg = (id: string, o: Partial<AgentMessage> = {}): AgentMessage => ({
   at: '2026-11-01T09:00:00.000Z',
   text: 'x',
   state: 'new',
+  ...o,
+})
+const answer = (id: string, o: Partial<AgentAnswer> = {}): AgentAnswer => ({
+  key: `answer:${id}.k1`,
+  id,
+  from: 'a1',
+  to: 'finance',
+  by: 'finance',
+  at: '2026-11-01T09:00:00.000Z',
+  text: 'is it paid?',
+  state: 'answered',
+  answer: 'yes',
+  mine: true,
   ...o,
 })
 const ask = (key: string, o: Partial<AskLine> = {}): AskLine => ({
@@ -126,6 +142,42 @@ describe('inboxText = inbox.py, byte for byte', () => {
     expect(await expectSame([msg('a-000001', { text: 'one' })])).toMatch(/^Your Silos inbox: 1 unread message\. /)
   })
 
+  it('the answers: every settle told apart, after the messages and before the asks', async () => {
+    const lines = (
+      await expectSame(
+        [msg('m-000001')],
+        [ask('folder:/w/p/tasks/t1')],
+        [
+          answer('s-000003', { at: '2026-11-03T09:00:00.000Z', by: 'owner', state: 'read', answer: undefined, from: 'builder', to: 'a1', mine: false }),
+          answer('s-000001', { answer: '  paid\n on Monday ', text: 'ñ'.repeat(90) }),
+          answer('s-000002', { at: '2026-11-02T09:00:00.000Z', by: 'owner', answer: 'x'.repeat(401) }),
+          answer('s-000004', { at: '2026-11-04T09:00:00.000Z' }),
+        ],
+      )
+    ).split('\n')
+    expect(lines[2]).toMatch(/^Answers to messages .*: 4\. /)
+    expect(lines[3]).toContain('finance answered your message to finance (s-000001)')
+    expect(lines[3]!.endsWith(': paid on Monday')).toBe(true)
+    expect(lines[4]).toContain('the owner answered your message to finance (s-000002)')
+    expect(lines[4]!.endsWith('… [cut]')).toBe(true)
+    expect(lines[5]).toContain('the owner saw the message from builder you handed to the owner (s-000003)')
+    expect(lines[6]).toBe('- … and 1 more')
+    expect(lines[7]).toMatch(/^Asks waiting on you/)
+  })
+
+  // the server marks by shownWhole what the SCRIPT printed: both must agree
+  it('shownWhole names exactly the rows the script prints uncut', async () => {
+    const messages = [140, 141, 5000, 1, 140, 2].map((n, i) => msg(`m-00000${i}`, { at: `2026-11-0${i + 1}T09:00:00.000Z`, text: 'ñ'.repeat(n) }))
+    const answers = [400, 401, 1, 1].map((n, i) => answer(`s-00000${i}`, { at: `2026-11-0${i + 1}T09:00:00.000Z`, answer: 'y'.repeat(n) }))
+    const text = await expectSame(messages, [], answers)
+    const printed = text
+      .split('\n')
+      .filter((l) => l.startsWith('- 2026') && !l.endsWith('… [cut]'))
+      .map((l) => /\(([ms]-\d+)\)/.exec(l)![1]!)
+    expect(shownWhole(messages, answers).map((k) => k.replace(/^answer:|\.k1$/g, ''))).toEqual(printed)
+    expect(printed).toEqual(['m-000000', 'm-000003', 'm-000004', 's-000000', 's-000002'])
+  })
+
   // the asks other agents left it, after the messages
   it("the asks: oldest first, the question else the action, the escalation's own, the mark, more than five, with or without messages", async () => {
     const asks = [
@@ -164,7 +216,7 @@ describe("inbox.py fetches the server's store", () => {
     served = [msg('a-000001')]
     await python('a1', { SILOS_AGENT_TOKEN: 'b'.repeat(64), SILOS_TURN: 'c'.repeat(32) })
     expect(seen).toHaveLength(2)
-    expect(seen.map((r) => r.url)).toEqual(['/api/agents/a1/messages?state=new', '/api/agents/a1/asks'])
+    expect(seen.map((r) => r.url)).toEqual(['/api/agents/a1/messages?state=new&preview=1', '/api/agents/a1/asks'])
     for (const r of seen) {
       expect(r.headers.authorization).toBe(`Bearer ${'b'.repeat(64)}`)
       expect(r.headers['x-silos-turn']).toBe('c'.repeat(32))
@@ -199,9 +251,11 @@ describe('MessageReads.inboxFor lists the asks after the messages', () => {
         marked.push([...ids])
         return [...ids]
       },
+      answersFor: () => [],
+      markAnswersSeen: () => [],
     }
     const reads = new MessageReads(store, new LiveTurns(), () => [ask('folder:/w/p/tasks/t1')])
     expect(reads.inboxFor('a1', 'attended')).toBe(inboxText([], [ask('folder:/w/p/tasks/t1')]))
-    expect(marked).toEqual([])
+    expect(marked.flat()).toEqual([])
   })
 })

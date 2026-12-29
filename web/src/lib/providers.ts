@@ -1,7 +1,7 @@
 // providers.ts — Providers v1: helpers shared between the per-agent
 // provider selector (AgentPage > Settings), the conversation/badge "on
 // fallback" indicator, and the Board.
-import type { AgentView, HarnessId, ProviderView, SessionDetail } from './types'
+import type { AgentView, HarnessId, LostChoice, ProviderView, SessionDetail } from './types'
 import { resumeLabel } from './rate-limits'
 import { descriptorOf } from './harnesses'
 
@@ -156,9 +156,20 @@ export function gatewayAutoLabel(baseUrl: string, models: readonly string[]): st
 
 export const CANNOT_RUN_CAP = 160
 
+/** A stored choice the server's launches drop, in words. The turn still
+ *  runs — on the machine's own login, or on the key's first model — so the
+ *  column says it is not as chosen, never that it cannot run. */
+export function lostChoiceText(lost: LostChoice): string {
+  return lost.why === 'not-listed'
+    ? `${lost.label ?? lost.provider} no longer lists ${lost.model ?? 'its model'}`
+    : `the account or key chosen${lost.model ? ` for ${lost.model}` : ''} was removed`
+}
+
 /** Why this conversation cannot run right now, in the provider's own words —
- *  or null when nothing says it can't. Two honest sources, nothing inferred:
- *  the provider it is pinned to has no key (cleared server-side), or the
+ *  or null when nothing says it can't. Honest sources, nothing inferred:
+ *  the engine's own login is empty and the conversation is left on it,
+ *  the provider it is pinned to has no key (cleared server-side), what was
+ *  chosen for it is gone or no longer listed (the server's word), or the
  *  LAST turn is the engine's own refusal band (a synthetic assistant turn
  *  that closed the turn: "zai: Insufficient balance… (429)"). An older
  *  refusal with a real turn after it is history, not a state. */
@@ -166,17 +177,22 @@ export function cannotRun(
   detail: Pick<SessionDetail, 'turns'> | null | undefined,
   providers: readonly ProviderView[],
   effectiveProviderId: string | null | undefined,
-  // the model the conversation would run (its pin, else the agent's): a key
-  // that no longer lists it is the third honest source
+  // the model stored for it (its pin, else the agent's)
   effectiveModel?: string | null,
+  // the engine it runs on, when that engine's own login has nothing to run
+  // on (the server's fact): on the default it would start with no model
+  emptyOwnLogin?: string | null,
+  // the stored provider or model the server's launches drop (its resolver's
+  // own answer, never worked out here)
+  lost?: LostChoice | null,
 ): string | null {
+  if (emptyOwnLogin && isDefaultId(effectiveProviderId) && !effectiveModel?.includes('/'))
+    return `${emptyOwnLogin} has no login of its own: pick what it runs on`
   if (!isDefaultId(effectiveProviderId)) {
     const p = providers.find((x) => x.id === effectiveProviderId)
     if (p && providerNeedsKey(p)) return `${p.label}: key needed`
-    if (p?.kind === 'anthropic-compatible' && effectiveModel && p.models && p.models.length > 0 && !p.models.includes(effectiveModel)) {
-      return `${p.label} no longer lists ${effectiveModel}`
-    }
   }
+  if (lost) return lostChoiceText(lost)
   const last = detail?.turns.at(-1)
   if (last && last.role === 'assistant' && last.synthetic && last.turnEnded && last.text.trim() !== '') {
     const line = last.text.trim().split('\n')[0] ?? ''

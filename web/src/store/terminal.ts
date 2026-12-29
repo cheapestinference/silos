@@ -14,6 +14,7 @@ export type TerminalSlice = Pick<
   | 'terminalFontSize'
   | 'consoleRestartRequest'
   | 'consoleShown'
+  | 'consoleOnScreen'
   | 'newTerminal'
   | 'openTerminalPanel'
   | 'closeTerminal'
@@ -23,6 +24,7 @@ export type TerminalSlice = Pick<
   | 'setTerminalFontSize'
   | 'requestConsoleRestart'
   | 'setConsoleShown'
+  | 'setConsoleOnScreen'
 >
 
 export const createTerminalSlice: StateCreator<State, [], [], TerminalSlice> = (set, get) => {
@@ -44,6 +46,7 @@ export const createTerminalSlice: StateCreator<State, [], [], TerminalSlice> = (
   return {
     consoleRestartRequest: 0,
     consoleShown: null,
+    consoleOnScreen: null,
     terminals: [],
     activeTerminalId: null,
     terminalOpen: false,
@@ -124,6 +127,10 @@ export const createTerminalSlice: StateCreator<State, [], [], TerminalSlice> = (
 
     setConsoleShown(key) {
       if (get().consoleShown !== key) set({ consoleShown: key })
+    },
+
+    setConsoleOnScreen(key) {
+      if (get().consoleOnScreen !== key) set({ consoleOnScreen: key })
     },
   }
 }

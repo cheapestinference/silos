@@ -5,7 +5,7 @@
 // nor any internal service; a public name that RESOLVES private (DNS
 // rebinding) dies in guardedLookup. This suite runs the REAL guard (the
 // signer suite injects a permissive one for its 127.0.0.1 upstream).
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -190,6 +190,8 @@ describe.skipIf(process.platform === 'darwin')('guardedFetch', () => {
   const onlyDot2 = (ip: string): string | null => (ip === '127.0.0.2' ? null : 'private')
   let srv: Server
   let port = 0
+  let dripping = (): void => {}
+  let dripClosed = (): void => {}
   beforeEach(async () => {
     srv = createServer((req, res) => {
       if (req.url === '/to-literal') {
@@ -205,6 +207,18 @@ describe.skipIf(process.platform === 'darwin')('guardedFetch', () => {
       if (req.url === '/hop') {
         res.writeHead(307, { location: '/' })
         res.end()
+        return
+      }
+      if (req.url === '/to-drip') {
+        res.writeHead(302, { location: '/drip' })
+        res.end()
+        return
+      }
+      // it sends, never ends, and tells the test it did
+      if (req.url === '/drip') {
+        res.write('x')
+        res.on('close', () => dripClosed())
+        dripping()
         return
       }
       res.end('hello')
@@ -224,6 +238,27 @@ describe.skipIf(process.platform === 'darwin')('guardedFetch', () => {
   })
   it('a redirect to a private literal is refused', async () => {
     await expect(guardedFetch(`http://127.0.0.2:${port}/to-literal`, { reason: onlyDot2 })).rejects.toMatchObject({ code: 'EPRIVATE' })
+  })
+  it.each(['deadline', 'signal'])('an answer that never ends is cut by the %s, redirects included, and its connection closed', async (by) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const started = new Promise<void>((ok) => {
+        dripping = ok
+      })
+      const closed = new Promise<void>((ok) => {
+        dripClosed = ok
+      })
+      const ctl = new AbortController()
+      const p = guardedFetch(`http://127.0.0.2:${port}/to-drip`, { reason: onlyDot2, deadlineMs: 5000, signal: ctl.signal })
+      const cut = expect(p).rejects.toThrow(by === 'deadline' ? 'not finished in 5 s' : 'stopped')
+      await started
+      if (by === 'deadline') vi.advanceTimersByTime(5000)
+      else ctl.abort(new Error('stopped'))
+      await cut
+      await closed
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('a redirect to a name that resolves private dies in the lookup (rebinding)', async () => {
     await expect(guardedFetch(`http://127.0.0.2:${port}/to-name`, { reason: onlyDot2 })).rejects.toMatchObject({ code: 'EPRIVATE' })

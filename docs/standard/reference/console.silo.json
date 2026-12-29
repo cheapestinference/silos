@@ -1,0 +1,14 @@
+{
+  "apiVersion": "silo-standard/v0",
+  "metadata": {
+    "id": "console",
+    "version": "0.1.0",
+    "name": "Console",
+    "description": "Console, your agents with a name, a role and limits: their conversations, tasks and automations. It is part of Silos itself — nothing to install, no process and no address of its own. Turning it off only hides it: your agents, automations and heartbeats keep running and nothing is deleted."
+  },
+  "spec": {
+    "apps": [
+      { "id": "console", "name": "Console", "part": { "path": "/console", "holds": "conversations, tasks and automations" } }
+    ]
+  }
+}

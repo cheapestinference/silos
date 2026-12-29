@@ -65,12 +65,13 @@ export interface SiloRow {
 // (off). An optional silo fed by an agent (Support) waits until there is one.
 export function siloRows(installed: readonly SiloDescriptor[], available: readonly SiloAvailable[]): SiloRow[] {
   const recommended = installed
-    .filter((s) => (s.lineup !== undefined ? s.lineup === 'recommended' : s.provenance === 'builtin') && s.state !== 'pending')
+    // one that is part of Silos is not a silo to untick here: it has its own page
+    .filter((s) => s.part === undefined && (s.lineup !== undefined ? s.lineup === 'recommended' : s.provenance === 'builtin') && s.state !== 'pending')
     .map((s) => ({ id: s.id, name: s.name ?? s.id, description: s.description, installed: true, recommended: true, on: true, loses: s.loses ?? null }))
   // an offer is approved with no producers: only one the kernel fills (or
   // nobody) can be — a task-agent or any-agent one binds agents at approval
   const offers = available
-    .filter((a) => a.producerRole == null || a.producerRole === 'kernel')
+    .filter((a) => !a.turnsOn && (a.producerRole == null || a.producerRole === 'kernel'))
     .map((a) => ({ id: a.id, name: a.name ?? a.id, description: a.description, installed: false, recommended: false, on: false, loses: null }))
   return [...recommended, ...offers]
 }
@@ -121,4 +122,41 @@ export function worksPayload(works: Works, missionText: string): { control?: 'to
 // door and the mark on «+» all read this one rule
 export function instanceEmpty(agents: readonly Pick<AgentView, 'id' | 'sessions'>[]): boolean {
   return agents.length > 0 && agents.every((a) => a.sessions.length === 0) && !agents.some((a) => a.id !== MASTER_ID)
+}
+
+// an install with no agent of its own yet (only the catch-all), whatever
+// conversations the machine already holds, and no app either: Welcome's pane
+export function firstRun(agents: readonly Pick<AgentView, 'id'>[], apps = 0): boolean {
+  return apps === 0 && agents.length > 0 && !agents.some((a) => a.id !== MASTER_ID)
+}
+
+// the folders this machine already worked in before Silos had an agent:
+// the catch-all's conversations by the folder they ran in, newest first.
+// A worktree's conversation is its checkout's, not a folder of its own;
+// a folder under another listed one is that one's (one project, the outer).
+export interface WorkedFolder {
+  folder: string
+  conversations: number
+  last: number
+}
+export function workedFolders(agents: readonly Pick<AgentView, 'id' | 'sessions'>[]): WorkedFolder[] {
+  const by = new Map<string, WorkedFolder>()
+  for (const s of agents.find((a) => a.id === MASTER_ID)?.sessions ?? []) {
+    const folder = s.cwd?.replace(/(.)\/+$/, '$1') ?? ''
+    if (!folder.startsWith('/') || folder === '/' || s.worktree) continue
+    const w = by.get(folder) ?? { folder, conversations: 0, last: 0 }
+    w.conversations += 1
+    w.last = Math.max(w.last, s.mtime)
+    by.set(folder, w)
+  }
+  const all = [...by.values()]
+  const outer = all.filter((w) => !all.some((o) => o !== w && w.folder.startsWith(`${o.folder}/`)))
+  for (const w of all) {
+    const o = outer.find((x) => w.folder.startsWith(`${x.folder}/`))
+    if (o) {
+      o.conversations += w.conversations
+      o.last = Math.max(o.last, w.last)
+    }
+  }
+  return outer.sort((a, b) => b.last - a.last || a.folder.localeCompare(b.folder))
 }

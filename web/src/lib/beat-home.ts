@@ -17,6 +17,14 @@ export function agentInPlay(agents: readonly Pick<AgentView, 'id' | 'archived'>[
   return agents.some((a) => a.id === agentId && !a.archived)
 }
 
+/** Do this agent's automations wait for it to be restored? Nothing of an
+ *  archived agent fires (server resident/core.ts archivedWhy). Unsaid while
+ *  the web has no agents yet, but for what the automation's own answer says
+ *  (`archived`: its agentArchived). */
+export function heldByArchive(agents: readonly Pick<AgentView, 'id' | 'archived'>[], agentId: string, archived?: boolean): boolean {
+  return agents.length > 0 ? !agentInPlay(agents, agentId) : archived === true
+}
+
 /** Does a beat of this agent have a home to open? */
 export function beatHomeOpen(agentId: string, agents: readonly Pick<AgentView, 'id' | 'archived'>[] = useStore.getState().agents): boolean {
   return agentInPlay(agents, agentId)

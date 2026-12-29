@@ -2,7 +2,7 @@
 
 Silos runs AI coding agents. The program that actually does an agent's work
 is called the agent's **engine** (in the code: its **harness**). Today Silos
-drives two: **Claude Code** and **OpenCode**. This document is for someone
+drives three: **Claude Code**, **OpenCode** and **Pi**. This document is for someone
 who has never seen Silos and wants to add a third, for example Codex CLI.
 
 What that takes: **one folder**, `server/src/harnesses/<id>/`, whose
@@ -36,6 +36,7 @@ server/src/
     fence-rules.ts          the neutral vocabulary of the territory fence
     claude-code/            Claude Code (the fallback engine)
     opencode/               OpenCode
+    pi-coding-agent/        Pi
 web/src/lib/
   harnesses.ts              the one web module that knows engine descriptors
   harnesses.seed.json       a copy of the server's answer for the built-in engines
@@ -128,7 +129,8 @@ style must reach both your chat turn and your console (`LaunchSpec.outputStyle`)
   **same** session. Then Silos closes a live console before a headless turn
   on it (`server/src/console-handover.ts`), and a started conversation may
   switch between console and chat in the UI. A console mid-turn is never
-  closed (the chat route answers 409) — mid-turn meaning the transcript
+  closed (the chat route answers 409), and a run or a wake never closes
+  one — mid-turn meaning the transcript
   moved since that console's tmux session was created: a turn left open by
   a dead process (an adopted pre-Silos conversation killed mid-turn) does
   not refuse chat forever over an idle `--resume` console.
@@ -176,16 +178,16 @@ the reader that owns it. Your `boot()` returns your reader as
 
 Required members:
 
-| Member                                                                     | What it does                                                                                                                                                                                             |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `harness`                                                                  | your `HarnessId`                                                                                                                                                                                         |
-| `ownsId(id)`                                                               | true for ids your engine minted. Must agree with your `Harness.ownsId` (conformance checks it against `harnessForId`)                                                                                    |
-| `init()`                                                                   | load from disk or DB. Afterwards `list()` and `getMeta()` answer from memory                                                                                                                             |
-| `list()`                                                                   | every session you know, as `SessionMeta` (`server/src/types.ts`), each stamped with `harness: '<your id>'`                                                                                               |
-| `getMeta(folder, id)` / `getContext(folder, id)` / `readTurns(folder, id)` | one session's metadata, its context-column data, and its transcript                                                                                                                                      |
-| `refresh(folder, id)`                                                      | re-read one session; return its meta, or `null` if it is gone                                                                                                                                            |
-| `remove(folder, id)`                                                       | **hide** it (Silos never deletes another program's data). Return `false` when you never knew the id; the index then emits nothing. Return `void` if you cannot tell, and the index announces the removal |
-| `watch(cb)`                                                                | call `cb(ref, 'created' \| 'updated' \| 'removed')` when something changes that the index cannot see by itself                                                                                           |
+| Member                                                                     | What it does                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `harness`                                                                  | your `HarnessId`                                                                                                                                                                                                                                                             |
+| `ownsId(id)`                                                               | true for ids your engine minted. Must agree with your `Harness.ownsId` (conformance checks it against `harnessForId`)                                                                                                                                                        |
+| `init()`                                                                   | load from disk or DB. Afterwards `list()` and `getMeta()` answer from memory                                                                                                                                                                                                 |
+| `list()`                                                                   | every session you know, as `SessionMeta` (`server/src/types.ts`), each stamped with `harness: '<your id>'`. `turnEndedAt` (when the newest turn that reached its own end closed; never an interrupted or failed one) is what fires «conversation finished» for your consoles |
+| `getMeta(folder, id)` / `getContext(folder, id)` / `readTurns(folder, id)` | one session's metadata, its context-column data, and its transcript                                                                                                                                                                                                          |
+| `refresh(folder, id)`                                                      | re-read one session; return its meta, or `null` if it is gone                                                                                                                                                                                                                |
+| `remove(folder, id)`                                                       | **hide** it (Silos never deletes another program's data). Return `false` when you never knew the id; the index then emits nothing. Return `void` if you cannot tell, and the index announces the removal                                                                     |
+| `watch(cb)`                                                                | call `cb(ref, 'created' \| 'updated' \| 'removed')` when something changes that the index cannot see by itself                                                                                                                                                               |
 
 **The index emits, you don't.** `SessionIndex` turns your answers into its
 `'session'` and `'removed'` events (the server forwards them to the browser).
@@ -247,9 +249,11 @@ not file-backed.
 interface HarnessConsole {
   idDiscovery: 'silos-chosen' | 'reported-by-plugin'
   newSessionId?(): string
+  sessionNow?(rec: ConsoleRecord): string | null
   command(spec: LaunchSpec): string[] // argv
   env(spec: LaunchSpec): Record<string, string>
   dialogOnScreen?(screen: string): ConsoleDialog | null
+  submitDelayMs?: number // ms a typed prompt settles before Enter
 }
 ```
 
@@ -258,7 +262,25 @@ interface HarnessConsole {
   means your engine mints its own id and a small Silos plugin running inside
   it reports that id back. OpenCode does this: `plugin-opencode/silos.ts`
   writes a birth marker, and `server/src/harnesses/opencode/registrar.ts`
-  seals it.
+  seals it. A console key is a session id only for a `'silos-chosen'`
+  engine; a `'reported-by-plugin'` one MUST call
+  `terminals.bindNativeId(key, id)` once it trusts the id. That is what puts
+  the console's key on the session (`SessionView.consoleKey`,
+  `console-open.ts bornInConsole`) and announces it, and the web turns the
+  open new console into its conversation by that key alone.
+- `sessionNow(rec)`. **A console that moves on to another session must say
+  so**, whatever its `idDiscovery`: a new conversation started inside it, an
+  older one reopened. The binding is what makes `TerminalService` emit
+  `session-left` (the stored resend of the conversation left behind goes),
+  keeps one engine process per session, and tells Usage and the open page.
+  If your engine reports it from inside, call `terminals.bindNativeId(key,
+id)` then (OpenCode's registrar does). If not, answer here from what the
+  engine lets you observe: the server asks it for each live console every
+  few seconds (`console-moves.ts`), binds a new answer once your reader lists
+  that session, and rebuilds the binding after a restart. Sync and cheap;
+  null when not known; never a guess between two consoles of one folder. Pi
+  answers it (§2.4). Claude Code's `/clear` is a rotation of the same thread
+  (lineage), not a binding.
 - `newSessionId()`. **Required in practice for a `'silos-chosen'` engine
   that is not the fallback.** The generic console open mints a new
   conversation's id with it; the default is a bare UUID, which no
@@ -290,7 +312,8 @@ it for every console it spawns and adds it to the same env file.
 `POST /api/console` goes through `server/src/console-open.ts`: for a
 silos-chosen engine it builds a `LaunchSpec` from the same cascades a
 built-in console uses (provider, permission mode, model, fence, append,
-env), then hands `command(spec)` and `env(spec)` to
+env) — `spec.append` is what the engine is told at start: Silos' briefing,
+the agent's inbox, then its role — then hands `command(spec)` and `env(spec)` to
 `TerminalService.ensureConsole`. A resume reattaches to a live console or
 relaunches under the session's own id; a new conversation is born under
 `newSessionId()` and Silos records who gave birth to it. The agent's
@@ -300,7 +323,9 @@ both built-ins' own `openNew` hooks follow, so "New conversation" twice
 starts one process, not two. A
 `'reported-by-plugin'` engine with no hooks gets an honest 400, "`<label>`
 has no console in Silos yet": seeing the reported id needs your own hooks,
-as OpenCode has.
+as OpenCode has. They need not be large: Codex's (§2.5) build the launch
+with this file's `consoleSpecFor` / `launchConsole` and seal the id with
+`server/src/console-registrar.ts`, the registrar both engines share.
 
 **Secrets never go in argv.** Provider keys and passwords go in the env,
 which the terminal service writes to an **env file** that the launcher
@@ -329,8 +354,11 @@ engine (`harnessOf(agent)`). `ctx` holds:
 - `deps`: ChatService's own dependencies, a live object (read fields when
   you use them, not once).
 - `options`: your runtime's `headlessOptions` (§1.5), or `undefined`.
-- `hooks` (`ChatTurnHooks`): `providerFor(agent, pinnedId)` (the provider
-  cascade with fallback applied), `appendFor(agent)` (the role prompt),
+- `hooks` (`ChatTurnHooks`): `runsOn(agent, { turn, conversation }, turnId)`
+  (provider and model resolved together, fallback applied — launch exactly
+  those; it throws for a provider with no key, so call it before you launch
+  and let the error end the turn; take the model through `modelToLaunch` if
+  your engine, given none, would start on another login), `appendFor(agent)` (the role prompt),
   `onRateLimit` and `onErrorText` (the fallback bookkeeping), and `emit`.
 
 **You must export `input.turnToken` as `SILOS_TURN`** in your process's env
@@ -360,7 +388,9 @@ once, in registration order, right after the composition root
 same function boots the engines in tests. `HarnessBootContext` gives you
 `dataDir`, `home`, `root` (Claude Code's projects directory), `port`,
 `registry`, `asks`, `muted`, `ephemeral`, `modelCatalog` (false when
-`SILOS_NO_MODEL_CATALOG=1`: return no `modelFetcher`) and `log`.
+`SILOS_NO_MODEL_CATALOG=1`: return no `modelFetcher`), `providers` (the
+providers Silos holds, resolved with their keys, read when called — for a
+model source that asks the engine once per key) and `log`.
 
 `HarnessRuntime`, every member optional:
 
@@ -427,6 +457,8 @@ once per engine, on first use. `ServerHookContext` holds `deps` (the
 server's dependencies, a live object), `options` (your `serverOptions` from
 `beforeServer`) and `helpers`: `consoleKeyFor`, `classifyAgentId`,
 `freshConsoles`, `prefs` and `terminals` (the server's `TerminalService`).
+To go from a session id to its console, ask `terminals.consoleKeyOf(id)` (or
+`consoleKeyFor(meta)`, which also walks a `/clear`), never use the id as the key.
 
 Every member is optional. The default when absent:
 
@@ -437,7 +469,7 @@ Every member is optional. The default when absent:
 | `openNew(agent, input)`          | `POST /api/console` for a new conversation   | `genericOpenNew` (§1.3)                                                                                                                                     |
 | `sendText(key, rec, text)`       | `POST /api/console/:key/send`                | the text typed into the console as literal keystrokes, plus Enter — unless `console.dialogOnScreen(screen)` sees a dialog (409 `{ dialog }`, nothing typed) |
 | `answer(meta, id, index)`        | `POST /api/sessions/:folder/:id/answer`      | the option's digit and Enter typed into the live console. Required when `caps.permissionsAsEvents`                                                          |
-| `pushPin(id, key, patch, prefs)` | `PATCH …/prefs` with a model or provider     | `'next-turn'` when a console is live, else nothing                                                                                                          |
+| `pushPin(id, key, patch, prefs)` | `PATCH …/prefs` with a model or provider     | `'restart'` when a console is live (it relaunches on the pin), else nothing                                                                                 |
 | `narrowModels(view, q)`          | `GET /api/models?harness=<id>`               | the view as is                                                                                                                                              |
 | `routes(app, ownerOnly)`         | your own routes (OpenCode: its login import) | none                                                                                                                                                        |
 
@@ -452,7 +484,11 @@ The web never branches on an engine's name. `GET /api/harnesses`
 (`server/src/harness-descriptor.ts`) returns, in registration order, one
 descriptor per engine: `id`, `label`, `default` (true for the fallback),
 `caps`, `providerKinds` (= `providers.kinds`), `modeSwitch`
-(= `traits.handover`) and `ui`. `web/src/lib/harnesses.ts` is the only web
+(= `traits.handover`), `console` and `ui`. `console` says whether
+`POST /api/console` can open your engine's console: true for a
+silos-chosen engine (the generic open) and for one that brings its own
+route hooks (`server`). False means chat only: your conversations open as
+chat, with no Real console | Chat selector and no “New console” button. `web/src/lib/harnesses.ts` is the only web
 module that reads them. An id the web has no descriptor for gets
 `unknownDescriptor(id)`: its id as the label, every cap false, no provider
 kinds, no model list, its own login, fenced. It is never shown as Claude
@@ -587,6 +623,192 @@ stop automations and wakes), the line warns that Silos is not yet verified
 with it. Upgrading the SDK =
 `npm install -w server --save-exact @anthropic-ai/claude-agent-sdk@0.3.N`
 (exact: the pin is the pairing).
+
+### 2.4 `harnesses/pi-coding-agent/`
+
+The smallest real engine (about 500 lines), added through §3 alone: its
+folder, one registration line, its fixture. Verified against Pi 1.11.0.
+
+- **The id is the package's name, not `pi`.** The name ratchet (§4) reads
+  an engine id as a pattern over every code word, and `pi` is inside `api`.
+  Pick an id no ordinary identifier contains.
+- **Sessions are files Pi owns** (`reader.ts`, `map.ts`): one JSONL per
+  session under `<agent dir>/sessions/--<cwd>--/`, entries linked by
+  `id`/`parentId` into a tree. The conversation is the active branch (the
+  path from the last line to the root). The reader polls; "delete" hides
+  (`hidden.ts`); it is not `FileBackedReader` (`deletion: 'hide'`).
+- **Ids.** Silos knows every Pi session as `pi_…`. A session Silos starts is
+  born with that id (`--session-id`, so `idDiscovery: 'silos-chosen'` and no
+  plugin report); one started by hand keeps Pi's bare UUID in its file and
+  gets the prefix on Silos' side. A resume names the session's **file**
+  (`--session <file>`, from the reader), so both resume.
+- **The session a console is on** (`session-report.ts`, `sessionNow`). Its
+  session files say a session exists, not which console writes it. Pi fires
+  `session_start` at startup and after `/new`, `/resume`, `/fork` and
+  `/clone`; the extension writes the session's id to the file the launch
+  names (`SILOS_PI_SESSION_REPORT`, under `<dataDir>/console-rotations/`,
+  closed to every agent). A report older than its console is ignored. A chat
+  turn names no file. Not verified with a live Pi console yet: the event is
+  taken from Pi 1.11.0's own docs (`extensions.md`).
+- **The fence is an extension** (`extension.ts`, `fence.ts`). Pi has no
+  permission system; its `tool_call` event lets an extension block a call.
+  The launch passes the fence in `SILOS_PI_FENCE` and loads the extension
+  with `--extension`; a fenced launch adds `--no-approve`, so a project's
+  own `.pi/` extensions never load. The refusal text is read back by
+  `map.ts` to count refusals. The extension runs inside Pi: it imports
+  nothing from Silos.
+- **A chat turn is one `pi --mode json` child** (`headless.ts`): the prompt
+  on stdin, the same session, extension, fence and flags as the console
+  (`traits.handover`: a live console is closed first). Silos chooses a new
+  session's id and refuses a stream whose header names another. Pi exits 0
+  after a failed response, so the turn's end is read from its records (an
+  assistant message with `stopReason: error` that no later one cleared).
+  Having no SessionStart hook, each turn's system append carries Silos'
+  briefing and the agent's inbox. `plan` declares only Pi's read-only tools;
+  every other mode runs its tools unasked, inside the fence.
+- **Providers** (`provider.ts`). A gateway Silos holds becomes its own
+  `silos-<id>` provider on Pi's `anthropic-messages` API; a key for a
+  provider Pi already catalogues overrides that provider's key; Pi's own
+  login passes through. Nothing is written in `~/.pi/agent`: the launch
+  names the registration in `SILOS_PI_PROVIDER` and the key in
+  `SILOS_PROVIDER_KEY`, and Silos' extension calls `pi.registerProvider`
+  and removes both variables from Pi's environment, so a command the agent
+  runs does not inherit the key. Pi runs the extension again, over an empty
+  provider list, on `/new`, `/resume`, `/fork` and `/reload`: it registers
+  the same provider from what it kept in Pi's own memory. An invalidated key ends the launch instead
+  of falling back to the operator's login.
+- **Models** (`models.ts`, `ui.models: 'provider-model'`): `pi
+--list-models` lists only the providers Pi holds a key for, so the list
+  is read once on Pi's own login and once more per key Silos holds for one
+  of Pi's providers, registered for that run by the extension as on a
+  launch. `narrowModels` gives each provider its own: a key or a login of
+  Pi's → that provider's models; Pi's own login → what Pi listed without a
+  key of Silos'; a gateway → the models its key reaches, which Silos
+  already keeps. Adding, changing or removing an engine key re-reads the
+  list (`routes/providers.ts` `engineKeyChanged`).
+
+### 2.5 `harnesses/codex/`
+
+Chat and console (its folder, one registration line, its fixture). Verified
+against codex-cli 0.180.0 with real turns.
+
+- **Sessions are files Codex owns** (`reader.ts`, `map.ts`): one rollout
+  JSONL per session under `$CODEX_HOME/sessions/YYYY/MM/DD/`. The
+  conversation is read from its `event_msg` records (`item_completed`:
+  UserMessage, AgentMessage, CommandExecution; `task_started`,
+  `task_complete`, `turn_aborted`), not from the `response_item` records,
+  which also hold what Codex injects for the model. The reader polls;
+  "delete" hides (`deletion: 'hide'`).
+- **Codex mints the id.** No flag chooses it, and a session has no file
+  until its first prompt, so nothing can be made ahead of the launch. Silos
+  knows a session as `codex_<thread id>`. A chat turn reads the id off the
+  first stdout record (`thread.started`) and registers a session born there
+  at that moment; a resume must be answered with the id it asked for.
+- **The console is `'reported-by-plugin'` without a plugin**
+  (`server-hooks.ts`, `launch.ts codexBirthHookArgs`). A new console is
+  born under a Silos key. Codex's documented `SessionStart` hook, passed to
+  that launch alone as a `-c hooks.SessionStart=…` value with
+  `--dangerously-bypass-hook-trust` (Silos wrote the hook), writes the
+  birth marker — the id Codex minted and `SILOS_CONSOLE_KEY` — when the
+  first prompt starts the session. The neutral registrar
+  (`server/src/console-registrar.ts`, the one OpenCode's wraps) seals it:
+  native record, key ↔ id binding, the console's account and model picks
+  pinned on the conversation. Every agent's sessions share one tree and
+  a marker is the agent's own word, so the registrar is told a session is
+  the marker's agent's only when the reader lists it in the folder Silos
+  launched the claimed console in (the console record's `cwd` — what the
+  marker says of its folder is not read), and never when the thread (a
+  UUIDv7: its birth time is in the id) is older than that console.
+- **That launch loads no project layer.** `--dangerously-bypass-hook-trust`
+  covers every hook the launch loads, and a trusted repo's
+  `.codex/hooks.json` would then run unreviewed and outside the sandbox
+  (verified). So each folder from the working directory up that holds a
+  `.codex` is declared untrusted for the launch (`projects={…}`): its
+  config and hooks stay out, Codex says so once on screen («Open
+  restricted», which `dialogOnScreen` reads as a trust dialog), and the
+  operator's saved trust is untouched. Codex's sandbox keeps `.codex`
+  inside the workspace read-only, so an agent cannot plant one either. The
+  operator's own `$CODEX_HOME` hooks still run: they are theirs. An existing session opens with `codex resume <id>`,
+  bound at once. The open itself is the neutral one: `consoleSpecFor` and
+  `launchConsole` of `console-open.ts`, with Silos' briefing and the inbox
+  put before the role in `developer_instructions`.
+- **Its TUI reads keys that arrive together as a paste**, so a prompt
+  Silos types would sit unsent: `console.submitDelayMs` (400) is how long
+  `TerminalService.consoleSendLiteral` lets the text settle before Enter.
+- **Console and chat write the same rollout** (`traits.handover`): a chat
+  turn on a session whose console is live closes that console first.
+- **The fence is Codex's own sandbox** (`fence.ts`, `launch.ts`). A
+  permission profile named `silos` rides every launch as `-c` values —
+  nothing is written in `$CODEX_HOME`. `Read(…)` becomes `"deny"`, `Edit(…)`
+  becomes `"read"`; the workspace and the agent's state folder are writable
+  and the network is on (an agent reaches Silos' API on loopback). It is
+  enforced by the kernel for every command the model runs, reads included.
+  Three limits, each handled in `fence.ts`: Codex takes `"read"` on exact
+  paths only, so a glob closed to Edit is denied where the agent could
+  write and left out where it could not; a rule under `/proc` is dropped
+  (the sandbox has a procfs of its own and Codex refuses the rule); `Bash(…)`
+  rules have no equivalent and are not reported as enforced. A deny on a
+  glob is resolved when each command starts: a file made later is not
+  covered, and a folder Codex cannot list under the glob fails the launch.
+- **A chat turn is one `codex exec --json` child** (`headless.ts`): the
+  prompt on stdin (`-` as the prompt — a fork given no prompt forks and
+  runs nothing), `exec resume <id>` or `exec fork <id>` for a conversation
+  that exists. Silos' briefing, the inbox and the role go in
+  `developer_instructions`. The turn's end is read from `turn.completed` /
+  `turn.failed`; an exit 0 that completed no turn is an error. On a resume
+  Codex reports the whole thread's token usage, so no usage is reported as
+  the turn's. `plan` is the same profile over `:read-only`; an unfenced
+  agent in `bypassPermissions` runs on `:danger-full-access`.
+- **Providers** (`launch.ts codexProviderLaunch`). Codex speaks the
+  Responses API only. A gateway Silos holds (`anthropic-compatible`) runs
+  as a Codex provider of that launch alone: `model_providers.silos` with
+  `base_url` = the gateway's OpenAI root (`<root>/v1`, the root
+  `provider-models.ts` reads its model list from), `wire_api =
+"responses"`, and the key in the env (`SILOS_PROVIDER_KEY`) — nothing in
+  the operator's `config.toml`, nothing in argv. A gateway that does not
+  serve `/v1/responses` fails the turn with Codex's own error. With no
+  model picked the gateway's first listed model runs. `harness-native` is
+  one of the `model_providers` of the operator's own `config.toml` (or
+  `openai`), whose key Codex reads from the env var that config names. No
+  provider is Codex's own login.
+- **Not wired yet:** a model catalogue (`ui.models: 'none'`); the session
+  ids of a `codex exec` an agent runs from its own shell (no hook rides
+  those); and a session Silos started resumed by hand outside Silos needs
+  the profile passed again (`codex resume` fails on the saved `silos`
+  profile otherwise).
+
+### 2.6 `harnesses/acp/`: engines added as data
+
+One adapter, many engines: `acpHarness(def)` builds a `Harness` from an entry
+`{id, label, command, env?}` of `<dataDir>/added-engines.json`, and
+`registerAddedEngines(dataDir)` (the registration list, called from
+`index.ts` before the engines boot) registers each under its own id. Any
+agent that speaks the Agent Client Protocol fits.
+
+- **Chat only.** `console.idDiscovery: 'reported-by-plugin'` and no `server`
+  hooks: there is no TUI to show. `headless.ts` runs one child per turn and
+  speaks the protocol through `protocol.ts` (JSON-RPC 2.0, one message per
+  line, over the child's stdio).
+- **Silos keeps the conversation** (`records.ts`, `reader.ts`): one JSONL per
+  conversation under `<dataDir>/added-engines/<engine>/`, ids
+  `acp_<engine>_<uuid>`. The agent's own session id is a record in it; a
+  resume sends `session/load` with it and drops the history the agent
+  replays. An agent that cannot reload starts a new session and is told the
+  earlier turns are gone.
+- **Own login, no model.** `providers.kinds: ['harness-native']`,
+  `ui.models: 'none'`. An agent that answers "authentication required"
+  ends the turn with its own login instructions.
+- **A partial fence** (`fence.ts`): the overlay's deny rules are checked on
+  what the agent asks Silos — `session/request_permission`,
+  `fs/read_text_file`, `fs/write_text_file` — and plan mode refuses every
+  change there. `ui.territoryNote` says what is left outside.
+- **Added from the UI** (`catalog.ts`, `addedEngines()` in the registration
+  list): the public registry's entries that run through `npx`/`uvx`; an add
+  writes the entry, registers the engine and boots it into the running
+  server (`Booted.add`, `ChatService.addEngine`).
+- **Tests**: `server/test/acp.test.ts` drives a stand-in agent
+  (`server/test/fixtures/acp-agent.mjs`); the conformance fixture sets
+  `suiteRegisters`, because the engine is not a built-in.
 
 ## 3. Registration touchpoints
 

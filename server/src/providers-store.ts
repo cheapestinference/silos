@@ -122,6 +122,20 @@ export function providerPrices(p: Pick<ResolvedProvider, 'kind'> | null | undefi
   return p != null && (p.kind === 'anthropic-compatible' || p.kind === 'harness-provider')
 }
 
+/** Why a provider can run nothing, or null: a key cleared because its endpoint
+ *  (or catalogue id) changed and nobody pasted the new one's. An engine given
+ *  that endpoint with an empty key may take it as «no key set» and send the
+ *  machine's own login there. ONE rule: ChatService asks it before any
+ *  engine launches a turn or a console, «Check now» before its own process,
+ *  and each engine asserts it where the key becomes its launch's env. */
+export function providerRefusal(p: ResolvedProvider | null | undefined): string | null {
+  return p && 'apiKey' in p && p.apiKey === '' ? `provider ${p.label} has no key — paste it again in Settings › Accounts & providers` : null
+}
+export function assertProviderKey(p: ResolvedProvider | null | undefined): void {
+  const refused = providerRefusal(p)
+  if (refused !== null) throw new Error(refused)
+}
+
 // sk-abc…1234 — enough for the owner to recognize THEIR key without exposing it.
 // Threshold <=12: for short keys, the last 4 chars would be a substantial
 // fraction of the secret.
@@ -297,6 +311,15 @@ export class ProvidersStore {
   get(id: string): StoredProvider | null {
     const p = this.providers.find((x) => x.id === id)
     return p ? { ...p } : null
+  }
+
+  /** The row a network read was made for, as it stands NOW — null when it was
+   *  deleted meanwhile, or its endpoint or key changed: what the old pair
+   *  answered says nothing of the new one. Whoever awaits a gateway writes
+   *  its answer only on this row. */
+  unmoved(seen: { id: string; baseUrl: string; apiKey: string }): Extract<StoredProvider, { kind: 'anthropic-compatible' }> | null {
+    const p = this.get(seen.id)
+    return p?.kind === 'anthropic-compatible' && p.baseUrl === seen.baseUrl && p.apiKey === seen.apiKey ? p : null
   }
 
   create(input: ProviderInput): StoredProvider {

@@ -9,6 +9,7 @@ import { SettingsPage } from '../src/components/SettingsPage'
 import { useStore } from '../src/store'
 import { api, ApiError } from '../src/lib/api'
 import type { AgentSummary, MemoryLayers } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api', async (importOriginal) => {
   // keep the REAL ApiError class: components do `instanceof ApiError` and
@@ -35,6 +36,7 @@ beforeEach(() => {
   // must not leak from one test's click into the next test's mount.
   useStore.setState({ page: null })
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   document.documentElement.classList.remove('dark')
   window.localStorage.removeItem('silos-dark')
   mockedApi.memory.list.mockResolvedValue(makeLayers())
@@ -55,18 +57,18 @@ describe('SettingsPage — tabs', () => {
     expect(screen.getAllByText(/^Silos/).length).toBeGreaterThan(0)
   })
 
-  // the tab mounts ProvidersTab (details in providers-tab.test.tsx).
-  it('the Accounts & providers tab exists and mounts its two sections', async () => {
+  // the tab mounts ProvidersTab (details in providers-tab.test.tsx): one page
+  it('the Accounts & providers tab is one page, without parts', async () => {
     mockedApi.account.mockResolvedValue(null)
     mockedApi.providers.list.mockResolvedValue([])
     render(<SettingsPage />)
     fireEvent.click(screen.getByRole('button', { name: 'Accounts & providers' }))
-    await waitFor(() => expect(screen.getByText('Claude accounts')).toBeInTheDocument())
-    expect(screen.getByText('Inference providers')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Accounts & providers' })).toBeInTheDocument()
+    expect(screen.queryByTestId('settings-parts')).toBeNull()
   })
 })
 
-describe('SettingsPage — Providers › Unattended turns', () => {
+describe('SettingsPage — Engines › Unattended turns', () => {
   const acct = {
     id: 'default',
     kind: 'claude-account',
@@ -81,7 +83,8 @@ describe('SettingsPage — Providers › Unattended turns', () => {
     mockedApi.platformSettings.get.mockResolvedValue({ unattendedProvider: null, keepOwnAccount: [] })
     mockedApi.platformSettings.setUnattendedProvider.mockResolvedValue({ unattendedProvider: 'k1', keepOwnAccount: ['OpenCode'] })
     render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Accounts & providers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Engines' }))
+    fireEvent.click(await within(await screen.findByTestId('settings-parts')).findByRole('button', { name: 'Unattended turns' }))
     const select = await screen.findByLabelText('Unattended turns run on')
     expect((select as HTMLSelectElement).value).toBe('')
     expect(screen.getByText(/Heartbeats, task wakes and automations use this/)).toBeInTheDocument()
@@ -97,7 +100,8 @@ describe('SettingsPage — Providers › Unattended turns', () => {
     mockedApi.platformSettings.get.mockResolvedValue({ unattendedProvider: null, keepOwnAccount: [] })
     mockedApi.platformSettings.setUnattendedProvider.mockRejectedValue(new Error("Gateway runs on none of your agents' engines — pick one that does"))
     render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Accounts & providers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Engines' }))
+    fireEvent.click(await within(await screen.findByTestId('settings-parts')).findByRole('button', { name: 'Unattended turns' }))
     fireEvent.change(await screen.findByLabelText('Unattended turns run on'), { target: { value: 'k1' } })
     expect(await screen.findByRole('alert')).toHaveTextContent("runs on none of your agents' engines")
   })
@@ -106,7 +110,7 @@ describe('SettingsPage — Providers › Unattended turns', () => {
 // what a new project starts with (spec tools-origin §8): one switch per
 // class the engine declares; a switch sends the class's value, «Back to
 // recommended» sends null (the stored choice goes)
-describe('SettingsPage — Providers › New projects', () => {
+describe('SettingsPage — Engines › New projects', () => {
   const view = (chosen?: boolean) => ({
     unattendedProvider: null,
     keepOwnAccount: [],
@@ -123,7 +127,8 @@ describe('SettingsPage — Providers › New projects', () => {
     mockedApi.platformSettings.get.mockResolvedValue(view())
     mockedApi.platformSettings.setStartingSet.mockResolvedValueOnce(view(true)).mockResolvedValueOnce(view())
     render(<SettingsPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Accounts & providers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Engines' }))
+    fireEvent.click(await within(await screen.findByTestId('settings-parts')).findByRole('button', { name: 'New projects' }))
     const plugins = await screen.findByRole('switch', { name: 'Plugins from an account' })
     expect(plugins).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(plugins)
@@ -221,29 +226,29 @@ describe('SettingsPage — Maintenance (muted folders)', () => {
 })
 
 describe('SettingsPage — nav', () => {
-  it('is grouped You / Fleet / Library / This install, each tab one kind of thing', () => {
+  it('is grouped by whose it is: Silos, then the Console', () => {
     mockedApi.account.mockResolvedValue(null)
     render(<SettingsPage />)
     const nav = screen.getByRole('navigation')
-    for (const g of ['You', 'Fleet', 'Library', 'This install']) expect(within(nav).getByText(g, { selector: 'div' })).toBeInTheDocument()
     const tabs = within(nav)
       .getAllByRole('button')
       .map((b) => b.textContent)
-    // housekeeping closes the spine: reached only from here, on purpose.
     // No 'Vault': the Vault is its own page.
     expect(tabs).toEqual([
       'Access',
-      'Appearance',
-      'Notifications',
+      'People',
       'Accounts & providers',
+      'Projects',
+      'Silos',
+      'Notifications',
+      'Appearance',
+      'About',
       'Engines',
       'Territory',
       'Archived agents',
       'Memories',
       'Skills',
-      'Silos',
       'Maintenance',
-      'About',
     ])
   })
 
@@ -281,7 +286,7 @@ describe('SettingsPage — catalog tabs (Memories · Skills)', () => {
       agent: null,
     })
     mockedApi.memory.read.mockResolvedValue('# hi')
-    mockedApi.memory.write.mockResolvedValue({ ok: true, backup: '/backups/x.md' })
+    mockedApi.memory.write.mockResolvedValue({ ok: true, backup: '/backups/x.md', version: 'v2' })
     render(<SettingsPage />)
     fireEvent.click(screen.getByRole('button', { name: 'Memories' }))
     fireEvent.click(await screen.findByText('Your personal instructions'))
@@ -289,7 +294,7 @@ describe('SettingsPage — catalog tabs (Memories · Skills)', () => {
     fireEvent.click(screen.getByText('Edit'))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '# bye' } })
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
-    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenCalledWith('/home/x/.claude/CLAUDE.md', '# bye'))
+    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenCalledWith('/home/x/.claude/CLAUDE.md', '# bye', { version: 'v1' }))
     // still on Settings: the tab bar is still in the DOM.
     expect(screen.getByRole('button', { name: 'Memories', current: true } as never)).toBeInTheDocument()
   })
@@ -311,7 +316,7 @@ describe('SettingsPage — catalog tabs (Memories · Skills)', () => {
     // the server's rule: refused (409 «confirm») unless the request says confirmed
     mockedApi.memory.write.mockImplementation(async (_p, _c, opts) => {
       if (opts?.confirmed !== true) throw new ApiError('confirm: this file reaches every project on this machine — send confirmed: true', 409, {})
-      return { ok: true, backup: null }
+      return { ok: true, backup: null, version: 'v2' }
     })
     render(<SettingsPage />)
     fireEvent.click(screen.getByRole('button', { name: 'Memories' }))
@@ -327,7 +332,36 @@ describe('SettingsPage — catalog tabs (Memories · Skills)', () => {
     expect(mockedApi.memory.write).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Save for every project on this machine' }))
-    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenLastCalledWith('/home/x/.claude/CLAUDE.md', '# bye', { confirmed: true }))
+    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenLastCalledWith('/home/x/.claude/CLAUDE.md', '# bye', { version: 'v1', confirmed: true }))
+  })
+
+  it('Memories: a machine file that moved since: the confirmed save asks, and Overwrite keeps the confirm', async () => {
+    useStore.setState({
+      agents: [{ id: 'a1', name: 'Ana', emoji: '🧠', folder: null, skills: [], sessions: [], liveCount: 0, sessionCount: 0 }],
+    })
+    mockedApi.memory.list.mockResolvedValue({
+      global: { name: 'CLAUDE.md', path: '/home/x/.claude/CLAUDE.md', scope: 'global', mtime: 1, exists: true },
+      project: null,
+      autoMemory: [],
+      agent: null,
+    })
+    mockedApi.memory.read.mockResolvedValue('# hi')
+    mockedApi.memory.write.mockReset()
+    mockedApi.memory.write.mockImplementation(async (_p, _c, opts) => {
+      if (opts.confirmed !== true) throw new ApiError('confirm: this file reaches every project', 409, {})
+      if (opts.version !== 'v9') throw new ApiError('changed', 409, { code: 'file-changed', version: 'v9' })
+      return { ok: true, backup: null, version: 'v10' }
+    })
+    render(<SettingsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Memories' }))
+    fireEvent.click(await screen.findByText('Your personal instructions'))
+    await screen.findByText('hi')
+    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '# bye' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save for every project on this machine' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Overwrite it' }))
+    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenLastCalledWith('/home/x/.claude/CLAUDE.md', '# bye', { version: 'v9', confirmed: true }))
   })
 
   // one house per thing: a project's CLAUDE.md and an agent's memory

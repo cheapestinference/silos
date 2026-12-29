@@ -8,7 +8,7 @@
 // never shown (neither on the page nor in the conversation's column) and the
 // owner writes a mission in place.
 import { test, expect } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer, AUTONOMY_RESPONSIBILITY } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer, AUTONOMY_RESPONSIBILITY } from './helpers'
 
 let srv: E2EServer
 
@@ -23,6 +23,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
 })
 

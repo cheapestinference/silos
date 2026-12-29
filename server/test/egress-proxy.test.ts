@@ -268,7 +268,7 @@ describe('the egress proxy', () => {
   let policies: Record<string, EffectiveEgress>
   const BEARERS: Record<string, string> = { 'tok-builder': 'builder', 'tok-open': 'wanderer' }
 
-  const start = async (privateReason?: (ip: string) => string | null, port = 0): Promise<EgressProxy> =>
+  const start = async (privateReason?: (ip: string) => string | null, port = 0, idleMs?: number): Promise<EgressProxy> =>
     startEgressProxy(
       {
         agentOf: (b) => BEARERS[b] ?? null,
@@ -276,7 +276,7 @@ describe('the egress proxy', () => {
         log,
         ...(privateReason ? { privateReason } : {}),
       },
-      { port },
+      { port, ...(idleMs !== undefined ? { idleMs } : {}) },
     )
   const rows = (): Array<Record<string, unknown>> => {
     try {
@@ -374,6 +374,142 @@ describe('the egress proxy', () => {
     proxy = await start(() => null, port)
     expect(proxy.port).toBe(port)
     expect((await connect(proxy.port, `127.0.0.1:${up.port}`, basic('agent', 'tok-builder'))).status).toBe(200)
+  })
+
+  describe('neither side outlives the other', () => {
+    // a raw upstream: what it does with each connection is the test's
+    let raw: net.Server
+    let onConn: (s: net.Socket) => void
+    const live = new Set<net.Socket>()
+    beforeEach(async () => {
+      raw = net.createServer((s) => {
+        live.add(s)
+        s.on('close', () => live.delete(s))
+        s.on('error', () => {})
+        onConn(s)
+      })
+      await new Promise<void>((r) => raw.listen(0, '127.0.0.1', () => r()))
+    })
+    afterEach(async () => {
+      for (const s of live) s.destroy()
+      await new Promise<void>((r) => raw.close(() => r()))
+    })
+    const target = (): string => `127.0.0.1:${(raw.address() as AddressInfo).port}`
+    const auth = basic('agent', 'tok-builder')
+    const HALF = 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf'
+    // how a forward ends: its body whole, or cut
+    const ending = (onData?: (req: http.ClientRequest) => void): Promise<{ body: string; whole: boolean }> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port: proxy.port, path: `http://${target()}/`, headers: { 'proxy-authorization': auth }, agent: false },
+          (res) => {
+            let body = ''
+            res.on('data', (d) => {
+              body += d
+              onData?.(req)
+            })
+            res.on('error', () => {})
+            res.on('close', () => resolve({ body, whole: res.complete }))
+          },
+        )
+        req.on('error', reject)
+        req.end()
+      })
+    // an open tunnel: what came through it, and its close
+    const tunnel = async (): Promise<{ s: net.Socket; closed: Promise<void> }> => {
+      const s = net.connect(proxy.port, '127.0.0.1')
+      s.on('error', () => {})
+      const closed = new Promise<void>((r) => s.on('close', () => r()))
+      s.write(`CONNECT ${target()} HTTP/1.1\r\nHost: x\r\nProxy-Authorization: ${auth}\r\n\r\n`)
+      const first = await new Promise<string>((r) => s.once('data', (d) => r(d.toString('utf8'))))
+      expect(first).toContain('200')
+      s.resume()
+      return { s, closed }
+    }
+
+    it("forward: an upstream that breaks mid-response cuts the client's response", async () => {
+      onConn = (s) => s.once('data', () => s.write(HALF, () => s.resetAndDestroy()))
+      expect((await ending()).whole).toBe(false)
+      onConn = (s) => s.once('data', () => s.end(HALF))
+      expect((await ending()).whole).toBe(false)
+    })
+
+    it('forward: a client that leaves mid-response or mid-request ends the upstream', async () => {
+      let gone!: Promise<void>
+      onConn = (s) => {
+        gone = new Promise((r) => s.on('close', () => r()))
+        s.once('data', () => s.write(HALF))
+      }
+      await ending((req) => req.destroy())
+      await gone
+      const seen = new Promise<void>((r) => {
+        onConn = (s) => {
+          gone = new Promise((g) => s.on('close', () => g()))
+          s.once('data', () => r())
+        }
+      })
+      const c = net.connect(proxy.port, '127.0.0.1')
+      c.on('error', () => {})
+      c.write(`POST http://${target()}/ HTTP/1.1\r\nHost: x\r\nProxy-Authorization: ${auth}\r\nContent-Length: 100\r\n\r\nhalf`)
+      await seen
+      c.destroy()
+      await gone
+    })
+
+    it('forward: an upstream that fails while the body is still coming is a 502, not a cut socket', async () => {
+      onConn = (s) => s.once('data', () => s.resetAndDestroy())
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: proxy.port,
+            method: 'POST',
+            path: `http://${target()}/`,
+            headers: { 'proxy-authorization': auth, 'content-length': 100 },
+            agent: false,
+          },
+          (res) => {
+            res.resume()
+            resolve(res.statusCode ?? 0)
+            req.destroy()
+          },
+        )
+        req.on('error', reject)
+        req.write('half')
+      })
+      expect(status).toBe(502)
+    })
+
+    it('forward: a silent upstream is given up — 504 before the answer, a cut response after', async () => {
+      await proxy.close()
+      proxy = await start(() => null, 0, 50)
+      onConn = (s) => {
+        s.resume()
+      }
+      expect((await forward(proxy.port, `http://${target()}/`, auth)).status).toBe(504)
+      onConn = (s) => s.once('data', () => s.write(HALF))
+      expect(await ending()).toEqual({ body: 'half', whole: false })
+    })
+
+    it('tunnel: either side breaking ends the other, and so does silence', async () => {
+      let far!: net.Socket
+      onConn = (s) => {
+        far = s
+        s.resume()
+      }
+      const a = await tunnel()
+      far.resetAndDestroy()
+      await a.closed
+      const b = await tunnel()
+      const farClosed = new Promise<void>((r) => far.on('close', () => r()))
+      b.s.resetAndDestroy()
+      await farClosed
+      await proxy.close()
+      proxy = await start(() => null, 0, 50)
+      const c = await tunnel()
+      const silent = new Promise<void>((r) => far.on('close', () => r()))
+      await Promise.all([c.closed, silent])
+    })
   })
 
   describe('public addresses only — the REAL guard', () => {

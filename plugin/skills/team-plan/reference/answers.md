@@ -39,6 +39,11 @@ releases — its run's outcome is its record; a turn of yours (`onFailure:
   agent of your projects — Messages in your briefing; otherwise ask the
   owner), or the session is another agent's (send the line above as it
   is).
+- **409 «id "t84" is on 2 entries»** (claim, release, assign, ask): two
+  writers gave the same id to two tasks of that file, so neither is read. Fix
+  the file it names, not the request: give the later one a new id above every
+  id in `tasks` and in `retired`, point at the new id whatever meant that task
+  in `dependsOn` / `parent`, then send the request again with the id of yours.
 - **404 / 409 «send folder»**: the plan or task id is wrong, or several
   projects have that plan — add `"folder":"<the project's root>"`.
 - **Silos does not answer** (connection refused, no server): fall back to

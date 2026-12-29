@@ -17,9 +17,10 @@
 // returns focus to whatever opened it. An unsaved draft (a note being
 // written, a file being edited) is never dropped silently: leaving asks
 // first, inline.
-import { useCallback, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { useStore } from '../../store'
+import { useDraftGuard } from '../../hooks/useDraftGuard'
 import { useModalBehavior, useDismissOnOutside } from '../Modal'
 import { MissionHeader } from '../agent/MissionHeader'
 import type { AgentView } from '../../lib/types'
@@ -78,34 +79,11 @@ function LibraryPanel({ agent }: { agent: AgentView }) {
   const closeKnows = useStore((s) => s.closeKnows)
   const knowsVersion = useStore((s) => s.knowsVersion)
   const panelRef = useRef<HTMLDivElement>(null)
-  // the unsaved-draft guard (no silent loss): an editor in the
-  // library reports through onDirty; leaving with a draft parks the leave
-  // in `pendingLeave` and asks, inline
-  const dirtyRef = useRef(false)
-  const onDirty = useCallback((d: boolean) => {
-    dirtyRef.current = d
-  }, [])
-  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null)
-  const pendingRef = useRef(false)
-  pendingRef.current = pendingLeave !== null
-  const guard = useCallback((leave: () => void) => {
-    if (dirtyRef.current) setPendingLeave(() => leave)
-    else leave()
-  }, [])
-  // Esc while asking = "keep editing", never a second-press discard
-  const guardedClose = useCallback(() => {
-    if (pendingRef.current) setPendingLeave(null)
-    else guard(closeKnows)
-  }, [guard, closeKnows])
-  const discard = (): void => {
-    const leave = pendingLeave
-    dirtyRef.current = false
-    setPendingLeave(null)
-    leave?.()
-  }
+  // no silent loss: leaving with a draft asks first, inline
+  const { onDirty, guard, close: guardedClose, asking, banner } = useDraftGuard(closeKnows)
   useModalBehavior(panelRef, guardedClose)
   useDismissOnOutside(panelRef, () => {
-    if (!pendingRef.current) guard(closeKnows)
+    if (!asking()) guard(closeKnows)
   })
   const src = useKnowsSources(agent, knowsVersion.memory + knowsVersion.skills + knowsVersion.context)
   const hereId = useStore((s) => s.selected?.id)
@@ -129,17 +107,7 @@ function LibraryPanel({ agent }: { agent: AgentView }) {
       tabIndex={-1}
       className={PANEL_CLASS.replace('lg:w-[min(480px,calc(100%-16rem))]', 'lg:w-[min(620px,calc(100%-12rem))]')}
     >
-      {pendingLeave ? (
-        <div role="alertdialog" aria-label="Unsaved changes" className="flex shrink-0 items-center gap-3 border-b border-line bg-panel px-4 py-2 text-sm">
-          <span className="min-w-0 flex-1 text-ink">Discard unsaved changes?</span>
-          <button type="button" autoFocus onClick={() => setPendingLeave(null)} className="shrink-0 text-ink-2 hover:text-ink">
-            Keep editing
-          </button>
-          <button type="button" onClick={discard} className="shrink-0 rounded-md px-2 py-0.5 font-medium text-terracotta hover:bg-canvas">
-            Discard
-          </button>
-        </div>
-      ) : null}
+      {banner}
       <KnowsLibrary
         agent={agent}
         src={src}

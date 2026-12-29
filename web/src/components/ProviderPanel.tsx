@@ -217,7 +217,7 @@ export function ProviderPanel({ agent }: { agent: AgentView }) {
             {agent.name} · {d.label} · {scope}
           </p>
           {panel.reason ? (
-            <p className="mt-1.5 flex items-start gap-1.5 text-xs text-terracotta" data-testid="cannot-run-reason">
+            <p className="mt-1.5 flex items-start gap-1.5 text-xs text-terracotta-strong" data-testid="cannot-run-reason">
               <TriangleAlert size={13} aria-hidden="true" className="mt-px shrink-0" />
               <span className="min-w-0 break-words">{panel.reason}</span>
             </p>
@@ -244,7 +244,7 @@ export function ProviderPanel({ agent }: { agent: AgentView }) {
             <span className="block truncate text-sm text-ink">Agent default</span>
             <span className="block truncate font-mono text-[11px] text-ink-2">{agentDefault}</span>
           </span>
-          {picked === null ? <span className="shrink-0 text-[11px] text-terracotta">now</span> : null}
+          {picked === null ? <span className="shrink-0 text-[11px] text-terracotta-strong">now</span> : null}
         </button>
         <RunOnList
           agent={agent}
@@ -333,7 +333,7 @@ export function ProviderPanel({ agent }: { agent: AgentView }) {
             Also make it {agent.name}&rsquo;s default
           </label>
         </div>
-        {note ? <p className="mt-1 text-xs text-terracotta">{note}</p> : null}
+        {note ? <p className="mt-1 text-xs text-terracotta-strong">{note}</p> : null}
       </footer>
     </div>
   )
@@ -397,7 +397,7 @@ function ImportLogins({ d, imported, onImported }: { d: HarnessDescriptor; impor
           </li>
         ))}
       </ul>
-      {error ? <p className="mt-1 text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="mt-1 text-xs text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }
@@ -470,7 +470,7 @@ function AddClaudeAccount({ onCreated, onReady }: { onCreated: () => void; onRea
               Cancel
             </button>
           </div>
-          {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+          {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
         </>
       ) : (
         <ClaudeSignIn
@@ -551,14 +551,14 @@ function PasteKey({ existing, onConnected }: { existing: KeyProvider[]; onConnec
         ) : (
           <span>
             <span className="font-mono text-ink">
-              cheapest<span className="text-terracotta">inference</span>
+              cheapest<span className="text-terracotta-strong">inference</span>
             </span>
             {' · '}
             <a
               href={CHEAPESTINFERENCE_KEYS_URL}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-0.5 font-medium text-terracotta hover:opacity-80"
+              className="inline-flex items-center gap-0.5 font-medium text-terracotta-strong hover:opacity-80"
             >
               {hasCheapest ? 'your keys' : 'get a key'}
               <ExternalLink size={10} aria-hidden="true" />
@@ -597,7 +597,7 @@ function PasteKey({ existing, onConnected }: { existing: KeyProvider[]; onConnec
           Cancel
         </button>
       </div>
-      {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }

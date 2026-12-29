@@ -12,7 +12,8 @@
 // Why this exists (28-10): copies were made once and never refreshed, so the
 // agents of one project ran a team-plan skill two months old — every
 // later rule about keeping plans honest never reached them.
-import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { containedDir } from './contained-dir.js'
 import { join } from 'node:path'
 import { heldDirFor } from './skill-states.js'
@@ -103,10 +104,7 @@ function readWritten(dataDir: string): Written {
 }
 function saveWritten(dataDir: string, w: Written): void {
   try {
-    const file = join(dataDir, WRITTEN_FILE)
-    const tmp = `${file}.tmp-${process.pid}`
-    writeFileSync(tmp, JSON.stringify(w.map, null, 2) + '\n')
-    renameSync(tmp, file)
+    replaceOwnFile(join(dataDir, WRITTEN_FILE), JSON.stringify(w.map, null, 2) + '\n')
   } catch {
     /* the next pass writes it */
   }

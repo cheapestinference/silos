@@ -8,7 +8,7 @@
 // its address is gone, so it is
 // an unknown path — Home.
 import { test, expect } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
 
 let srv: E2EServer
 
@@ -27,6 +27,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('agent page: header, tabs of what is its own, its Profile tab (last, by name) is one flat page', async ({ page }) => {
+  await openConsole(page)
   await page
     .getByRole('button', { name: agentRow('API') })
     .first()
@@ -86,10 +87,10 @@ test('the Board retired: /board is an unknown path — it lands on Home and REPL
   // history entry
   const before = await page.evaluate(() => history.length)
   await page.goto(`${srv.url}/board/conversations?view=waiting&token=${srv.token}`)
-  await expect(page.locator('main').getByTestId('pulse')).toBeVisible()
+  await expect(page.locator('main').getByTestId('home-title')).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`^${srv.url}/(\\?.*)?$`))
   expect(await page.evaluate(() => history.length)).toBe(before + 1)
-  await expect(page.locator('main').getByTestId('home-lenses').getByRole('button', { name: 'board', exact: true })).toHaveCount(0)
+  await expect(page.locator('main').getByTestId('home-lenses')).toHaveCount(0)
 })
 
 test('⌘K: opens, filters, and Enter navigates to the conversation', async ({ page }) => {

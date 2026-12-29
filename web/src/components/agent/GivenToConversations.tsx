@@ -41,7 +41,7 @@ function ThreadFiles({ agentId, thread, onOpenFile }: { agentId: string; thread:
             title={f.path}
             className="group/f flex w-full items-baseline gap-2 py-1 pl-9 pr-4 text-left hover:bg-canvas/60"
           >
-            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink group-hover/f:text-terracotta">{f.rel}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink group-hover/f:text-terracotta-strong">{f.rel}</span>
             <span className="shrink-0 font-mono text-[10.5px] text-ink-3">{relTime(f.mtime)}</span>
           </button>
         </li>
@@ -86,7 +86,7 @@ export function GivenToConversations({ agent, onOpenFile }: { agent: AgentView; 
           aria-hidden="true"
           className={`shrink-0 self-center text-ink-3 transition-transform duration-150 ${openThread === t.thread ? 'rotate-90' : ''}`}
         />
-        <span className={`min-w-0 flex-1 truncate text-[13px] group-hover/t:text-terracotta ${t.session ? 'text-ink' : 'text-ink-2'}`}>
+        <span className={`min-w-0 flex-1 truncate text-[13px] group-hover/t:text-terracotta-strong ${t.session ? 'text-ink' : 'text-ink-2'}`}>
           {t.session?.title || 'Untitled conversation'}
         </span>
         {t.session ? <span className="shrink-0 font-mono text-[10.5px] text-ink-3">{relTime(t.session.mtime)}</span> : null}
@@ -98,7 +98,7 @@ export function GivenToConversations({ agent, onOpenFile }: { agent: AgentView; 
     <section className="rounded-lg border border-line bg-panel" aria-label="Given to conversations">
       <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="group flex w-full items-baseline gap-2 px-4 py-2.5 text-left">
         <ChevronRight size={13} aria-hidden="true" className={`shrink-0 self-center text-ink-2 transition-transform duration-150 ${open ? 'rotate-90' : ''}`} />
-        <span className="text-[13px] text-ink group-hover:text-terracotta">Given to conversations</span>
+        <span className="text-[13px] text-ink group-hover:text-terracotta-strong">Given to conversations</span>
         <span className="font-mono text-[10.5px] tabular-nums text-ink-3">{threads.length}</span>
         <span className="min-w-0 truncate text-[11px] text-ink-3">· files you gave one conversation, told to no other</span>
       </button>

@@ -279,6 +279,26 @@ describe('plans — computed state, ready, labelOverride, inherited at, declared
     expect(r.record.state).toBe('active')
     expect(r.partial).toEqual(['tasks'])
   })
+  it('an id on two tasks: neither is read, whatever else is wrong with one of them; a conversation listed twice is one reference', () => {
+    const T = (id: string, over: Json = {}): Json => ({ id, title: id, owner: 'finance', status: 'done', dependsOn: [], ...over })
+    const r = readRecordValue(
+      m,
+      'plan',
+      { title: 'P', tasks: [T('t1', { conversations: ['c1', 'c1'] }), T('t84'), T('t84', { title: 'another' }), T('t5'), T('t5', { status: 'later' })] },
+      'p',
+      { now: NOW, isAgent },
+    )
+    if (!r.ok) throw new Error(r.reason)
+    expect((r.record as Json).tasks.map((t: Json) => [t.id, t.conversations.length])).toEqual([['t1', 2]])
+    expect(r.partial).toEqual(['tasks'])
+    expect(r.record.state).toBe('active')
+    expect(r.remarks.map((x) => /^(tasks\[\d\]) is not read: id "(t\d+)" is on 2 entries/.exec(x)?.slice(1))).toEqual([
+      ['tasks[1]', 't84'],
+      ['tasks[2]', 't84'],
+      ['tasks[3]', 't5'],
+      ['tasks[4]', 't5'],
+    ])
+  })
   it('a task in an unknown status is not read, and the plan says which', () => {
     const r = readRecordValue(m, 'plan', { ...ex0, tasks: [...ex0.tasks, { id: 't4', title: 'x', owner: 'writer', status: 'later' }] }, 'x')
     expect(r.ok && r.remarks).toEqual(['tasks[3] is not read: status "later" is not one of pending/in_progress/in_review/blocked/done/cancelled'])

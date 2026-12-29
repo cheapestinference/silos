@@ -70,7 +70,11 @@ function OneSilo({ agent, silo }: { agent: AgentView; silo: SiloDescriptor }) {
           ? `No open ${plural(2, noun)}.`
           : `${open.matching} open ${plural(open.matching, noun)}${waiting > 0 ? `, ${waiting} waiting on you` : ''}.`
       }
-      lines={open.records.map((r) => ({ key: r.key, text: r.identity, meta: <span className={r.needsYou ? 'text-terracotta' : ''}>{r.stateLabel}</span> }))}
+      lines={open.records.map((r) => ({
+        key: r.key,
+        text: r.identity,
+        meta: <span className={r.needsYou ? 'text-terracotta-strong' : ''}>{r.stateLabel}</span>,
+      }))}
       more={more + open.records.length > PREVIEW_MAX ? `${more + open.records.length - PREVIEW_MAX} more` : null}
     />
   )

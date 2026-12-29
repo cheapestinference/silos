@@ -31,7 +31,7 @@ export function DigestBand({
           type="button"
           onClick={onSeen}
           disabled={busy}
-          className="ml-auto shrink-0 text-[11px] text-ink-2 underline-offset-2 hover:text-terracotta hover:underline disabled:opacity-50"
+          className="ml-auto shrink-0 text-[11px] text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline disabled:opacity-50"
         >
           Seen
         </button>
@@ -48,7 +48,12 @@ export function DigestBand({
       ) : (
         <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-ink-2">{w.happened.join(' ')}</p>
       )}
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="mt-0.5 font-mono text-[11px] text-ink-3 hover:text-terracotta">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="mt-0.5 font-mono text-[11px] text-ink-3 hover:text-terracotta-strong"
+      >
         {open ? 'less' : 'all ›'}
       </button>
     </section>

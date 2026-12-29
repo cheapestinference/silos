@@ -17,7 +17,8 @@
 //
 // The file is sealed (heartbeats/** — restore regime): every write
 // goes through the seal; while the server lives its memory is the truth.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { sealHooks } from './seal-hooks.js'
@@ -101,9 +102,7 @@ export class CreationsStore {
     const text = `${JSON.stringify({ items }, null, 2)}\n`
     this.cache.set(agentId, items)
     if (sealHooks().write?.(f, text) === true) return
-    const tmp = `${f}.tmp`
-    writeFileSync(tmp, text, { mode: 0o600 })
-    renameSync(tmp, f)
+    replaceOwnFile(f, text)
   }
 
   /** Every entry of the agent, oldest first. */

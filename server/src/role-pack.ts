@@ -19,7 +19,7 @@
 // - every effect goes through the path that already exists: the agent
 //   registry + autonomy, the template catalog + the automations create
 //   path, the silo installer (bind a producer, or submit as pending), the Vault.
-import { slugify } from './slug.js'
+import { freeSlug } from './slug.js'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -242,7 +242,9 @@ function readTree(dir: string, base: string, out: Record<string, string>, skippe
   }
 }
 
-const slug = (s: string): string => slugify(s, 40) || 'x'
+// the pack's id, from its agent's name; a name that gives no slug worth the
+// name (slug.ts) leaves the id the agent already has
+const packIdOf = (agent: Agent): string => freeSlug(agent.name, { max: 40, fallback: agent.id, taken: () => false })
 
 export function exportPack(agent: Agent, deps: ExportDeps, opts: { id?: string; packVersion?: string } = {}): { pack: RolePack; skipped: string[] } {
   const files: Record<string, string> = {}
@@ -282,8 +284,7 @@ export function exportPack(agent: Agent, deps: ExportDeps, opts: { id?: string; 
       skipped.push(`automation «${a.name}»: a webhook carries its own secret`)
       continue
     }
-    let id = slug(a.name)
-    for (let n = 2; taken.has(id); n++) id = `${slug(a.name)}-${n}`
+    const id = freeSlug(a.name, { max: 40, fallback: 'automation', taken: (x) => taken.has(x) })
     try {
       // the owner's «not secret» holds for the automations too
       const t = fromAutomation(a, { id }, deps.secrets)
@@ -301,7 +302,7 @@ export function exportPack(agent: Agent, deps: ExportDeps, opts: { id?: string; 
   const pack = checkPack({
     kind: PACK_KIND,
     version: 1,
-    id: opts.id ?? slug(agent.name),
+    id: opts.id ?? packIdOf(agent),
     packVersion: opts.packVersion ?? '0.1.0',
     name: agent.name,
     emoji: agent.emoji,
@@ -386,6 +387,7 @@ export function folderSkillsOf(
 
 // ---- what installing would do ---------------------------------------------------
 
+// id '': none was asked and the name gives none (InstallDeps.idRefusal says why)
 export interface InstallTarget {
   id: string
   name?: string
@@ -395,6 +397,10 @@ export interface InstallTarget {
 
 export interface InstallDeps {
   agentExists: (id: string) => boolean
+  /** why no new agent can have this name (agent-registry.ts), or null */
+  nameRefusal?: (name: string) => string | null
+  /** why no id can be made from this name (agent-registry.ts), or null */
+  idRefusal?: (name: string) => string | null
   siloState: (id: string) => { installed: boolean; version: string | null; producers: string[] } | null
   secretVisible: (name: string, agentId: string, folder: string) => boolean
   /** why the folder can never be this agent's (project-folder.ts), or null */
@@ -419,8 +425,12 @@ export interface Consequences {
 
 export function consequences(pack: RolePack, target: InstallTarget, deps: InstallDeps): Consequences {
   const problems: string[] = []
-  if (!ID.test(target.id)) problems.push('the agent id: lowercase letters, digits and dashes')
+  const noId = target.id === '' ? deps.idRefusal?.(target.name?.trim() || pack.name) : null
+  if (noId) problems.push(noId)
+  else if (!ID.test(target.id)) problems.push('the agent id: lowercase letters, digits and dashes')
   else if (deps.agentExists(target.id)) problems.push(`an agent ${target.id} already exists — pick another id (one pack makes many agents)`)
+  const taken = deps.nameRefusal?.(target.name?.trim() || pack.name)
+  if (taken) problems.push(taken)
   if (typeof target.folder !== 'string' || !target.folder.startsWith('/')) problems.push('the folder must be an absolute path')
   else {
     const refused = deps.folderRefusal?.(target.folder)

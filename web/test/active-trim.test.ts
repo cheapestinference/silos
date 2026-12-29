@@ -110,3 +110,23 @@ describe('interjections in a live turn', () => {
     expect(steeredStillPending(live, 'not the echo', ['also the tests'])).toEqual(['also the tests'])
   })
 })
+
+describe('a steer the engine answered as a turn of its own (a plain user record, not an interjection)', () => {
+  const turns = [
+    turn({ index: 0, role: 'user', text: 'build the page' }),
+    turn({ index: 1, role: 'assistant', text: 'Built.' }),
+    turn({ index: 2, role: 'user', text: 'and make it red' }),
+    turn({ index: 3, role: 'assistant', text: 'Red now.' }),
+  ]
+  it('still belongs to the active turn: its text is trimmed past it and its bubble is absorbed', () => {
+    expect(activeTrim(turns, 'build the page', 'Built.Red now. And', ['and make it red'])).toEqual({ chars: 'Built.Red now.'.length, tools: 0, echoed: true })
+    expect(steeredStillPending(turns, 'build the page', ['and make it red', 'one more'])).toEqual(['one more'])
+  })
+  it('a user turn nobody steered is another exchange: nothing is trimmed', () => {
+    expect(activeTrim(turns, 'build the page', 'Built.Red now.')).toEqual(NO_TRIM)
+  })
+  it('the same words sent as the message and as the steer: the last one is the echo', () => {
+    const same = [turn({ index: 0, role: 'user', text: 'go' }), turn({ index: 1, role: 'assistant', text: 'A' })]
+    expect(activeTrim(same, 'go', 'A', ['go'])).toEqual({ chars: 1, tools: 0, echoed: true })
+  })
+})

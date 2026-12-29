@@ -11,8 +11,9 @@
 // runs on the account refreshes it. Undocumented endpoint: parsing is
 // tolerant, an unknown shape reads as "unavailable", never a guess.
 import { execFile } from 'node:child_process'
+import { replaceOwnFile } from '../../replace-file.js'
 import { createHash } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
@@ -112,6 +113,23 @@ function parseCredentials(text: string): Credentials | null {
   }
 }
 
+/** The login's file is there and nothing in it can be used again: no access
+ *  token still in date, no refresh token. By the presence of its fields alone.
+ *  A file that is absent or does not parse says nothing (macOS keeps the login
+ *  in the Keychain, an API key has none): false. */
+export function loginSpent(dir: string, now: number = Date.now()): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, '.credentials.json'), 'utf8')) as { claudeAiOauth?: unknown } | null
+    if (raw === null || typeof raw !== 'object' || !('claudeAiOauth' in raw)) return false
+    const o = (raw.claudeAiOauth ?? {}) as { accessToken?: unknown; refreshToken?: unknown; expiresAt?: unknown }
+    const has = (v: unknown): boolean => typeof v === 'string' && v !== ''
+    const expiresAt = num(o.expiresAt)
+    return !has(o.refreshToken) && !(has(o.accessToken) && (expiresAt === null || expiresAt > now))
+  } catch {
+    return false
+  }
+}
+
 /** The Keychain item Claude Code keeps an account's login in on macOS:
  *  `Claude Code-credentials` for the machine's own (no CLAUDE_CONFIG_DIR),
  *  suffixed with the first 8 hex of the config dir's SHA-256 for an account
@@ -185,9 +203,7 @@ export class PlanUsageService {
     const out: Record<string, { at: number; windows: UsageWindow[] }> = {}
     for (const [id, e] of this.cache) if (e.good) out[id] = { at: e.good.at, windows: e.good.windows }
     try {
-      const tmp = `${this.deps.cacheFile}.tmp`
-      writeFileSync(tmp, JSON.stringify(out) + '\n', { mode: 0o600 })
-      renameSync(tmp, this.deps.cacheFile)
+      replaceOwnFile(this.deps.cacheFile, JSON.stringify(out) + '\n')
     } catch {
       /* a reading that is not kept is only lost at the next restart */
     }

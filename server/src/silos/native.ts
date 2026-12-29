@@ -47,6 +47,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MANIFEST_MAX_BYTES } from './registry.js'
+import { partOf } from '../apps/part.js'
 
 // the repo's reference dir — resolved like DEFAULT_SCHEMA_PATH (manifest.ts):
 // three levels up from server/src|dist/silos, /app/docs/standard in the image.
@@ -76,6 +77,10 @@ export interface Dimension {
 // Support and Executions, built in once, are optional now (the catalog
 // offers them; an install that already holds them keeps them).
 export const DIMENSIONS: readonly Dimension[] = [
+  // the Console — Silos' own app (agents, conversations, tasks, automations),
+  // declared like any app (`spec.apps[].part`). Turned off from its page, it
+  // hides and nothing else; it is never uninstalled.
+  { id: 'console', name: 'Console', served: 'builtin', manifest: 'console.silo.json' },
   // born with its pulse OFF (phase-1 plan G10: Home's pulse does not
   // gain «19 tasks on you» — Needs you and Yours to do already say them)
   {
@@ -188,6 +193,13 @@ export function dimensions(table: readonly Dimension[] = DIMENSIONS, dir: string
     neededBy: (id) =>
       table.filter((d) => d.served === 'builtin' && (d.needs ?? []).includes(id)).map((d) => ({ id: d.id, name: d.name, loses: d.loses ?? null })),
   }
+}
+
+// The shipped manifest of an app that is part of Silos, by silo id; null for
+// any other id. The ONE judge of who may use `spec.apps[].part`.
+export function shippedPart(id: string, dims: Pick<Dimensions, 'builtins'> = HOUSE_DIMENSIONS): Record<string, unknown> | null {
+  const b = dims.builtins().find((x) => x.id === id)
+  return b && !('error' in b) && partOf(b.manifest) !== null ? b.manifest : null
 }
 
 // the house's answer, built once

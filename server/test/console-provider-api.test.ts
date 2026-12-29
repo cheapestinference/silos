@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,6 +31,7 @@ describe('provider on the console and on the conversation prefs', () => {
   let app: FastifyInstance, terminals: TerminalService
   let base: string, root: string, folder: string, envDump: string, convPrefs: ConversationPrefsStore
   let launched: { model?: string } = {}
+  let providers: ProvidersStore, native: NativeStore
 
   afterEach(async () => {
     terminals?.killAll()
@@ -62,10 +63,10 @@ describe('provider on the console and on the conversation prefs', () => {
     registry.load()
     registry.create({ id: 'writer', name: 'Writer', folder })
     const store = new SessionStore(root, join(base, 'data'))
-    const native = new NativeStore(join(base, 'data', 'native.json'))
+    native = new NativeStore(join(base, 'data', 'native.json'))
     const prefs = new PrefsStore(join(base, 'data'))
     const memory = new MemoryService(root, join(base, 'data'), registry)
-    const providers = new ProvidersStore(join(base, 'data'))
+    providers = new ProvidersStore(join(base, 'data'))
     providers.load()
     convPrefs = new ConversationPrefsStore(join(base, 'data'))
     convPrefs.load()
@@ -184,6 +185,19 @@ describe('provider on the console and on the conversation prefs', () => {
     // clearing the pin is always fine
     const cleared = await app.inject({ method: 'PATCH', url: `/api/sessions/${mf}/s1/prefs`, payload: { provider: null } })
     expect(cleared.json()).toEqual({ prefs: {} })
+  })
+
+  it('a provider whose key was cleared opens no console: 400 with the reason, nothing launched nor recorded', async () => {
+    await setup()
+    const { id } = providers.create({ label: 'Gateway', baseUrl: 'https://a.example.com', apiKey: 'sk-abcdef123456' })
+    providers.update(id, { baseUrl: 'https://b.example.com' })
+    const register = vi.spyOn(native, 'register')
+    const ensure = vi.spyOn(terminals, 'ensureConsole')
+    const res = await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'writer', provider: id } })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().error).toMatch(/Gateway has no key/)
+    expect(ensure).not.toHaveBeenCalled()
+    expect(register).not.toHaveBeenCalled()
   })
 
   // the index is private to the server here; refresh through the

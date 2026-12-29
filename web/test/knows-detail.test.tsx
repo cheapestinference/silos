@@ -8,10 +8,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { KnowsDrawer } from '../src/components/knows/KnowsDrawer'
 import { useStore } from '../src/store'
-import { api } from '../src/lib/api'
+import { api, ApiError } from '../src/lib/api'
 import type { AgentView, ContextFile, MemoryLayers, SessionView, SkillCatalogEntry } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
-vi.mock('../src/lib/api')
+// the REAL ApiError: the editors read a refusal's .status and .body
+vi.mock('../src/lib/api', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/api')>()
+  const { vi: v } = await import('vitest')
+  return { ...v.mockObject(real), ApiError: real.ApiError }
+})
 const mockedApi = vi.mocked(api, { deep: true })
 
 const T0 = 1_760_000_000_000
@@ -61,9 +67,11 @@ function makeSession(): SessionView {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   mockedApi.memory.list.mockResolvedValue(layers)
   mockedApi.memory.read.mockResolvedValue('# Deploy\n\nship on fridays')
-  mockedApi.memory.write.mockResolvedValue({ ok: true, backup: null })
+  mockedApi.memory.write.mockResolvedValue({ ok: true, backup: null, version: 'v2' })
+  mockedApi.memory.createNote.mockResolvedValue({ ok: true, version: 'v2', path: `${MEMDIR}/stripe-webhooks.md` })
   mockedApi.context.list.mockResolvedValue({ shared: [file('brief.md', 'shared')], agent: [] })
   mockedApi.context.upload.mockResolvedValue(file('spec.md', 'agent'))
   mockedApi.skillsCatalog.mockResolvedValue(catalog)
@@ -96,7 +104,10 @@ describe('KnowsDrawer — detail in place', () => {
     fireEvent.change(editor, { target: { value: '# Deploy\n\nship on mondays' } })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }))
     await waitFor(() =>
-      expect(mockedApi.memory.write).toHaveBeenCalledWith(`${MEMDIR}/deploy-notes.md`, '# Deploy\n\nship on mondays', { folder: makeAgent().folder }),
+      expect(mockedApi.memory.write).toHaveBeenCalledWith(`${MEMDIR}/deploy-notes.md`, '# Deploy\n\nship on mondays', {
+        version: 'v1',
+        folder: makeAgent().folder,
+      }),
     )
     expect(await within(drawer).findByText('ship on mondays')).toBeInTheDocument()
   })
@@ -238,12 +249,29 @@ describe('KnowsDrawer — add in place', () => {
     fireEvent.change(within(drawer).getByRole('textbox', { name: /title/i }), { target: { value: 'Stripe webhooks' } })
     fireEvent.change(within(drawer).getByRole('textbox', { name: /note/i }), { target: { value: 'retry on 5xx' } })
     fireEvent.click(within(drawer).getByRole('button', { name: /save note/i }))
-    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenCalledTimes(1))
-    const [path, content] = mockedApi.memory.write.mock.calls[0]!
-    expect(path).toBe(`${MEMDIR}/stripe-webhooks.md`)
-    expect(layers.autoMemory.map((f) => f.path)).not.toContain(path)
+    await waitFor(() => expect(mockedApi.memory.createNote).toHaveBeenCalledTimes(1))
+    // the title goes as typed: the server names the file
+    const [dir, title, content] = mockedApi.memory.createNote.mock.calls[0]!
+    expect([dir, title]).toEqual([MEMDIR, 'Stripe webhooks'])
     expect(content).toContain('name: Stripe webhooks')
     expect(content).toContain('retry on 5xx')
+  })
+
+  it('a title the server refuses is said on the title; the draft stays and a new title saves', async () => {
+    mockedApi.memory.createNote.mockRejectedValueOnce(new ApiError('the title C++ is mostly symbols', 400, { field: 'title' }))
+    openDrawer('memory')
+    const drawer = await screen.findByRole('dialog')
+    await startAdding(drawer, 'memory')
+    fireEvent.click(await within(drawer).findByRole('radio', { name: 'Project · ana' }))
+    const title = within(drawer).getByRole('textbox', { name: /title/i })
+    fireEvent.change(title, { target: { value: 'C++' } })
+    fireEvent.change(within(drawer).getByRole('textbox', { name: /note/i }), { target: { value: 'use 20' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: /save note/i }))
+    await waitFor(() => expect(title).toHaveAccessibleDescription('the title C++ is mostly symbols'))
+    fireEvent.change(title, { target: { value: 'C plus plus' } })
+    expect(title).toBeValid()
+    fireEvent.click(within(drawer).getByRole('button', { name: /save note/i }))
+    await waitFor(() => expect(mockedApi.memory.createNote).toHaveBeenLastCalledWith(MEMDIR, 'C plus plus', expect.stringContaining('use 20')))
   })
 
   it('Edit project CLAUDE.md opens the not-yet-created file in the full editor', async () => {
@@ -256,7 +284,29 @@ describe('KnowsDrawer — add in place', () => {
     expect(mockedApi.memory.read).not.toHaveBeenCalled() // exists:false → no read that would 404
     fireEvent.change(editor, { target: { value: '# Ana project' } })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenCalledWith('/home/user/ana/CLAUDE.md', '# Ana project'))
+    await waitFor(() => expect(mockedApi.memory.write).toHaveBeenCalledWith('/home/user/ana/CLAUDE.md', '# Ana project', { version: null }))
+  })
+
+  it("a note added to the agent's own memory while the agent writes it: read again, both lines kept", async () => {
+    let disk = { content: 'one\n', version: 'v1' }
+    mockedApi.memory.open.mockImplementation(async () => {
+      const read = disk
+      if (disk.version === 'v1') disk = { content: 'one\ntwo\n', version: 'v2' } // the agent, right after the read
+      return read
+    })
+    mockedApi.memory.write.mockImplementation(async (_p, content, opts) => {
+      if (opts.version !== disk.version) throw new ApiError('changed', 409, { code: 'file-changed', version: disk.version })
+      disk = { content, version: 'v3' }
+      return { ok: true, backup: null, version: 'v3' }
+    })
+    openDrawer('memory')
+    const drawer = await screen.findByRole('dialog')
+    await startAdding(drawer, 'memory')
+    fireEvent.click(await within(drawer).findByRole('radio', { name: 'Always loaded' }))
+    fireEvent.change(within(drawer).getByRole('textbox', { name: /note/i }), { target: { value: 'three' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: /save note/i }))
+    await waitFor(() => expect(disk.version).toBe('v3'))
+    expect(disk.content).toBe('one\ntwo\n\nthree\n')
   })
 
   it('(d) a context upload with «Only Ana» goes up as scope agent', async () => {

@@ -11,6 +11,7 @@
 // term (moment 1) and the home of the records Home's silo rows dispatch
 // (moment 2); it is reached from ⌘K, from Home, and from the rail only when
 // the manifest's `rail` slot was granted.
+import { appOfKey, openInsideSilos, siloVerbTab } from '../../lib/verb-tab'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../../store'
 import { replacing } from '../../lib/router'
@@ -35,7 +36,7 @@ import {
   singleValuePerFacet,
   siloIconOf,
 } from '../../lib/silo-view'
-import type { SiloDescriptor, SiloRecordsPage, SiloRecordRow, SiloStops, SiloSubmissionRow } from '../../lib/types'
+import type { SiloDescriptor, SiloRecordsPage, SiloRecordRow, SiloRetires, SiloStops, SiloSubmissionRow } from '../../lib/types'
 import { submissionFor } from '../../lib/silo-install'
 import { SiloRecordPage } from './SiloRecordPage'
 import { SiloReviewPage } from './SiloReviewPage'
@@ -43,8 +44,10 @@ import { ProducerBinding } from './ProducerBinding'
 import { ConductUnits } from './SiloConduct'
 import { SiloTreePage } from './SiloTreePage'
 import { SiloLookPage, SiloLookSection } from './SiloLook'
+import { PartPage } from './PartPage'
 import { ConfirmButton } from '../ConfirmButton'
 import { splitTail } from '../../lib/processes'
+import { agentNameIn } from '../../lib/agent-name'
 
 // who a silo's routed rows go to, in words: one producer by name; several =
 // the writer of each record (the server's rule, surfaces.ts recordProducer)
@@ -100,6 +103,8 @@ export function SiloSeal({ silo }: { silo?: Pick<SiloDescriptor, 'icon'> | null 
 // its page is its tree, where the owner draws the relation.
 function SiloListOrTree({ siloId, view }: { siloId: string; view: string | null }) {
   const d = useStore((s) => s.silos.find((x) => x.id === siloId))
+  // an app that is part of Silos has no records: its page is the app's
+  if (d?.part) return <PartPage d={d} />
   if (d && d.state === 'active' && d.tree && (d.kinds ?? []).length === 0) return <SiloTreePage d={d} tree={d.tree} />
   // a silo that brings only a look (spec.theme): its page is the look
   if (d && d.state === 'active' && d.theme && (d.kinds ?? []).length === 0) return <SiloLookPage d={d} />
@@ -178,13 +183,13 @@ function SiloStateNotice({ d, waiting }: { d: SiloDescriptor; waiting: boolean }
           type="button"
           disabled={busy}
           onClick={() => void submit()}
-          className="mt-3 rounded-full border border-terracotta/40 bg-canvas px-3 py-0.5 text-[12px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+          className="mt-3 rounded-full border border-terracotta/40 bg-canvas px-3 py-0.5 text-[12px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
         >
           {busy ? 'Submitting…' : 'Submit it for approval…'}
         </button>
       ) : null}
       {failed ? (
-        <p role="alert" className="mt-2 text-[13px] text-terracotta">
+        <p role="alert" className="mt-2 text-[13px] text-terracotta-strong">
           {failed}
         </p>
       ) : null}
@@ -215,7 +220,7 @@ function WaitingBand({ sub, installed, onReview }: { sub: SiloSubmissionRow; ins
       <button
         type="button"
         onClick={onReview}
-        className="shrink-0 rounded-full border border-terracotta/40 bg-canvas px-3 py-0.5 text-[12px] font-medium text-terracotta hover:border-terracotta"
+        className="shrink-0 rounded-full border border-terracotta/40 bg-canvas px-3 py-0.5 text-[12px] font-medium text-terracotta-strong hover:border-terracotta"
       >
         Review{installed ? ' the update' : ''} ›
       </button>
@@ -296,14 +301,14 @@ export function SlotToggles({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'slots
               disabled={busy !== null}
               onClick={() => void toggle(slot)}
               title={isOff ? 'Off — click to show it there' : 'On — click to stop showing it there'}
-              className={`rounded px-0.5 disabled:opacity-50 ${isOff ? 'text-ink-3 line-through decoration-ink-3/60 hover:text-terracotta' : 'text-ink-2 hover:text-terracotta'}`}
+              className={`rounded px-0.5 disabled:opacity-50 ${isOff ? 'text-ink-3 line-through decoration-ink-3/60 hover:text-terracotta-strong' : 'text-ink-2 hover:text-terracotta-strong'}`}
             >
               {busy === slot ? '…' : (SLOT_WORDS[slot] ?? slot)}
             </button>
           )
         })}
       </p>
-      {error ? <p className="mt-1 text-[11px] text-terracotta">{error}</p> : null}
+      {error ? <p className="mt-1 text-[11px] text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }
@@ -363,7 +368,7 @@ function GroupHeading({
           data-testid="silo-group-door"
           onClick={() => onOpen(door)}
           title={`${DOOR_WORDS[door.hub]} — ${group.label}`}
-          className={`min-w-0 truncate rounded-sm text-left text-[12.5px] font-medium ${tone} decoration-terracotta/50 underline-offset-[3px] hover:text-terracotta hover:underline focus-visible:underline`}
+          className={`min-w-0 truncate rounded-sm text-left text-[12.5px] font-medium ${tone} decoration-terracotta/50 underline-offset-[3px] hover:text-terracotta-strong hover:underline focus-visible:underline`}
         >
           {group.label}
         </button>
@@ -404,7 +409,7 @@ function RowVerbs({
     <span className="inline-flex items-baseline gap-2" onClick={(e) => e.stopPropagation()}>
       {verbs.map((v) =>
         busy === `${r.key}\u0000${v.name}` ? (
-          <span key={v.name} role="status" data-testid="silo-verb-pending" className="font-mono text-[11px] text-terracotta motion-safe:animate-pulse">
+          <span key={v.name} role="status" data-testid="silo-verb-pending" className="font-mono text-[11px] text-terracotta-strong motion-safe:animate-pulse">
             {v.pending ?? `${v.says}…`}
           </span>
         ) : (
@@ -414,8 +419,8 @@ function RowVerbs({
             disabled={busy !== null}
             ariaLabel={`${v.says} ${r.identity || r.id}`}
             confirmLabel={`${v.says} it?`}
-            className="font-mono text-[11px] text-ink-3 opacity-0 underline-offset-2 transition-opacity hover:text-terracotta hover:underline focus-visible:opacity-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 disabled:invisible"
-            armedClassName="font-mono text-[11px] font-medium text-terracotta"
+            className="font-mono text-[11px] text-ink-3 opacity-0 underline-offset-2 transition-opacity hover:text-terracotta-strong hover:underline focus-visible:opacity-100 group-hover/row:opacity-100 group-focus-within/row:opacity-100 disabled:invisible"
+            armedClassName="font-mono text-[11px] font-medium text-terracotta-strong"
           >
             {v.says}
           </ConfirmButton>
@@ -535,7 +540,7 @@ export function RecordsTable({
                             <Identity text={text} className={r.folded ? 'text-ink-2' : 'text-ink'} />
                           )}
                           {marks(r).map((m) => (
-                            <span key={m} className={`ml-2 shrink-0 font-mono text-[10px] ${m === 'conflict' ? 'text-terracotta' : 'text-ink-3'}`}>
+                            <span key={m} className={`ml-2 shrink-0 font-mono text-[10px] ${m === 'conflict' ? 'text-terracotta-strong' : 'text-ink-3'}`}>
                               {m}
                             </span>
                           ))}
@@ -615,7 +620,7 @@ export function RecordsTable({
                 <span className={`block text-[13.5px] ${r.folded ? 'text-ink-2' : 'text-ink'}`}>
                   {identityOf(r)}
                   {marks(r).map((m) => (
-                    <span key={m} className={`ml-2 font-mono text-[10px] ${m === 'conflict' ? 'text-terracotta' : 'text-ink-3'}`}>
+                    <span key={m} className={`ml-2 font-mono text-[10px] ${m === 'conflict' ? 'text-terracotta-strong' : 'text-ink-3'}`}>
                       {m}
                     </span>
                   ))}
@@ -664,12 +669,14 @@ function UninstallDoor({
   loses,
   stops,
   back = [],
+  retires = [],
 }: {
   id: string
   name: string
   loses: string | null
   stops: SiloStops[]
   back?: Array<string | null>
+  retires?: SiloRetires[]
 }) {
   const loadSilos = useStore((s) => s.loadSilos)
   const changePage = useStore((s) => s.changePage)
@@ -699,15 +706,27 @@ function UninstallDoor({
                 {s.name} stops too{s.loses ? `: ${s.loses}` : '.'}{' '}
               </span>
             ))}
-            {back.length > 0 ? <span className="text-ink">{backWords(back)} </span> : null}Its records, files and conventions stay on disk, and Settings › Silos
-            keeps a Reinstall door.
+            {back.length > 0 ? <span className="text-ink">{backWords(back)} </span> : null}
+            {retires.map((r) => (
+              <span key={r.id} className="text-ink" data-testid={`silo-uninstall-retires-${r.id}`}>
+                {r.name} on {r.where} is retired: it stops, and its data stays
+                {r.data ? (
+                  <>
+                    {' '}
+                    in <span className="font-mono text-[11px]">{r.data}</span>
+                  </>
+                ) : null}
+                {r.keepsBilling ? `; ${r.keepsBilling}` : ''}.{' '}
+              </span>
+            ))}
+            Its records, files and conventions stay on disk, and Settings › Silos keeps a Reinstall door.
           </span>
           <button
             type="button"
             data-testid="silo-uninstall-confirm"
             disabled={busy}
             onClick={() => void run()}
-            className="rounded border border-line px-2 py-0.5 text-xs transition-colors hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+            className="rounded border border-line px-2 py-0.5 text-xs transition-colors hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
           >
             {busy ? 'Uninstalling…' : 'Yes, uninstall'}
           </button>
@@ -718,7 +737,7 @@ function UninstallDoor({
               setAsking(false)
               setError(null)
             }}
-            className="text-xs hover:text-terracotta"
+            className="text-xs hover:text-terracotta-strong"
           >
             Keep it
           </button>
@@ -728,13 +747,53 @@ function UninstallDoor({
           type="button"
           data-testid="silo-uninstall-open"
           onClick={() => setAsking(true)}
-          className="font-mono text-[11.5px] text-ink-3 underline-offset-2 hover:text-terracotta hover:underline"
+          className="font-mono text-[11.5px] text-ink-3 underline-offset-2 hover:text-terracotta-strong hover:underline"
         >
           Uninstall…
         </button>
       )}
       {error ? (
-        <p role="alert" className="mt-1 text-[11px] text-terracotta">
+        <p role="alert" className="mt-1 text-[11px] text-terracotta-strong">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+// A silo Silos ships follows its upstream — the release of Silos — by its
+// switch (installer.ts siloSwitch): auto takes a new version whose diff
+// stays off the floor, manual offers each one for review, pinned keeps
+// this one. A version that loosens what it may do, changes what it runs or
+// what it tells agents always waits for the owner, whatever the switch.
+function VersionsDoor({ id, mode }: { id: string; mode: 'manual' | 'auto' | 'pinned' }) {
+  const loadSilos = useStore((s) => s.loadSilos)
+  const [error, setError] = useState<string | null>(null)
+  async function change(next: string): Promise<void> {
+    setError(null)
+    try {
+      await api.silos.setVersionSwitch(id, next)
+      await loadSilos()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <div className="mt-8 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-3 text-[12.5px] text-ink-2" data-testid="silo-versions">
+      <span>New versions with Silos</span>
+      <select
+        aria-label="Set its new versions"
+        data-testid="silo-version-switch"
+        value={mode}
+        onChange={(e) => void change(e.target.value)}
+        className="rounded border border-line bg-panel px-1 py-0.5 text-[12.5px] text-ink"
+      >
+        <option value="manual">manual — each one waits for you</option>
+        <option value="auto">auto — applied, unless it widens what it may do</option>
+        <option value="pinned">pinned — stays on this version</option>
+      </select>
+      {error ? (
+        <p role="alert" className="w-full text-[11px] text-terracotta-strong">
           {error}
         </p>
       ) : null}
@@ -786,15 +845,9 @@ function ConductFold({ d }: { d: SiloDescriptor }) {
       </button>
       {open ? (
         <div className="mt-3">
-          <ConductUnits
-            units={units}
-            mode="page"
-            nameOf={(id) => agents.find((a) => a.id === id)?.name ?? id}
-            onFirst={(s, slot) => void first(s, slot)}
-            busy={busy}
-          />
+          <ConductUnits units={units} mode="page" nameOf={(id) => agentNameIn(agents, id)} onFirst={(s, slot) => void first(s, slot)} busy={busy} />
           {error ? (
-            <p role="alert" className="mt-2 text-[12px] text-terracotta">
+            <p role="alert" className="mt-2 text-[12px] text-terracotta-strong">
               {error}
             </p>
           ) : null}
@@ -994,9 +1047,17 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
     settling.current = false
     setVerbBusy(`${r.key}\u0000${name}`)
     setVerbSaid(null)
+    const tab = siloVerbTab(siloId, data?.kind.verbs?.find((v) => v.name === name)?.opens)
     Promise.resolve(api.silos.kernelVerb(siloId, { key: r.key, name }))
-      .then((a) => setVerbSaid({ words: a.says, failed: a.outcome === 'partial' }))
-      .catch((e: unknown) => setVerbSaid({ words: e instanceof Error ? e.message : String(e), failed: true }))
+      .then((a) => {
+        if (openInsideSilos(tab, siloId, name, a.url, appOfKey(r.key))) return
+        tab.go(a.url)
+        setVerbSaid({ words: a.says, failed: a.outcome === 'partial' })
+      })
+      .catch((e: unknown) => {
+        tab.close()
+        setVerbSaid({ words: e instanceof Error ? e.message : String(e), failed: true })
+      })
       .finally(() => {
         settling.current = true
         useStore.setState((s) => ({ siloTick: s.siloTick + 1 }))
@@ -1023,7 +1084,7 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
               <Fact truncate>
                 <span className="min-w-0 truncate">{(descriptor ? siloHeaderParts({ ...descriptor, freshness: null }) : []).join(' · ')}</span>
               </Fact>
-              {freshness ? <Fact className="text-terracotta">{freshness}</Fact> : null}
+              {freshness ? <Fact className="text-terracotta-strong">{freshness}</Fact> : null}
             </>
           ) : null
         }
@@ -1067,7 +1128,7 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
           ) : (
             <>
               {error ? (
-                <div role="alert" className="mt-4 text-[13px] text-terracotta">
+                <div role="alert" className="mt-4 text-[13px] text-terracotta-strong">
                   {error}
                 </div>
               ) : null}
@@ -1120,12 +1181,16 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
                   ) : (
                     <div className="mt-3">
                       {rowError ? (
-                        <div role="alert" className="mb-2 text-[12px] text-terracotta">
+                        <div role="alert" className="mb-2 text-[12px] text-terracotta-strong">
                           {rowError}
                         </div>
                       ) : null}
                       {verbSaid ? (
-                        <div role="status" data-testid="silo-verb-said" className={`mb-2 text-[12.5px] ${verbSaid.failed ? 'text-terracotta' : 'text-ink-2'}`}>
+                        <div
+                          role="status"
+                          data-testid="silo-verb-said"
+                          className={`mb-2 text-[12.5px] ${verbSaid.failed ? 'text-terracotta-strong' : 'text-ink-2'}`}
+                        >
                           {verbSaid.words}
                         </div>
                       ) : null}
@@ -1181,12 +1246,14 @@ function SiloListPage({ siloId, view }: { siloId: string; view: string | null })
                   No silo named <span className="font-mono">{siloId}</span> is installed.
                 </p>
               ) : null}
+              {descriptor?.versionSwitch ? <VersionsDoor id={siloId} mode={descriptor.versionSwitch} /> : null}
               {descriptor !== undefined ? (
                 <UninstallDoor
                   id={siloId}
                   name={descriptor.name ?? siloId}
                   loses={descriptor.loses ?? null}
                   stops={descriptor.stops ?? []}
+                  retires={descriptor.retires ?? []}
                   back={(descriptor.conduct ?? []).filter((u) => !u.off).map((u) => u.others[0]?.name ?? null)}
                 />
               ) : null}

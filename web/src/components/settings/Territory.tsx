@@ -30,6 +30,7 @@ import { FenceScopeLines } from '../FenceScope'
 import { MODE_DELIVERED, MODE_SIGNED, SIGNING_DOESNT, SIGNING_HOLDS, SignedCallsFold } from '../VaultSigning'
 import { QUIET_BTN, Section, SettingRow } from './primitives'
 import { setProjectsFolder, useProjectsFolder } from '../../lib/projects-folder'
+import { agentNameIn } from '../../lib/agent-name'
 
 // ---- the surfaces, said once ------------------------------------------
 
@@ -120,7 +121,7 @@ function Surfaces({ engineNotes }: { engineNotes: string[] }) {
           <SurfaceRow name="Network" how="a local proxy in its environment lets through only its allowlist" holds={NETWORK_HOLDS} doesnt={NETWORK_DOESNT} />
         </div>
         <p className="pb-3.5 text-[12.5px] leading-snug text-ink sm:pl-[calc(6.5rem+1.25rem)]" data-testid="territory-together">
-          <span className="text-terracotta">Together:</span> {TOGETHER}
+          <span className="text-terracotta-strong">Together:</span> {TOGETHER}
         </p>
       </div>
     </div>
@@ -247,7 +248,7 @@ function SecretsBand({ agent, secrets, nameOf }: { agent: AgentView; secrets: Se
         </div>
       ) : null}
       {secrets.signed.length > 0 ? <SignedCallsFold filter={{ agent: agent.id }} showEntry nameOf={nameOf} /> : null}
-      <button type="button" onClick={() => changePage({ kind: 'vault' })} className="text-[12px] font-medium text-terracotta hover:underline">
+      <button type="button" onClick={() => changePage({ kind: 'vault' })} className="text-[12px] font-medium text-terracotta-strong hover:underline">
         {secrets.delivered.length > 0 ? 'Sign one in the Vault ›' : 'Vault ›'}
       </button>
     </div>
@@ -434,7 +435,7 @@ function NetworkBand({
             </li>
           </ul>
           {refusal ? (
-            <p role="alert" className="text-[11px] leading-snug text-terracotta">
+            <p role="alert" className="text-[11px] leading-snug text-terracotta-strong">
               {refusal}
             </p>
           ) : null}
@@ -505,7 +506,7 @@ function NetworkBand({
           <p className="text-[11px] text-ink-3">A running console picks a change up when it restarts.</p>
         </>
       ) : refusal ? (
-        <p role="alert" className="text-[11px] leading-snug text-terracotta">
+        <p role="alert" className="text-[11px] leading-snug text-terracotta-strong">
           {refusal}
         </p>
       ) : null}
@@ -596,7 +597,7 @@ function ProjectsFolderRow() {
         </form>
       ) : null}
       {error ? (
-        <p role="alert" className="mt-2 font-mono text-[11px] text-terracotta">
+        <p role="alert" className="mt-2 font-mono text-[11px] text-terracotta-strong">
           {error}
         </p>
       ) : null}
@@ -694,7 +695,7 @@ export function TerritorySection() {
     .map((l) => l.trim())
     .filter((l) => l !== '')
   const dirty = saved !== undefined && lines.join('\n') !== saved.join('\n')
-  const nameOf = (id: string | null): string => (id === null ? 'you' : (agents.find((a) => a.id === id)?.name ?? id))
+  const nameOf = (id: string | null): string => (id === null ? 'you' : agentNameIn(agents, id))
 
   // An engine whose fence denies kinds there (ui.territoryFenced) says what it
   // covers; Claude Code's row stays as it always was.
@@ -791,7 +792,7 @@ export function TerritorySection() {
                             type="button"
                             aria-expanded={isOpen}
                             onClick={() => setOpenId(isOpen ? null : a.id)}
-                            className="flex w-full min-w-0 items-center gap-1.5 text-left text-[13px] text-ink hover:text-terracotta"
+                            className="flex w-full min-w-0 items-center gap-1.5 text-left text-[13px] text-ink hover:text-terracotta-strong"
                           >
                             <ChevronRight
                               size={13}
@@ -911,7 +912,11 @@ export function TerritorySection() {
                                     <ul className="mt-0.5">
                                       {b.conversations.map((c) => (
                                         <li key={`${c.folder}/${c.id}`}>
-                                          <button type="button" onClick={() => void openSession(c.folder, c.id)} className="text-left hover:text-terracotta">
+                                          <button
+                                            type="button"
+                                            onClick={() => void openSession(c.folder, c.id)}
+                                            className="text-left hover:text-terracotta-strong"
+                                          >
                                             {a.sessions.find((x) => x.id === c.id)?.title || 'a conversation'}
                                             <span className="text-ink-3">
                                               {' '}
@@ -948,7 +953,7 @@ export function TerritorySection() {
                   )
                 })}
               </ul>
-              {gateError ? <p className="mt-2 font-mono text-[11px] text-terracotta">{gateError}</p> : null}
+              {gateError ? <p className="mt-2 font-mono text-[11px] text-terracotta-strong">{gateError}</p> : null}
               <p className="mt-2 text-[11px] leading-relaxed text-ink-3">
                 A new agent is born fenced. While its files are open it stays on «Only when told». Every agent meets the API as itself, with its own token.
               </p>
@@ -984,7 +989,7 @@ export function TerritorySection() {
               {status === 'saved' && !dirty ? <span className="text-xs text-ink-2">Saved.</span> : null}
               <span className="text-[11px] text-ink-3">A running console picks a change up when it restarts.</span>
             </div>
-            {error ? <p className="mt-2 font-mono text-[11px] text-terracotta">{error}</p> : null}
+            {error ? <p className="mt-2 font-mono text-[11px] text-terracotta-strong">{error}</p> : null}
           </div>
         </>
       )}

@@ -57,6 +57,19 @@ const inbox = (n: number, hostile = false) =>
     text: 'Please look at the failing sync and say what is missing before the close; details in context/ops/sync.md '.repeat(3),
     ...(hostile ? { readOutside: Array.from({ length: 200 }, (_, j) => `Tool${j}`) } : {}),
   }))
+const answers = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    key: `answer:s${i}.k`,
+    id: `s${i}`,
+    from: 'builder',
+    to: `agent${i + 1}`,
+    by: `agent${i + 1}`,
+    at: `2026-11-1${i % 10}T09:00:00.000Z`,
+    text: 'q '.repeat(100),
+    state: 'answered',
+    answer: 'a'.repeat(400),
+    mine: true,
+  }))
 const tasks = (n: number) => ({
   k1: Array.from({ length: n }, (_, i) => ({
     key: `folder:/p/x/plan${i}/tasks/t${i}`,
@@ -73,6 +86,7 @@ interface Run {
   skills: string[]
   roster: number
   msgs: number
+  answers?: number
   hostile?: boolean
   tasks?: number
   env?: Record<string, string>
@@ -103,7 +117,7 @@ async function hook(r: Run): Promise<{ ctx: string; raw: string }> {
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     const u = req.url ?? ''
-    if (u.startsWith('/api/agents/')) return res.end(JSON.stringify({ messages: inbox(r.msgs, r.hostile) }))
+    if (u.startsWith('/api/agents/')) return res.end(JSON.stringify({ messages: inbox(r.msgs, r.hostile), answers: answers(r.answers ?? r.msgs) }))
     if (u.startsWith('/api/tasks/by-session')) return res.end(JSON.stringify(tasks(r.tasks ?? 0)))
     res.end(JSON.stringify(agents(r.roster, r.hostile, proj)))
   })
@@ -184,7 +198,7 @@ describe('session-start hook: always under the cap', () => {
   }, 120_000)
 
   it('the briefing it does send keeps every rule, at least by name and file', async () => {
-    const { ctx } = await hook({ skills: [], roster: 30, msgs: 7, env: AGENT, source: 'clear', tasks: 10 })
+    const { ctx } = await hook({ skills: [], roster: 30, msgs: 7, answers: 0, env: AGENT, source: 'clear', tasks: 10 })
     for (const rule of [
       '**Deliverables',
       '**Scheduled and recurring work',
@@ -197,6 +211,14 @@ describe('session-start hook: always under the cap', () => {
       expect(ctx, rule).toContain(rule)
     }
     expect(ctx.length).toBeLessThanOrEqual(HOOK_CAP)
+  })
+
+  it('the inbox it was served — marked by the server — is never what the cap cuts', async () => {
+    for (const env of [BRIEFED, AGENT]) {
+      const { ctx } = await hook({ skills: [], roster: 30, msgs: 7, env, source: 'clear', tasks: 10 })
+      expect(ctx.split('a'.repeat(400)).length - 1).toBe(3)
+      expect(ctx).not.toContain('(cut here:')
+    }
   })
 
   it('a roster or a task list too long to show says how many more and where', async () => {

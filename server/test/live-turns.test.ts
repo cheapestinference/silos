@@ -642,6 +642,8 @@ describe('every recipe that writes names its turn', () => {
     'plugin/skills/vault-secrets/SKILL.md',
     'plugin/skills/support-inbox/SKILL.md',
     'docs/product.md',
+    'docs/product/tasks.md',
+    ...readdirSync(new URL('../../docs/product/surfaces/', import.meta.url)).map((f) => `docs/product/surfaces/${f}`),
   ]
   for (const rel of files) {
     it(`${rel}: each curl write carries its turn`, async () => {

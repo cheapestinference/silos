@@ -58,7 +58,7 @@ function Part({ label, aside, children }: { label: string; aside?: string | null
 
 function Fold({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onToggle} aria-expanded={open} className="text-[12px] text-ink-2 hover:text-terracotta">
+    <button type="button" onClick={onToggle} aria-expanded={open} className="text-[12px] text-ink-2 hover:text-terracotta-strong">
       {children}{' '}
       <span aria-hidden="true" className="text-ink-3">
         {open ? '‹' : '›'}
@@ -85,7 +85,7 @@ function InjectionLine({ row, max }: { row: InjectionRow; max: number }) {
         <span className="ml-auto shrink-0 text-right text-[11px] tabular-nums text-ink-3">
           {when ? <span className="mr-2">{when}</span> : null}
           {row.failed ? (
-            <span className="text-terracotta">failed at its last start</span>
+            <span className="text-terracotta-strong">failed at its last start</span>
           ) : row.chars === null ? (
             row.unseenIn !== null ? (
               <span
@@ -156,7 +156,7 @@ function PluginServerList({ plugins }: { plugins: PluginServers[] }) {
               {quiet.map((m) => (
                 <span
                   key={m.name}
-                  className="text-ink-3/60 underline decoration-dotted decoration-ink-3/40 underline-offset-2"
+                  className="text-ink-3 underline decoration-dotted decoration-ink-3/40 underline-offset-2"
                   title={m.placeholder ? PLACEHOLDER_TITLE : `The same server as ${m.sameAs} — one address, which Claude Code connects once`}
                 >
                   {m.name}
@@ -259,7 +259,7 @@ export function LoadedAtStartRow({
               type="button"
               data-testid="at-start-instructions"
               onClick={onOpenMemory}
-              className="text-left text-[12.5px] text-ink-2 hover:text-terracotta"
+              className="text-left text-[12.5px] text-ink-2 hover:text-terracotta-strong"
             >
               {loaded.instructions.length} {loaded.instructions.length === 1 ? 'file' : 'files'}
               {atStart.length > 0 ? <> · ≈ {approxTokens(atStart.reduce((n, i) => n + i.bytes, 0))} tokens at start</> : null}
@@ -355,7 +355,7 @@ export function LoadedAtStartRow({
                 <button
                   type="button"
                   onClick={() => goHome({ kind: 'project', folder: loaded.folder, tab: 'tools' })}
-                  className="text-[12px] text-ink-2 hover:text-terracotta"
+                  className="text-[12px] text-ink-2 hover:text-terracotta-strong"
                   data-testid="loaded-tools-door"
                 >
                   Tools in {basename(loaded.folder)} ›

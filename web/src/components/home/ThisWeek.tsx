@@ -63,7 +63,7 @@ export function ThisWeek() {
       >
         <span className="flex items-baseline justify-between gap-3 border-b border-ink/80 pb-2.5 dark:border-ink/60">
           <span className="text-[15px] font-semibold text-ink">This week</span>
-          <span className="text-[13px] text-ink-2 group-hover/w:text-terracotta">Usage ›</span>
+          <span className="text-[13px] text-ink-2 group-hover/w:text-terracotta-strong">Usage ›</span>
         </span>
         {!report ? (
           failed ? null : (

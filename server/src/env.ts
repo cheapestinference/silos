@@ -33,6 +33,7 @@ const INHERIT_NEVER = new Set([
   'SILOS_PROVIDER_KEY',
   'SILOS_ASKS_REPLIES',
   'SILOS_API',
+  'SILOS_APPS',
   ...OWNER_CREDENTIAL_ENV,
 ])
 
@@ -72,7 +73,9 @@ export function cleanEnv(): Record<string, string> {
     // children the owner's real Silos. SILOS_BRIEFING is set per launch only
     // by the launcher that appends the briefing (briefing.ts BRIEFED_ENV):
     // inherited, every child would tell its start hook «my system prompt
-    // carries the briefing» when it does not, and get none. OWNER_CREDENTIAL_ENV: see above.
+    // carries the briefing» when it does not, and get none. SILOS_APPS is this
+    // Silos' deploy declaration (silos/declared-apps.ts): a Silos an agent
+    // starts must not take it for its own. OWNER_CREDENTIAL_ENV: see above.
     if (v !== undefined && !isNeverInherited(k)) env[k] = v
   }
   // the boot already scrubbed process.env (index.ts); applied here too so a

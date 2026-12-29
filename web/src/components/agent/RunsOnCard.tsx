@@ -162,7 +162,7 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                           w.agents.map((b, i) => (
                             <span key={b.id}>
                               {i > 0 ? <span className="text-ink-3">{i === w.agents.length - 1 ? ' and ' : ', '}</span> : null}
-                              <button type="button" onClick={() => changePage({ kind: 'agent', id: b.id })} className="hover:text-terracotta">
+                              <button type="button" onClick={() => changePage({ kind: 'agent', id: b.id })} className="hover:text-terracotta-strong">
                                 {b.name}
                               </button>
                             </span>
@@ -183,7 +183,7 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                     <span className="text-ink-2">None — without a folder it works anywhere</span>
                   ) : (
                     <>
-                      {territory.fenced ? 'On' : <span className="text-terracotta">Off</span>}
+                      {territory.fenced ? 'On' : <span className="text-terracotta-strong">Off</span>}
                       {' · '}
                       <button
                         type="button"
@@ -192,20 +192,20 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                         data-testid="runs-on-territory-switch"
                         className={
                           territory.fenced
-                            ? 'text-[12px] text-ink-2 hover:text-terracotta disabled:opacity-50'
-                            : 'text-[12px] font-medium text-terracotta underline-offset-2 hover:underline disabled:opacity-50'
+                            ? 'text-[12px] text-ink-2 hover:text-terracotta-strong disabled:opacity-50'
+                            : 'text-[12px] font-medium text-terracotta-strong underline-offset-2 hover:underline disabled:opacity-50'
                         }
                       >
                         {territory.fenced ? 'Turn off' : 'Turn on'}
                       </button>
                       {' · '}
-                      <button type="button" onClick={toRoster} className="text-[12px] text-ink-2 hover:text-terracotta">
+                      <button type="button" onClick={toRoster} className="text-[12px] text-ink-2 hover:text-terracotta-strong">
                         Network and private paths ›
                       </button>
                     </>
                   )}
                   {switchError ? (
-                    <span role="alert" className="block text-[12px] text-terracotta">
+                    <span role="alert" className="block text-[12px] text-terracotta-strong">
                       {switchError}
                     </span>
                   ) : null}
@@ -221,13 +221,13 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                     type="button"
                     onClick={() => void rotateToken()}
                     disabled={rotate === 'rotating'}
-                    className="text-[12px] text-ink-2 hover:text-terracotta disabled:opacity-50"
+                    className="text-[12px] text-ink-2 hover:text-terracotta-strong disabled:opacity-50"
                   >
                     Rotate
                   </button>
                   {rotate === 'done' ? <span className="text-[12px] text-ink-2">Rotated — restart its console for the new token</span> : null}
                   {rotate === 'error' ? (
-                    <span role="alert" className="text-[12px] text-terracotta">
+                    <span role="alert" className="text-[12px] text-terracotta-strong">
                       The token didn’t rotate — try again
                     </span>
                   ) : null}
@@ -236,14 +236,14 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
             ) : null}
             <dt className={term}>Proposals</dt>
             <dd className={value} data-testid="runs-on-trust">
-              {trusted ? <span className="text-terracotta">Applied without asking</span> : 'Wait for you'}
+              {trusted ? <span className="text-terracotta-strong">Applied without asking</span> : 'Wait for you'}
               {' · '}
               <button
                 type="button"
                 disabled={trusting}
                 onClick={() => void setTrust(!trusted)}
                 data-testid="runs-on-trust-switch"
-                className="text-[12px] text-ink-2 hover:text-terracotta disabled:opacity-50"
+                className="text-[12px] text-ink-2 hover:text-terracotta-strong disabled:opacity-50"
               >
                 {trusted ? 'Ask me again' : 'Apply without asking'}
               </button>
@@ -253,7 +253,7 @@ export function RunsOnCard({ agent, editing, onEditingChange }: { agent: AgentVi
                   : 'Trusted, what it sets up would run at once — its commands too, without you seeing them first.'}
               </span>
               {trustError ? (
-                <span role="alert" className="block text-[12px] text-terracotta">
+                <span role="alert" className="block text-[12px] text-terracotta-strong">
                   {trustError}
                 </span>
               ) : null}

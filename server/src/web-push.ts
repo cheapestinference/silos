@@ -121,6 +121,7 @@ export interface PushDevice {
   createdAt: string
   lastAcceptedAt?: string // the push service took the last message (2xx)
   lastError?: { at: string; status: number }
+  by?: string // the email of the login session that subscribed it (unset: the access token)
 }
 
 const P256DH_BYTES = 65
@@ -174,16 +175,26 @@ export class PushSubscriptionsStore {
 
   // the same endpoint subscribing again is the same device (a refreshed
   // label and keys, its history kept)
-  add(sub: { endpoint: string; keys: PushKeys }, label: string, origin: string, now: Date): PushDevice {
+  add(sub: { endpoint: string; keys: PushKeys }, label: string, origin: string, now: Date, by?: string): PushDevice {
     const known = this.devices.find((d) => d.endpoint === sub.endpoint)
     if (known) {
       known.keys = sub.keys
       known.label = label
       known.origin = origin
+      if (by === undefined) delete known.by
+      else known.by = by
       this.save()
       return { ...known }
     }
-    const d: PushDevice = { id: randomUUID().slice(0, 8), endpoint: sub.endpoint, keys: sub.keys, label, origin, createdAt: now.toISOString() }
+    const d: PushDevice = {
+      id: randomUUID().slice(0, 8),
+      endpoint: sub.endpoint,
+      keys: sub.keys,
+      label,
+      origin,
+      createdAt: now.toISOString(),
+      ...(by === undefined ? {} : { by }),
+    }
     this.devices.push(d)
     this.save()
     return { ...d }
@@ -195,6 +206,13 @@ export class PushSubscriptionsStore {
     if (this.devices.length === before) return false
     this.save()
     return true
+  }
+
+  /** the devices one email subscribed: gone with its access */
+  removeBy(email: string): void {
+    const before = this.devices.length
+    this.devices = this.devices.filter((d) => d.by?.toLowerCase() !== email.toLowerCase())
+    if (this.devices.length !== before) this.save()
   }
 
   note(id: string, patch: Pick<PushDevice, 'lastAcceptedAt'> | Pick<PushDevice, 'lastError'>): void {

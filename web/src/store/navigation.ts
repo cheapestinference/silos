@@ -50,6 +50,10 @@ export type NavigationSlice = Pick<
   | 'skipWelcome'
   | 'newMenuOpen'
   | 'setNewMenuOpen'
+  | 'addingApp'
+  | 'setAddingApp'
+  | 'updatingApp'
+  | 'setUpdatingApp'
 >
 
 export const createNavigationSlice: StateCreator<State, [], [], NavigationSlice> = (set, get) => {
@@ -99,6 +103,14 @@ export const createNavigationSlice: StateCreator<State, [], [], NavigationSlice>
         /* private mode: this visit only */
       }
       set({ welcomeSkipped: true, page: null })
+    },
+    addingApp: null,
+    setAddingApp(id) {
+      set({ addingApp: id })
+    },
+    updatingApp: null,
+    setUpdatingApp(of) {
+      set({ updatingApp: of })
     },
     newMenuOpen: false,
     setNewMenuOpen(open) {

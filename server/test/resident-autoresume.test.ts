@@ -7,17 +7,19 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentRegistry } from '../src/agent-registry.js'
+import { AgentRegistry, mungePath } from '../src/agent-registry.js'
 import { NativeStore } from '../src/native-store.js'
 import { ChatService } from '../src/chat-service.js'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
 import { AutomationsStore } from '../src/automations-store.js'
+import { ConversationPrefsStore } from '../src/conversation-prefs.js'
 import { ProvidersStore } from '../src/providers-store.js'
 import { PendingResumesStore, type PendingResume } from '../src/pending-resumes-store.js'
 import { Resident, MAX_RESUME_ATTEMPTS } from '../src/resident.js'
 import type { QueryArgs, SdkMessage, SdkQueryHandle } from '../src/harnesses/claude-code/sdk-types.js'
 import type { SessionMeta } from '../src/types.js'
 
+let convPrefs: ConversationPrefsStore
 let base: string, root: string, dataDir: string
 let registry: AgentRegistry, chat: ChatService, providers: ProvidersStore, pending: PendingResumesStore
 let calls: QueryArgs[]
@@ -54,8 +56,10 @@ beforeEach(() => {
   calls = []
   clock = new Date('2026-08-21T16:00:00.000Z')
   script = successScript('sess-1')
+  convPrefs = new ConversationPrefsStore(dataDir)
   chat = new ChatService({
     registry,
+    convPrefs,
     native: new NativeStore(join(dataDir, 'native.json')),
     queryFn: (args) => {
       calls.push(args)
@@ -129,6 +133,25 @@ describe('Resident — auto-resume for interactive chats', () => {
     expect(calls[0]?.options.resume).toBe('sess-1') // an append to the SAME session
     expect(pending.get('-proj', 'sess-1')).toBeNull() // record fulfilled
     expect(broadcasts).toContainEqual({ ev: 'pending-resume-removed', folder: '-proj', id: 'sess-1' })
+  })
+
+  // «nobody is watching» is not «nobody's settings»: the owner's turn, resent,
+  // is his conversation's — and never broader than the turn it resumes
+  it.each([
+    ["the conversation's pins apply", { permissionMode: 'plan', model: 'haiku' }, {}, 'plan', 'haiku'],
+    ["the turn's own overrides win over them", { model: 'haiku' }, { overrides: { model: 'opus', permissionMode: 'plan' } }, 'plan', 'opus'],
+    ['a pin loosened meanwhile gives no more than the turn had', {}, { permissionMode: 'plan' }, 'plan', undefined],
+    ['a pin tightened meanwhile holds', { permissionMode: 'plan' }, { permissionMode: 'bypassPermissions' }, 'plan', undefined],
+    ['nothing set: as the turn ran', {}, { permissionMode: 'bypassPermissions' }, 'bypassPermissions', undefined],
+  ] as const)('settings of a resend — %s', async (_name, prefs, over, mode, model) => {
+    convPrefs.patch(mungePath(join(base, 'project')), 'sess-1', { ...prefs })
+    pending.upsert(rec(over as Partial<PendingResume>))
+    const resident = mkResident()
+    await resident.tick(clock)
+    await resident.drain()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.options.permissionMode).toBe(mode)
+    expect(calls[0]?.options.model).toBe(model)
   })
 
   it('does NOT resend if resumeAt has not passed yet', async () => {

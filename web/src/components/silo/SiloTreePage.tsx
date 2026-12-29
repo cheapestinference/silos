@@ -19,6 +19,7 @@ import { SiloSeal, silosCrumb, SlotToggles } from './SiloPage'
 import { useTasks } from '../../hooks/useTasks'
 import { TaskPeek } from '../tasks/TaskBits'
 import type { EscalationView, SiloDescriptor, SiloRelationEdge } from '../../lib/types'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function SiloTreePage({ d, tree }: { d: SiloDescriptor; tree: { view: string; relation: string } }) {
   const siloTick = useStore((s) => s.siloTick)
@@ -69,7 +70,7 @@ export function SiloTreePage({ d, tree }: { d: SiloDescriptor; tree: { view: str
             </p>
             <div className="mt-4">
               {error ? (
-                <p role="alert" className="text-[13px] text-terracotta">
+                <p role="alert" className="text-[13px] text-terracotta-strong">
                   {error}
                 </p>
               ) : edges === null ? (
@@ -114,7 +115,7 @@ function EscalationPanel({ silo }: { silo: string }) {
       cancelled = true
     }
   }, [siloTick])
-  const nameOf = (id: string): string => (id === 'owner' ? 'you' : (agents.find((a) => a.id === id)?.name ?? id))
+  const nameOf = (id: string): string => (id === 'owner' ? 'you' : agentNameIn(agents, id))
   async function setWindow(h: number): Promise<void> {
     setError(null)
     try {
@@ -148,7 +149,7 @@ function EscalationPanel({ silo }: { silo: string }) {
                   type="button"
                   onClick={() => void setWindow(h)}
                   aria-pressed={view.windowHours === h}
-                  className={`rounded-full px-2 py-0.5 text-[12px] ${view.windowHours === h ? 'bg-terracotta-soft text-terracotta' : 'text-ink-2 hover:text-terracotta'}`}
+                  className={`rounded-full px-2 py-0.5 text-[12px] ${view.windowHours === h ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink-2 hover:text-terracotta-strong'}`}
                 >
                   {h} h
                 </button>
@@ -158,14 +159,14 @@ function EscalationPanel({ silo }: { silo: string }) {
               </button>
             </span>
           ) : (
-            <button type="button" onClick={() => setEditing(true)} className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline">
+            <button type="button" onClick={() => setEditing(true)} className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline">
               Change
             </button>
           )}
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="mt-1 text-[12px] text-terracotta">
+        <p role="alert" className="mt-1 text-[12px] text-terracotta-strong">
           {error}
         </p>
       ) : null}
@@ -181,7 +182,7 @@ function EscalationPanel({ silo }: { silo: string }) {
                     <button
                       type="button"
                       onClick={() => changePage({ kind: 'task', plan: c.key.slice(0, cut), task: c.key.slice(cut + 7), from: { kind: 'silo', id: silo } })}
-                      className="text-ink hover:text-terracotta"
+                      className="text-ink hover:text-terracotta-strong"
                     >
                       {c.ref}
                     </button>

@@ -9,7 +9,7 @@
 // then, and stop() first in the shutdown allSettled. Harnesses are visited
 // in registration order (the fallback, Claude Code, first today).
 
-import type { HarnessBootContext, HarnessId, HarnessRuntime, HarnessStartContext } from './harnesses/contract.js'
+import type { Harness, HarnessBootContext, HarnessId, HarnessRuntime, HarnessStartContext } from './harnesses/contract.js'
 import { fallbackHarness, harnessForId, registeredHarnesses } from './harnesses/registry.js'
 import { SessionIndex } from './session-index.js'
 import type { FetchModels } from './model-catalog.js'
@@ -32,6 +32,8 @@ export interface Booted {
   indexReady(): void
   /** Every start phase's stop, called now, in the order they started. */
   stop(): Promise<void>[]
+  /** Boots an engine registered after start: its reader joins the index. Returns its runtime. */
+  add(h: Harness): Promise<HarnessRuntime>
 }
 
 export function bootHarnesses(ctx: HarnessBootContext): Booted {
@@ -99,5 +101,11 @@ export function bootHarnesses(ctx: HarnessBootContext): Booted {
       }
     },
     stop: () => stops.map((s) => Promise.resolve(s()).then(() => undefined)),
+    add: async (h) => {
+      const rt = h.boot?.(ctx) ?? {}
+      runtimes.set(h.id, rt)
+      if (rt.reader) await index.addReaderLive(rt.reader)
+      return rt
+    },
   }
 }

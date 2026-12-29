@@ -1,14 +1,14 @@
-// HomePage.tsx — '/' (docs/product.md, moments 1 + 2). The pulse sentence
-// and its calm facts, then two zones: ONE
-// list, «Needs you» — what holds someone up, then the owner's own tasks —
-// and beside it «This week» (the week drawn, the door to Usage) over «This
-// month» (the month drawn and the fleet's line, the door to System). Right
-// now left Home: the pulse opens Working now. Scoped to a folder (the
-// project page) the same list, then a tile per agent. The full lists
-// open in Sheets over the page (or on their pages).
-// Map, Graph and Uses are lenses on the date line, not destinations here
-// (the Board retired into this page: its Waiting rides Working now,
-// its Done today the digest's sheet).
+// HomePage.tsx — the Console's start page, '/console' (docs/product.md,
+// moments 1 + 2), and, scoped to a folder, a project's Now. The pulse
+// sentence and its calm facts, then ONE list, «Needs you» — what holds
+// someone up, then the owner's own tasks — and beside it «This week» (the
+// week drawn, the door to Usage) over «This month» (the month drawn and the
+// fleet's line, the door to System). Right now left the page: the pulse opens
+// Working now. Scoped to a folder, the same list, then a tile per agent. The
+// full lists open in Sheets over the page (or on their pages). Map, Graph and
+// Uses are lenses on the date line, not destinations here. What runs on the
+// server is Home's ('/', Home.tsx).
+import { subsectionId } from '../settings/primitives'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { FileWarning, Gauge, Hourglass, Square } from 'lucide-react'
@@ -41,6 +41,7 @@ import { inboxTaskKey, taskPageOfKey } from '../../lib/task-origin'
 import { baselineKeepWords, baselineWords } from '../../lib/initiative'
 import { DropConfirm, NewWord, TaskGlyph } from '../tasks/TaskBits'
 import {
+  HOME_LIST_MAX,
   aheadEngines,
   engineHead,
   refusingEngines,
@@ -54,6 +55,9 @@ import {
   fleet,
   headline,
   inboxKey,
+  holdsSomeoneUp,
+  holdsWords,
+  needsYouWords,
   isWaiting,
   handoffWords,
   homeList,
@@ -123,6 +127,7 @@ import { agentInPlay } from '../../lib/beat-home'
 import { useBindingAsks } from '../../hooks/useBindingAsks'
 import { BindingAskCard } from '../VaultSigning'
 import { useGoHome } from '../knows/go-home'
+import { agentNameIn, knownAgentName } from '../../lib/agent-name'
 
 const BOARD_POLL_MS = 20_000
 const HEARTBEAT_POLL_MS = 30_000
@@ -145,6 +150,11 @@ function hhmm(iso: string): string {
 function agentName(a: AgentView | undefined): string {
   if (!a) return 'unknown agent'
   return a.id === MASTER_ID ? ANYWHERE_LABEL : a.name
+}
+// the same from an id: an archived agent by its name too
+function nameById(agents: readonly AgentView[], id: string): string {
+  const a = agents.find((x) => x.id === id)
+  return a ? agentName(a) : (knownAgentName(agents, id) ?? agentName(undefined))
 }
 
 // the seal: the agent's emoji on the house tint, ringed with its signal —
@@ -186,10 +196,10 @@ function Act({
       {...(navDone ? { 'data-nav-done': true } : {})}
       className={
         primary
-          ? 'shrink-0 rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta'
+          ? 'shrink-0 rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta-strong hover:border-terracotta'
           : refuse
-            ? 'shrink-0 text-[11px] text-terracotta/80 underline-offset-2 hover:text-terracotta hover:underline'
-            : 'shrink-0 text-[11px] text-ink-2 underline-offset-2 hover:text-terracotta hover:underline'
+            ? 'shrink-0 text-[11px] text-terracotta-strong underline-offset-2 hover:underline'
+            : 'shrink-0 text-[11px] text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline'
       }
     >
       {children}
@@ -219,7 +229,7 @@ function ContinueToday({ agentId, day }: { agentId: string; day: string }) {
         Let it continue today
       </Act>
       {state.refused ? (
-        <span role="alert" className="basis-full text-[12px] text-terracotta">
+        <span role="alert" className="basis-full text-[12px] text-terracotta-strong">
           It still waits — {state.refused.replace(/\.$/, '')}.
         </span>
       ) : null}
@@ -475,13 +485,17 @@ function InboxRow({
         </div>
       )
     }
-    const acts = <span className="flex shrink-0 items-center gap-3 self-center">{actions}</span>
+    // on a phone the words keep a readable measure (14rem) and the actions
+    // drop under them when both don't fit — never a column one word wide
+    const acts = (
+      <span className="flex shrink-0 items-center gap-3 self-center max-sm:ml-auto max-sm:max-w-full max-sm:flex-wrap max-sm:justify-end">{actions}</span>
+    )
     // a row that opens AND carries actions: the opening part is its own
     // button beside them (a button never nests another).
     if (onClick && actions) {
       return (
-        <div className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-3 rounded-lg px-2 py-2.5 hover:bg-panel">
-          <button type="button" data-nav-open onClick={onClick} className="flex min-w-0 flex-1 items-start gap-3 text-left">
+        <div className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-x-3 gap-y-1.5 max-sm:flex-wrap rounded-lg px-2 py-2.5 hover:bg-panel">
+          <button type="button" data-nav-open onClick={onClick} className="flex min-w-0 flex-1 items-start gap-3 text-left max-sm:basis-56">
             {main}
           </button>
           {acts}
@@ -490,8 +504,8 @@ function InboxRow({
     }
     const inner = (
       <>
-        {main}
-        {acts}
+        <span className="flex min-w-0 flex-1 items-start gap-3 max-sm:basis-56">{main}</span>
+        {actions ? acts : null}
       </>
     )
     return onClick ? (
@@ -504,7 +518,7 @@ function InboxRow({
         {inner}
       </button>
     ) : (
-      <div className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-3 px-2 py-2.5">{inner}</div>
+      <div className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-x-3 gap-y-1.5 px-2 py-2.5 max-sm:flex-wrap">{inner}</div>
     )
   }
 
@@ -568,7 +582,7 @@ function InboxRow({
       // the recipient's page, where the inbox is read and marked.
       const a = byId(item.item.agentId)
       const from = byId(item.item.from)
-      const sender = item.item.from === 'owner' ? 'you' : from ? agentName(from) : item.item.from
+      const sender = item.item.from === 'owner' ? 'you' : from ? agentName(from) : agentNameIn(agents, item.item.from)
       return row(<Seal agent={a} size="sm" />, `${agentName(a)} needs you · from ${sender} · ${relTime(item.at, nowTick)}`, item.item.text, null, () =>
         changePage({ kind: 'agent', id: item.item.agentId }),
       )
@@ -624,7 +638,7 @@ function InboxRow({
               `${agentName(a)} · asks to move to the trash · ${relTime(item.at, nowTick)}`,
               <>
                 {item.private ? (
-                  <span className="font-medium text-terracotta" data-testid="trash-private">
+                  <span className="font-medium text-terracotta-strong" data-testid="trash-private">
                     A private path ·{' '}
                   </span>
                 ) : null}
@@ -644,7 +658,7 @@ function InboxRow({
               undefined,
               <>
                 <span className="italic">“{item.reason}”</span>
-                {item.readOutside ? <span className="text-terracotta/90"> · {item.readOutside}</span> : null}
+                {item.readOutside ? <span className="text-terracotta-strong"> · {item.readOutside}</span> : null}
               </>,
             )}
             {view ? <ProposalDetail view={view} /> : null}
@@ -663,7 +677,7 @@ function InboxRow({
             <>
               <span className="font-medium">{item.title}</span>
               {item.crosses ? (
-                <span className="text-terracotta" data-testid="proposal-crosses" title={item.crosses}>
+                <span className="text-terracotta-strong" data-testid="proposal-crosses" title={item.crosses}>
                   {' '}
                   — outside its projects: {item.crosses}
                 </span>
@@ -701,7 +715,7 @@ function InboxRow({
             <>
               <span className="italic">“{item.reason}”</span>
               {marks.map((m) => (
-                <span key={m} className="text-terracotta/90">
+                <span key={m} className="text-terracotta-strong">
                   {' '}
                   · {m}
                 </span>
@@ -798,7 +812,7 @@ function InboxRow({
               ask={signAsk}
               nameOf={(id) => {
                 const a = byId(id)
-                return a ? agentName(a) : id
+                return a ? agentName(a) : agentNameIn(agents, id)
               }}
               onSign={() => changePage({ kind: 'vault', sign: it.key })}
               onOpenVault={() => changePage({ kind: 'vault' })}
@@ -900,7 +914,7 @@ function InboxRow({
                           e.stopPropagation()
                           changePage({ ...tp, from: origin })
                         }}
-                        className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                        className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                       >
                         open ›
                       </button>
@@ -921,7 +935,7 @@ function InboxRow({
                           type="button"
                           onClick={() => void onAnswerWait?.(item, o)}
                           title={`Answers «${o}»`}
-                          className="flex min-h-11 w-full items-center rounded-lg border border-terracotta/35 bg-canvas px-3 py-2 text-left text-[13.5px] font-medium leading-snug text-terracotta hover:border-terracotta active:bg-terracotta-soft sm:min-h-0 sm:w-auto sm:rounded-full sm:bg-terracotta-soft sm:px-2.5 sm:py-0.5 sm:text-[11.5px]"
+                          className="flex min-h-11 w-full items-center rounded-lg border border-terracotta/35 bg-canvas px-3 py-2 text-left text-[13.5px] font-medium leading-snug text-terracotta-strong hover:border-terracotta active:bg-terracotta-soft sm:min-h-0 sm:w-auto sm:rounded-full sm:bg-terracotta-soft sm:px-2.5 sm:py-0.5 sm:text-[11.5px]"
                         >
                           {o}
                         </button>
@@ -1058,7 +1072,7 @@ function InboxRow({
       const what = it.reason === 'conflict' ? 'conflict' : it.reason === 'proposal' ? 'proposal' : it.escalated ? 'escalated' : it.urgency
       // a routed row that rose to the owner past its window: whose it was and who was asked
       const rose = it.escalated
-        ? `with ${it.escalated.with ? agentName(byId(it.escalated.with)) : 'its producer'} since ${relTime(Date.parse(it.escalated.since), nowTick)}${it.escalated.asked.length > 0 ? ` · asked ${it.escalated.asked.map((x) => agentName(byId(x))).join(', then ')}` : ''} · nobody cleared it`
+        ? `with ${it.escalated.with ? nameById(agents, it.escalated.with) : 'its producer'} since ${relTime(Date.parse(it.escalated.since), nowTick)}${it.escalated.asked.length > 0 ? ` · asked ${it.escalated.asked.map((x) => nameById(agents, x)).join(', then ')}` : ''} · nobody cleared it`
         : null
       return row(
         <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line text-ink-2">
@@ -1093,7 +1107,7 @@ function InboxRow({
       const a = byId(item.agentId)
       return row(
         <Seal agent={a} size="sm" />,
-        `${agentName(a)} · ${failedTimes(item.streak)} · ${relTime(item.at, nowTick)}`,
+        `${agentName(a)} · ${failedTimes(item.streak, item.failure)} · ${relTime(item.at, nowTick)}`,
         <>
           {item.automation.name}
           <span className="text-ink-2"> — {item.failure.text}</span>
@@ -1123,10 +1137,12 @@ function InboxRow({
       const a = byId(item.agentId)
       return row(
         <Seal agent={a} size="sm" />,
-        `${agentName(a)} · retry missed · ${relTime(item.at, nowTick)}`,
+        `${agentName(a)} · ${item.held ? 'retry held' : 'retry missed'} · ${relTime(item.at, nowTick)}`,
         <>
           {item.automation.name}
-          <span className="text-ink-2"> was due to retry at {hhmm(item.dueAt)} and didn't</span>
+          <span className="text-ink-2">
+            {item.held ? <> is paused — its retry of {hhmm(item.dueAt)} is held</> : <> was due to retry at {hhmm(item.dueAt)} and didn't</>}
+          </span>
         </>,
         <Act onClick={() => onSeen(item as SeenItem)}>Seen</Act>,
         () => go(item),
@@ -1327,7 +1343,7 @@ function InboxRow({
       )
     }
     case 'tasksUnreadable': {
-      // tasks a plan file holds that can't be read: in no list, no
+      // tasks a plan file holds — or the whole file — that can't be read: in no list, no
       // flow, no wake — the reason of the first; fixed only in its file, so
       // the door is the plan's read-only file (planDoor)
       const door = planDoor({ key: item.plan.key, file: item.plan.file, unreadable: true })
@@ -1339,7 +1355,7 @@ function InboxRow({
         >
           <Square size={10} />
         </span>,
-        `tasks · can't be read`,
+        item.whole ? `plan file · can't be read` : `tasks · can't be read`,
         <>{item.voice}</>,
         open ? <Act onClick={open}>Open file ›</Act> : null,
         open,
@@ -1476,7 +1492,7 @@ function InboxRow({
       // only has to catch up with is the quiet note beside the pulse.
       const engines = refusingEngines(item.engines)
       const refused = [...new Set(engines.flatMap((e) => e.agentIds))]
-      const who = refused.map((id) => agentName(byId(id)))
+      const who = refused.map((id) => nameById(agents, id))
       const toSettings = (): void => changePage({ kind: 'settings', tab: 'engines' })
       return row(
         <span
@@ -1520,6 +1536,47 @@ function InboxRow({
         `engine · ${item.engine} isn't wired`,
         <>{item.voice}</>,
         <Act onClick={toSettings}>Wire it ›</Act>,
+        toSettings,
+      )
+    }
+    case 'trashLeftovers': {
+      // what the trash could not empty (inbox.ts trashLeftoversRow): the
+      // owner removes it in a shell, so the row gives the paths, whole
+      const { paths } = item
+      return row(
+        <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line text-ink-2">
+          <FileWarning size={12} aria-hidden="true" />
+        </span>,
+        "trash · couldn't be emptied",
+        <>
+          The disk refused to remove {paths.length === 1 ? 'this' : `these ${paths.length}`} — remove {paths.length === 1 ? 'it' : 'them'} by hand
+          {paths.slice(0, 3).map((p) => (
+            <span key={p} className="block break-all font-mono text-[12px] text-ink-2">
+              {p}
+            </span>
+          ))}
+          {paths.length > 3 ? <span className="block text-ink-3">and {paths.length - 3} more</span> : null}
+        </>,
+        <Act
+          onClick={() => {
+            void navigator.clipboard.writeText(paths.join('\n')).catch(() => {})
+          }}
+        >
+          {paths.length === 1 ? 'Copy path' : 'Copy paths'}
+        </Act>,
+      )
+    }
+    case 'engineUpdate': {
+      // a newer engine whose switch is manual (inbox.ts engineUpdateRow):
+      // the update runs in Settings › Engines, where the switch also is
+      const toSettings = (): void => changePage({ kind: 'settings', tab: 'engines' })
+      return row(
+        <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line text-ink-3">
+          <Gauge size={12} aria-hidden="true" />
+        </span>,
+        `engine · ${item.engine} ${item.latest}`,
+        <>{item.voice}</>,
+        <Act onClick={toSettings}>Update ›</Act>,
         toSettings,
       )
     }
@@ -1569,7 +1626,7 @@ function InboxRow({
                         <button
                           type="button"
                           onClick={() => changePage({ ...p, from: origin })}
-                          className={`min-w-0 truncate text-left hover:text-terracotta ${excluded.has(t.key) ? 'text-ink-3 line-through decoration-ink-3/60' : 'text-ink'}`}
+                          className={`min-w-0 truncate text-left hover:text-terracotta-strong ${excluded.has(t.key) ? 'text-ink-3 line-through decoration-ink-3/60' : 'text-ink'}`}
                         >
                           {t.title}
                         </button>
@@ -1643,7 +1700,8 @@ function rowMark(i: InboxItem, byId: (id: string) => AgentView | undefined): Rea
   if (id && byId(id)) return byId(id)!.emoji
   if (isTaskRow(i)) return <Square size={11} className="text-ink-3" />
   if (i.kind === 'siloSummary' || i.kind === 'silo') return <SiloIcon size={12} className="text-ink-3" />
-  if (i.kind === 'accountLimit' || i.kind === 'engineCompat' || i.kind === 'engineUnwired') return <Gauge size={12} className="text-ink-3" />
+  if (i.kind === 'accountLimit' || i.kind === 'engineCompat' || i.kind === 'engineUnwired' || i.kind === 'engineUpdate')
+    return <Gauge size={12} className="text-ink-3" />
   return <AutomationIcon size={11} className="text-ink-3" />
 }
 
@@ -1734,7 +1792,11 @@ function Handoff({ handoff, stranded = null, onClear }: { handoff: PlanHandoff[]
             {h.open ? (
               <>
                 {' '}
-                <button type="button" onClick={() => changePage({ kind: 'agent', id: h.agentId })} className="font-medium text-terracotta hover:underline">
+                <button
+                  type="button"
+                  onClick={() => changePage({ kind: 'agent', id: h.agentId })}
+                  className="font-medium text-terracotta-strong hover:underline"
+                >
                   Open {handoff.find((x) => x.agentId === h.agentId)?.agentName} ›
                 </button>
               </>
@@ -1811,7 +1873,7 @@ function AmbientLine({ agents, lead }: { agents: readonly AgentView[]; lead: rea
             setOpen((v) => !v)
           }
         }}
-        className="cursor-pointer rounded-sm hover:text-terracotta focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
+        className="cursor-pointer rounded-sm hover:text-terracotta-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
       >
         {lines.map((l, i) => (
           <span key={l.account}>
@@ -1830,7 +1892,7 @@ function AmbientLine({ agents, lead }: { agents: readonly AgentView[]; lead: rea
   if (items.length === 0) return null
   const nameOf = (id: string): string | null => {
     const a = agents.find((x) => x.id === id)
-    return a ? agentName(a) : null
+    return a ? agentName(a) : (knownAgentName(agents, id) ?? null)
   }
   return (
     <div data-testid="home-ambient" className="border-t border-line/70 pt-4 text-[12px] leading-relaxed text-ink-3">
@@ -1859,7 +1921,7 @@ function AmbientLine({ agents, lead }: { agents: readonly AgentView[]; lead: rea
                 {accountLoadGroups(e, nameOf).map((g) => (
                   <li key={g.key} className="flex items-baseline gap-2">
                     {g.agentId ? (
-                      <button type="button" onClick={() => changePage({ kind: 'agent', id: g.agentId! })} className="text-ink hover:text-terracotta">
+                      <button type="button" onClick={() => changePage({ kind: 'agent', id: g.agentId! })} className="text-ink hover:text-terracotta-strong">
                         {g.label}
                       </button>
                     ) : (
@@ -1907,7 +1969,7 @@ function PlanGroupRow({
             {n}
           </span>
           <span className="min-w-0 flex-1">
-            <span className="line-clamp-2 max-w-[62ch] text-[14px] leading-snug text-ink group-hover/p:text-terracotta">{plan.title}</span>
+            <span className="line-clamp-2 max-w-[62ch] text-[14px] leading-snug text-ink group-hover/p:text-terracotta-strong">{plan.title}</span>
             {!open ? (
               <span className="mt-0.5 block max-w-[62ch] truncate font-mono text-[11px] text-ink-2">
                 {n === 1 ? 'yours: ' : 'next: '}
@@ -1931,7 +1993,7 @@ function PlanGroupRow({
                 <button
                   type="button"
                   onClick={() => changePage({ ...taskPageOf(t)!, from: origin })}
-                  className="min-w-0 flex-1 text-left text-[13.5px] leading-snug text-ink hover:text-terracotta"
+                  className="min-w-0 flex-1 text-left text-[13.5px] leading-snug text-ink hover:text-terracotta-strong"
                 >
                   <TaskWords itemKey={t.item.key}>{taskTitle(t)}</TaskWords>
                 </button>
@@ -1951,7 +2013,7 @@ function PlanGroupRow({
 // a refused gesture, under the row whose control caused it
 function RowError({ text }: { text: string }) {
   return (
-    <p role="alert" data-testid="needs-you-row-error" className="basis-full text-[12px] text-terracotta">
+    <p role="alert" data-testid="needs-you-row-error" className="basis-full text-[12px] text-terracotta-strong">
       {text.charAt(0).toUpperCase()}
       {text.slice(1)}
       {/[.!?]$/.test(text) ? '' : '.'}
@@ -1990,7 +2052,7 @@ function LooseTaskRow({
           <button
             type="button"
             onClick={() => changePage({ ...page, from: origin })}
-            className="min-w-0 flex-1 pt-[3px] text-left text-[14px] leading-snug text-ink hover:text-terracotta"
+            className="min-w-0 flex-1 pt-[3px] text-left text-[14px] leading-snug text-ink hover:text-terracotta-strong"
           >
             <TaskWords itemKey={item.item.key}>{taskTitle(item)}</TaskWords>
           </button>
@@ -2072,7 +2134,7 @@ function ComingToYou({ line, tasks, origin }: { line: TaskLineRow; tasks: readon
         <span className="min-w-0 flex-1">
           {taskLineWords(line)}
           {stuck > 0 ? (
-            <span data-testid="yours-coming-stuck" className="text-terracotta">
+            <span data-testid="yours-coming-stuck" className="text-terracotta-strong">
               {' '}
               · {stuck} untouched
             </span>
@@ -2091,8 +2153,8 @@ function ComingToYou({ line, tasks, origin }: { line: TaskLineRow; tasks: readon
                 }}
                 className="flex w-full min-w-0 items-baseline gap-3 py-1.5 text-left"
               >
-                <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink hover:text-terracotta">{t.title}</span>
-                <span title={t.says} className={`min-w-0 max-w-[55%] truncate font-mono text-[11px] ${t.stuck ? 'text-terracotta' : 'text-ink-3'}`}>
+                <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink hover:text-terracotta-strong">{t.title}</span>
+                <span title={t.says} className={`min-w-0 max-w-[55%] truncate font-mono text-[11px] ${t.stuck ? 'text-terracotta-strong' : 'text-ink-3'}`}>
                   {t.says}
                 </span>
               </button>
@@ -2194,7 +2256,11 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     }
   }, [scope, inboxTick])
 
+  // while the sheet that adds an app is open the board under it stands still:
+  // the submission it made is being decided right there, not a row to answer
+  const adding = useStore((s) => s.addingApp !== null)
   useEffect(() => {
+    if (adding) return
     let cancelled = false
     const load = (): void => {
       Promise.resolve(api.board())
@@ -2227,7 +2293,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
       cancelled = true
       clearInterval(t)
     }
-  }, [boardTick, siloTick, inboxTick])
+  }, [boardTick, siloTick, inboxTick, adding])
 
   const folder = scope?.folder
   const { agents, cards } = useMemo(() => {
@@ -2274,6 +2340,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
   // a `due` plan task (a gate, or a near date) waits in Needs you; routine
   // ones stay in their project's «yours to do» (lib/home.ts isWaiting)
   const waiting = inbox.filter(isWaiting)
+  const isOwnTask = (key: string): boolean => isYou(homeTasks.tasks.find((t) => t.key === key)?.owner ?? '')
   // the quiet task lines: Yours to do's and Working now's, never rows of their own
   // (an engine Silos only has to catch up with is no task: the quiet note beside the pulse)
   const todo = inbox.filter((i) => !isWaiting(i) && isTaskRow(i))
@@ -2294,7 +2361,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
           setStillStuck(null)
           if (p) changePage(p)
         }}
-        className="underline decoration-[var(--health-amber)]/40 underline-offset-2 hover:text-terracotta"
+        className="underline decoration-[var(--health-amber)]/40 underline-offset-2 hover:text-terracotta-strong"
       >
         on its page ›
       </button>
@@ -2323,14 +2390,14 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
   // before the first board answer nothing is asserted — «All quiet» was a
   // lie while loading, and a lie forever if the first read failed
   const sentence = inboxLoaded
-    ? headline({ inbox, working, agentName: (id) => agentName(byId(id)), now: nowTick, ago: (t, now) => `${relTime(t, now)}` })
+    ? headline({ inbox, working, agentName: (id) => nameById(agents, id), now: nowTick, ago: (t, now) => `${relTime(t, now)}` })
     : boardFailed
       ? 'The board couldn’t be read — retrying.'
       : 'Reading the board…'
-  // the pulse by priority: an install with no agent of its own says
-  // its one door — the same word as Welcome's button; after who needs you
-  // and who works comes what was decided without you, then «All quiet.»
-  // with what comes next — or alone when nothing does
+  // the pulse by priority: an install with no agent of its own says its one
+  // door — the same word as Welcome's button; after who needs you and who
+  // works comes what was decided without you, then «All quiet.» with what
+  // comes next — or alone when nothing does
   const noAgents = !allAgents.some((a) => a.id !== MASTER_ID && !a.archived)
   const quietPulse = inboxLoaded && sentence === 'All quiet.'
   const decidedPulse = !scope && quietPulse && since && since.decided.length > 0 ? since.decided : null
@@ -2338,7 +2405,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     const out: Array<{ at: number; what: string }> = []
     for (const [id, v] of Object.entries(autonomy)) {
       const t = v.next ? Date.parse(v.next) : NaN
-      if (Number.isFinite(t)) out.push({ at: t, what: `${agentName(agents.find((a) => a.id === id))}'s heartbeat` })
+      if (Number.isFinite(t)) out.push({ at: t, what: `${nameById(agents, id)}'s heartbeat` })
     }
     for (const a of allAutomations) {
       if (a.paused || a.id.startsWith('heartbeat-') || !a.nextRunAt) continue
@@ -2532,7 +2599,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
       const value = action === 'drop' ? (how.drop ?? how.done) : how.done
       // what a Drop leaves hanging, read BEFORE it (the dependents still open)
       const tv = homeTasks.tasks.find((x) => x.key === it.key)
-      const hangs = action === 'drop' && tv ? dropHangs(tv, homeTasks.tasks, (id) => byId(id)?.name) : null
+      const hangs = action === 'drop' && tv ? dropHangs(tv, homeTasks.tasks, (id) => knownAgentName(agents, id)) : null
       let r: { nowReady?: Parameters<typeof handoffOf>[0] }
       // the state the ROW was composed with: what the owner saw, so
       // the server says «it changed» — never the tasks reading, which may not
@@ -2545,7 +2612,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
             : await api.silos.setField(it.silo, { key: it.key, field: how.field, value })
         markTaskSeen(it.key, String(value)) // the owner's own Done is not news to the owner
       }
-      setHandoff(handoffOf(r.nowReady ?? [], (id) => agentName(byId(id))))
+      setHandoff(handoffOf(r.nowReady ?? [], (id) => nameById(agents, id)))
       const first = hangs?.tasks[0]
       setStranded(
         hangs && first
@@ -2621,7 +2688,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     setRowError(null)
     try {
       const r = await act(item.item.key, 'approve', { asked: tv ? paintedAsked(tv) : '' })
-      setHandoff(handoffOf(r.nowReady ?? [], (id) => agentName(byId(id))))
+      setHandoff(handoffOf(r.nowReady ?? [], (id) => nameById(agents, id)))
       setBoardTick((n) => n + 1)
       return true
     } catch (e) {
@@ -2691,7 +2758,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
   // the sheet's one line says every count the sheet holds — your tasks, the
   // ones waiting on you to start their agent, the ones coming to you — and
   // your tasks that wait in Needs you instead (the same «yours» Tasks counts)
-  const dueMine = waiting.filter(isTaskRow).length
+  const dueMine = waiting.filter((i) => !holdsSomeoneUp(i, isOwnTask)).length
   const lineCount = (rs: readonly TaskLineRow[]): number => rs.reduce((n, r) => n + r.count, 0)
   const yoursAlso = [
     lineCount(waitsStart) > 0 ? `${lineCount(waitsStart)} waiting for you to start ${lineCount(waitsStart) === 1 ? 'its' : 'their'} agent` : '',
@@ -2806,7 +2873,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
   const holdText = (i: InboxItem): ReactNode => {
     if (isTaskRow(i)) {
       const tv = taskViewOf(i.item.key)
-      const ask = tv && byId(tv.owner) ? askWords(tv, agentName(byId(tv.owner)), i.item.text) : null
+      const ask = tv && byId(tv.owner) ? askWords(tv, nameById(agents, tv.owner), i.item.text) : null
       if (ask) return <span data-testid="tile-ask">{ask.text}</span>
       return (
         <>
@@ -2829,7 +2896,10 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     return Number.isNaN(d.getTime()) ? due : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
   }
   const ownTasks = planGroups.flatMap((g) => g.plan.tasks)
-  const list = homeList<InboxItem>(waiting, ownTasks, (i) => cardOf(i) !== null)
+  // a task of yours that leads because of a gate or a near date: drawn
+  // first, called «yours» — and counted so (lib/home.ts holdsSomeoneUp)
+  const ownLead = (i: InboxItem): boolean => isWaiting(i) && !holdsSomeoneUp(i, isOwnTask)
+  const list = homeList<InboxItem>(waiting, ownTasks, (i) => cardOf(i) !== null, HOME_LIST_MAX, ownLead)
   const errorUnder = (key: string): ReactNode => (rowError?.key === key ? <RowError text={rowError.text} /> : null)
   const listRows = list.rows.map(({ item: i, holds, card }) => {
     const when = i.at > 0 ? relTime(i.at, nowTick) : null
@@ -2853,7 +2923,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
       }
       // a task of yours that leads because of a gate or a near date: yours,
       // with its project — its text already says why it is in front
-      const own = isTaskRow(i) && isYou(taskViewOf(i.item.key)?.owner ?? '')
+      const own = ownLead(i)
       const ownWhere = own && !scope ? projectName(folderOfRow(i, agents)) : null
       return (
         <ListRow
@@ -2898,12 +2968,12 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     list.hiddenHolds > 0 || yoursRest ? (
       <p data-testid="needs-you-foot" className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-3 text-[13.5px] text-ink-2">
         {list.hiddenHolds > 0 ? (
-          <button type="button" data-testid="needs-you-more" onClick={openNeedsYou} className="min-h-9 hover:text-terracotta">
+          <button type="button" data-testid="needs-you-more" onClick={openNeedsYou} className="min-h-9 hover:text-terracotta-strong">
             {list.hiddenHolds} more holding someone up ›
           </button>
         ) : null}
         {yoursRest ? (
-          <button type="button" data-testid="yours-more" onClick={() => setSheet('yours')} className="min-h-9 hover:text-terracotta">
+          <button type="button" data-testid="yours-more" onClick={() => setSheet('yours')} className="min-h-9 hover:text-terracotta-strong">
             {yoursRest} ›
           </button>
         ) : null}
@@ -2915,8 +2985,8 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
   const listSummary = (
     <>
       {list.holds > 0 ? (
-        <button type="button" data-testid="needs-you-all" onClick={openNeedsYou} className="hover:text-terracotta">
-          {list.holds} {list.holds === 1 ? 'holds' : 'hold'} someone up
+        <button type="button" data-testid="needs-you-all" onClick={openNeedsYou} className="hover:text-terracotta-strong">
+          {holdsWords(list.holds)}
         </button>
       ) : null}
       {list.holds > 0 && list.yours > 0 ? (
@@ -2926,7 +2996,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
         </span>
       ) : null}
       {list.yours > 0 ? (
-        <button type="button" data-testid="yours-all" onClick={() => setSheet('yours')} className="hover:text-terracotta">
+        <button type="button" data-testid="yours-all" onClick={() => setSheet('yours')} className="hover:text-terracotta-strong">
           {list.yours} {list.yours === 1 ? 'is' : 'are'} your own
         </button>
       ) : null}
@@ -2955,18 +3025,33 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
     (workingSheet && !pulseWorks) || hasDone ? (
       <p data-testid="pulse-doors" className="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-ink-2">
         {workingSheet && !pulseWorks ? (
-          <button type="button" data-testid="working-now-door" onClick={() => setSheet('working')} className="min-h-8 text-left hover:text-terracotta">
+          <button type="button" data-testid="working-now-door" onClick={() => setSheet('working')} className="min-h-8 text-left hover:text-terracotta-strong">
             {workingWords} ›
           </button>
         ) : null}
         {hasDone ? (
-          <button type="button" data-testid="today-done" onClick={() => setSheet('digest')} className="min-h-8 text-left hover:text-terracotta">
+          <button type="button" data-testid="today-done" onClick={() => setSheet('digest')} className="min-h-8 text-left hover:text-terracotta-strong">
             {finished.length > 0 ? `${finished.length} ${finished.length === 1 ? 'conversation' : 'conversations'} finished today` : 'While you were away'}
             {!scope && digest && finished.length > 0 ? <span className="text-ink-3"> · while you were away</span> : null} ›
           </button>
         ) : null}
       </p>
     ) : null
+  const needsZone = (
+    <>
+      {needsList}
+      {!sheet ? (
+        <Handoff
+          handoff={handoff}
+          stranded={stranded}
+          onClear={() => {
+            setHandoff([])
+            setStranded(null)
+          }}
+        />
+      ) : null}
+    </>
+  )
   const today = new Date(nowTick)
   const dateLabel = today.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
   const shortDateLabel = today.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
@@ -2981,7 +3066,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
             edge (px-4 / sm:px-5, PageHeader's), so going Home ⇄ Tasks ⇄ Map
             the first word never jumps; and its one row of doors (the lenses,
             silos ›) is pinned right, never pushed by the date before it. */}
-        <div className="flex max-w-[76rem] flex-col gap-7 px-4 pb-12 pt-5 sm:px-5">
+        <div className={`flex flex-col gap-7 px-4 pb-12 pt-5 sm:px-5 ${scope ? 'max-w-[76rem]' : 'max-w-[84rem] lg:px-11 lg:pt-7'}`}>
           {/* the date line, with the lenses — mono, the log's own voice.
               The Map's views are lenses, not rail doors: this line and ⌘K are how they are
               reached — one line, one family (the Board's word left it
@@ -3010,7 +3095,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                       type="button"
                       data-testid="engine-ahead"
                       title={[engineHead(e), e.message].filter(Boolean).join('\n')}
-                      onClick={() => changePage({ kind: 'settings', tab: 'engines' })}
+                      onClick={() => changePage({ kind: 'settings', tab: 'engines', section: subsectionId(e.name) })}
                       className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5 text-[11.5px] text-ink-2 hover:border-ink-3 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-terracotta md:ml-3"
                     >
                       <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--health-amber)]" />
@@ -3041,7 +3126,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                       a view that exists is reachable by name) — org appears only
                       while a reporting silo is active */}
                   {mapViewsFor(silos).map((v) => (
-                    <button key={v.id} type="button" title={v.about} onClick={() => changePage(mapPageOf(v))} className="hover:text-terracotta">
+                    <button key={v.id} type="button" title={v.about} onClick={() => changePage(mapPageOf(v))} className="hover:text-terracotta-strong">
                       {v.word}
                     </button>
                   ))}
@@ -3052,7 +3137,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 <button
                   type="button"
                   onClick={() => changePage({ kind: 'settings', tab: 'silos' })}
-                  className={`${aheadEngines(inbox).length > 0 ? 'ml-3' : 'ml-auto'} shrink-0 hover:text-terracotta md:ml-1`}
+                  className={`${aheadEngines(inbox).length > 0 ? 'ml-3' : 'ml-auto'} shrink-0 hover:text-terracotta-strong md:ml-1`}
                   data-testid="home-silos-door"
                 >
                   silos ›
@@ -3068,18 +3153,18 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                   type="button"
                   data-testid="pulse-create"
                   onClick={() => useStore.getState().setModal('create')}
-                  className="text-left hover:text-terracotta"
+                  className="text-left hover:text-terracotta-strong"
                 >
                   Create your first agent ›
                 </button>
               ) : decidedPulse ? (
-                <button type="button" data-testid="pulse-decided" onClick={() => setSheet('since')} className="text-left hover:text-terracotta">
+                <button type="button" data-testid="pulse-decided" onClick={() => setSheet('since')} className="text-left hover:text-terracotta-strong">
                   {new Set(decidedPulse.map((c) => c.by)).size === 1
-                    ? `${agentName(byId(decidedPulse[0]!.by))} decided something ›`
+                    ? `${nameById(agents, decidedPulse[0]!.by)} decided something ›`
                     : `${new Set(decidedPulse.map((c) => c.by)).size} agents decided something ›`}
                 </button>
               ) : pulseWorks ? (
-                <button type="button" data-testid="pulse-working" onClick={() => setSheet('working')} className="text-left hover:text-terracotta">
+                <button type="button" data-testid="pulse-working" onClick={() => setSheet('working')} className="text-left hover:text-terracotta-strong">
                   {sentence}
                 </button>
               ) : (
@@ -3096,7 +3181,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 was decided without you — its door opens what was decided,
                 each with its Undo */}
             {!scope && since && sinceShows(since, nowTick) ? (
-              <SinceBand since={since} now={nowTick} nameOf={(id) => agentName(byId(id))} onOpen={() => setSheet('since')} />
+              <SinceBand since={since} now={nowTick} nameOf={(id) => nameById(agents, id)} onOpen={() => setSheet('since')} />
             ) : null}
             {/* records an uninstalled silo's producers keep writing — files no
                 surface shows, said beside the pulse (a fleet total: unscoped) */}
@@ -3107,7 +3192,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                     <span aria-hidden="true" className="inline-block h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full bg-[var(--health-amber)]" />
                     {/* the growth line's door: the Silos page
                         lists the uninstalled silo with what stayed and Reinstall… */}
-                    <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'silos' })} className="text-left hover:text-terracotta">
+                    <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'silos' })} className="text-left hover:text-terracotta-strong">
                       {g.text}
                     </button>
                   </li>
@@ -3121,34 +3206,20 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 account (global, so only the unscoped Home says it) */}
           </header>
 
-          {/* two zones: at a desk the ONE
-              list, wide, and a narrow column for what only time can say —
-              This week over This month and the fleet's line (Right now left
-              Home: the sidebar and the pulse read what is alive); on a phone
-              one column in the order of intent — the pulse, Needs you, This
-              week, This month, the fleet. Scoped (the project page) the list
-              alone, the week and month left to Usage and System (fleet
-              figures), and the project's own tiles below. */}
+          {/* two zones: at a desk the ONE list, wide, and a narrow column for
+              what only time can say — This week over This month and the
+              fleet's line; on a phone one column in the order of intent.
+              Scoped (the project page) the list alone, the week and month left
+              to Usage and System (fleet figures), and the project's own tiles
+              below. */}
           {!sheet && (inboxNotice || planNotice) ? (
-            <p role="alert" className="-mb-3 text-xs text-terracotta">
+            <p role="alert" className="-mb-3 text-xs text-terracotta-strong">
               {inboxNotice ?? planNotice}
             </p>
           ) : null}
           {!sheet ? stillStuckLine : null}
-          <div className={`flex flex-col gap-10 ${scope ? '' : 'xl:grid xl:grid-cols-[minmax(0,1fr)_21.5rem] xl:items-start xl:gap-12'}`}>
-            <div className="flex min-w-0 flex-col">
-              {needsList}
-              {!sheet ? (
-                <Handoff
-                  handoff={handoff}
-                  stranded={stranded}
-                  onClear={() => {
-                    setHandoff([])
-                    setStranded(null)
-                  }}
-                />
-              ) : null}
-            </div>
+          <div className={scope ? 'flex flex-col gap-10' : 'flex flex-col gap-10 xl:grid xl:grid-cols-[minmax(0,1fr)_21.5rem] xl:items-start xl:gap-12'}>
+            <div className="flex min-w-0 flex-col">{needsZone}</div>
             {!scope ? (
               <div className="grid min-w-0 gap-10 md:grid-cols-2 md:gap-8 xl:flex xl:flex-col xl:gap-10">
                 <ThisWeek />
@@ -3192,7 +3263,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
         <Sheet
           testId="sheet-needs-you"
           title="Needs you"
-          sub={waiting.length === 0 ? 'Nothing needs you.' : `${waiting.length} stopping work until you act`}
+          sub={waiting.length === 0 ? 'Nothing needs you.' : needsYouWords(list.holds, waiting.length - list.holds)}
           onClose={() => {
             releaseHold(inboxHoldId('needs-you', folder))
             closeHomeSheet()
@@ -3228,7 +3299,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
               )}
             />
           </section>
-          {inboxNotice ? <p className="mt-1 text-xs text-terracotta">{inboxNotice}</p> : null}
+          {inboxNotice ? <p className="mt-1 text-xs text-terracotta-strong">{inboxNotice}</p> : null}
           {stillStuckLine}
           <Handoff
             handoff={handoff}
@@ -3259,7 +3330,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                     type="button"
                     data-testid="yours-in-needs-you"
                     onClick={() => setSheet('needs-you')}
-                    className="underline-offset-2 hover:text-terracotta hover:underline"
+                    className="underline-offset-2 hover:text-terracotta-strong hover:underline"
                   >
                     {dueMine} more {dueMine === 1 ? 'is' : 'are'} in Needs you ›
                   </button>
@@ -3270,7 +3341,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 type="button"
                 data-testid="yours-in-tasks"
                 onClick={() => changePage({ kind: 'tasks', view: 'mine', layout: 'list', ...(folder ? { project: [folder] } : {}) })}
-                className="underline-offset-2 hover:text-terracotta hover:underline"
+                className="underline-offset-2 hover:text-terracotta-strong hover:underline"
               >
                 as a list in Tasks ›
               </button>
@@ -3332,7 +3403,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                   <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center">
                     <span className="inline-block h-1.5 w-1.5 rounded-full border border-terracotta" />
                   </span>
-                  <span className="min-w-0 flex-1 text-[14px] text-ink group-hover/l:text-terracotta">{taskLineWords(r)}</span>
+                  <span className="min-w-0 flex-1 text-[14px] text-ink group-hover/l:text-terracotta-strong">{taskLineWords(r)}</span>
                 </button>
               ))}
               {comingToYou.map((r) => (
@@ -3340,7 +3411,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
               ))}
             </section>
           ) : null}
-          {planNotice ? <p className="mt-1 text-xs text-terracotta">{planNotice}</p> : null}
+          {planNotice ? <p className="mt-1 text-xs text-terracotta-strong">{planNotice}</p> : null}
           <Handoff
             handoff={handoff}
             stranded={stranded}
@@ -3375,7 +3446,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                   >
                     <Seal agent={w.agent} size="sm" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] text-ink group-hover/w:text-terracotta">{w.s.title}</span>
+                      <span className="block truncate text-[14px] text-ink group-hover/w:text-terracotta-strong">{w.s.title}</span>
                       <span className="block truncate font-mono text-[11px] text-ink-2">
                         {agentName(w.agent)} · {workingWord(b?.live ?? 0, b?.execution ?? null)}
                         {(() => {
@@ -3411,9 +3482,9 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                     >
                       <Seal agent={byId(c.agentId)} size="sm" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14px] text-ink group-hover/p:text-terracotta">{c.title}</span>
+                        <span className="block truncate text-[14px] text-ink group-hover/p:text-terracotta-strong">{c.title}</span>
                         <span className="block truncate font-mono text-[11px] text-ink-2">
-                          {agentName(byId(c.agentId))} · {waitingOnWords(c)}
+                          {nameById(agents, c.agentId)} · {waitingOnWords(c)}
                           {(() => {
                             const w = causeOf(sessionsByKey.get(`${c.folder}/${c.id}`))
                             return w !== null ? ` · ${w}` : ''
@@ -3438,7 +3509,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
               <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center">
                 <span className="inline-block h-1.5 w-1.5 rounded-full border border-ink-3" />
               </span>
-              <span className="min-w-0 flex-1 text-[14px] text-ink-2 group-hover/i:text-terracotta">{taskLineWords(idleLine)}</span>
+              <span className="min-w-0 flex-1 text-[14px] text-ink-2 group-hover/i:text-terracotta-strong">{taskLineWords(idleLine)}</span>
             </button>
           ) : null}
           {/* the door to the GLOBAL background view: work that hides inside
@@ -3460,7 +3531,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center">
                   <span className="inline-block h-1.5 w-1.5 rounded-full bg-ink-3 dot-blink" />
                 </span>
-                <span className="min-w-0 flex-1 text-[14px] text-ink-2 group-hover/bg:text-terracotta">
+                <span className="min-w-0 flex-1 text-[14px] text-ink-2 group-hover/bg:text-terracotta-strong">
                   {nBg === 1 ? '1 subagent at work' : `${nBg} subagents at work`} inside these conversations — see them all ›
                 </span>
               </button>
@@ -3493,7 +3564,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                     <span aria-hidden="true" className="w-5 text-center">
                       {q.emoji}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[14px] text-ink group-hover/q:text-terracotta">{q.label}</span>
+                    <span className="min-w-0 flex-1 truncate text-[14px] text-ink group-hover/q:text-terracotta-strong">{q.label}</span>
                     {q.at ? <span className="shrink-0 font-mono text-[11px] text-ink-3">{relTime(q.at, nowTick)}</span> : null}
                   </button>
                 </li>
@@ -3517,7 +3588,7 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                 closeHomeSheet()
                 void digestSeen(digest)
               }}
-              nameOf={(id, fallback) => byId(id)?.name ?? fallback}
+              nameOf={(id, fallback) => knownAgentName(agents, id) ?? fallback}
             />
           ) : null}
           {/* the digest says the day in a paragraph; this is that day as a
@@ -3538,9 +3609,9 @@ export function HomePage({ scope, after }: { scope?: { folder: string }; after?:
                     >
                       <Seal agent={byId(c.agentId)} size="sm" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14px] text-ink group-hover/d:text-terracotta">{c.title}</span>
+                        <span className="block truncate text-[14px] text-ink group-hover/d:text-terracotta-strong">{c.title}</span>
                         <span className="block truncate font-mono text-[11px] text-ink-2">
-                          {agentName(byId(c.agentId))}
+                          {nameById(agents, c.agentId)}
                           {(() => {
                             const w = causeOf(sessionsByKey.get(`${c.folder}/${c.id}`))
                             return w !== null ? ` · ${w}` : ''

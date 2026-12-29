@@ -265,6 +265,7 @@ export class HeartbeatRuns extends ResidentPart {
       decided: facts?.decided ?? [],
       owner: facts?.owner ?? [],
       asks: facts?.asks ?? [],
+      answers: facts?.answers ?? [],
       lastListed: lastListedOf(runs),
       considered,
     })

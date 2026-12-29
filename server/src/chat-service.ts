@@ -12,18 +12,20 @@ import { consumeContextNews, contextNewsPath, readContextNews, THREAD_ID_RE } fr
 import { makeThreadIdOf, type ThreadIdOf } from './task-threads.js'
 import { territoriesOf } from './territory.js'
 import type { ConversationRef } from './harnesses/contract.js'
+import { carryModel, resolveRunsOn, type LostChoice, type RunsOn, type RunsOnLevel } from './runs-on.js'
 import { FallbackTracker, looksLikeRateLimit, type FallbackState } from './fallback.js'
 import { EngineRefusedError } from './harness-run.js'
-import { providerPrices, type ProvidersStore, type ResolvedProvider } from './providers-store.js'
+import { providerPrices, providerRefusal, type ProvidersStore, type ResolvedProvider } from './providers-store.js'
 import { switchFor } from './platform-settings.js'
-import { resolveCascade, type CockpitOverrides } from './cockpit.js'
+import { narrowerPermissionMode, readsConversationPrefs, resolveCascade, type CockpitOverrides, type CockpitPermissionMode } from './cockpit.js'
+import type { ConsoleGate } from './console-handover.js'
 import type { ConversationPrefsStore } from './conversation-prefs.js'
 import type { ModelCatalog } from './model-catalog.js'
 import type { VaultStore } from './vault-store.js'
 import type { AgentStateStore } from './agent-state.js'
 import type { FenceOverlay } from './territory.js'
 import { fallbackFirst, harnessById, harnessOf, nonFallbackFirst, registeredHarnesses, registryGeneration } from './harnesses/registry.js'
-import type { ChatTurnHooks, HarnessId, HeadlessContext, HeadlessEngine } from './harnesses/contract.js'
+import type { ChatTurnHooks, Harness, HarnessId, HeadlessContext, HeadlessEngine } from './harnesses/contract.js'
 import { missionHeader } from './mission.js'
 import { LiveTurns, type TurnDeclaration } from './live-turns.js'
 import type { MessageReads, ServedBy } from './message-reads.js'
@@ -176,13 +178,14 @@ export class ChatService extends EventEmitter {
   // ChatDeps.headless override), in registration order. ChatService routes by
   // harness and keeps the provider/fallback/append bookkeeping.
   private engines = new Map<HarnessId, HeadlessEngine>()
-  // the RESUMED sessions a turn of this service is running right now — every
-  // turn (the chat route's, the resident's task wakes and message turns)
-  // passes through send(), so this is the one honest answer to «is something
-  // writing this conversation?» before the harness lock throws its raw error
-  // A NEW session has no id until chat-init and can
-  // collide with nothing.
-  private liveResumes = new Map<string, { turnId: string; unattended: boolean }>()
+  private hooks!: ChatTurnHooks
+  // the conversations a turn of this service holds right now, waiting for its
+  // engine included — every turn (the chat route's, the resident's task wakes
+  // and message turns) passes through send(), so this is the one honest answer
+  // to «is something writing this conversation?». A turn holds the one it
+  // started from and, from its chat-init on, the one it became (a new
+  // conversation, a fork, an engine's own id): becameLive.
+  private liveTurnsOn = new Map<string, { turnId: string; unattended: boolean }>()
   // Providers v1 — simple fallback: in-memory state per agent (the active
   // fallback provider + until when). Switching is ALWAYS at a turn
   // boundary: this tracker is only consulted when STARTING a turn and only
@@ -196,7 +199,7 @@ export class ChatService extends EventEmitter {
   // the turn tokens this service mints (SILOS_TURN) — shared with the
   // server's classification of bearer writes and with the consoles
   readonly liveTurns: LiveTurns
-  // turnId → the provider the engine resolved for it (hooks.providerFor):
+  // turnId → the provider the engine resolved for it (hooks.runsOn):
   // what the turn REALLY ran on, fallback applied — its chat-done says
   // whether that provider prices (the spend cap's input)
   private turnProviders = new Map<string, ResolvedProvider | null>()
@@ -207,9 +210,10 @@ export class ChatService extends EventEmitter {
   constructor(private deps: ChatDeps) {
     super()
     this.liveTurns = deps.liveTurns ?? new LiveTurns()
-    const hooks: ChatTurnHooks = {
-      providerFor: (agent, pinnedId, turnId) => {
-        const r = this.providerForTurn(agent, pinnedId)
+    const hooks: ChatTurnHooks = (this.hooks = {
+      runsOn: (agent, levels, turnId) => {
+        const r = this.runsOnFor(agent, levels)
+        if (r.refusal) throw new Error(r.refusal) // before any engine launches: the turn ends with the reason
         if (turnId !== undefined) this.turnProviders.set(turnId, r.provider)
         return r
       },
@@ -218,6 +222,7 @@ export class ChatService extends EventEmitter {
       onErrorText: (agent, turn, text) => this.burnIfFallbackTextLimit(agent, turn, text),
       emit: (agentId, event) => {
         this.settleContextTurn(event)
+        if (event.ev === 'chat-init') this.becameLive(event.turnId, event.sessionId)
         this.emit('chat-event', { agentId, event })
       },
       // the turn's own status of its servers, kept (tool-health.ts) — a
@@ -229,7 +234,7 @@ export class ChatService extends EventEmitter {
           console.warn('tool-health: a reading was not kept:', err instanceof Error ? err.message : String(err))
         }
       },
-    }
+    })
     this.threadIdOf = deps.threadIdOf ?? makeThreadIdOf({ lineage: deps.lineage, metaById: () => null })
     for (const h of registeredHarnesses()) {
       // deps: this.deps itself — engines read its fields at use time (tests
@@ -241,54 +246,94 @@ export class ChatService extends EventEmitter {
     }
   }
 
+  /** The chat engine of a harness registered after this service was built. */
+  addEngine(h: Harness, options: unknown): void {
+    const engine = h.headless?.({ deps: this.deps, hooks: this.hooks, options }) ?? null
+    if (engine) this.engines.set(h.id, engine)
+  }
+  removeEngine(id: HarnessId): void {
+    this.engines.delete(id)
+  }
+
   // ---- Providers v1: per-turn resolution --------------------------------
 
-  // The EFFECTIVE provider for the turn about to start. The primary is the
-  // pinned one (a conversation's or a turn's `provider` override) or the
-  // agent's own; the agent's fallback only diverts turns whose primary IS
-  // the provider that hit the limit — a conversation pinned to another
-  // account keeps its account (switching is declared, never
-  // silent). An active fallback whose until hasn't passed, else the primary.
-  providerForTurn(agent: Agent, pinnedId?: string, now = new Date()): { provider: ResolvedProvider | null; onFallback: FallbackState | null } {
-    if (!this.deps.providers) return { provider: null, onFallback: null }
-    const primary = this.resolvePrimary(agent, pinnedId)
-    const fb = this.fallback.effective(agent.id, now)
-    if (fb && fb.from === (primary?.id ?? 'default')) {
-      const p = this.deps.providers.resolve(fb.providerId)
-      // The fallback provider could have been deleted while active — it's
-      // cleared and falls back to the primary, the turn never breaks.
-      if (p) return { provider: p, onFallback: fb }
-      this.fallback.clear(agent.id)
-    }
-    return { provider: primary, onFallback: null }
-  }
-
-  // A pinned provider that no longer exists (account dir removed, key
-  // deleted) falls back to the agent's own with ONE warning per id — the
-  // same tolerance-on-read as ProvidersStore.resolveForAgent.
-  private unknownPins = new Set<string>()
-  private resolvePrimary(agent: Agent, pinnedId: string | undefined): ResolvedProvider | null {
-    const providers = this.deps.providers!
-    if (pinnedId !== undefined) {
-      const p = providers.resolve(pinnedId)
-      if (p) return p
-      const key = `${agent.id}:${pinnedId}`
-      if (!this.unknownPins.has(key)) {
-        this.unknownPins.add(key)
-        console.warn(`chat-service: provider '${pinnedId}' pinned on a conversation of ${agent.id} is unknown — using the agent's own`)
+  // What the turn about to start runs on: provider and model together, by the
+  // one resolver (runs-on.ts). The primary is the narrowest level's provider
+  // that still exists (the turn's pin › the conversation's › the agent's
+  // own); the agent's fallback only diverts turns whose primary IS the
+  // provider that hit the limit — a conversation pinned to another account
+  // keeps its account (switching is declared, never silent).
+  runsOnFor(
+    agent: Agent,
+    levels: { turn?: RunsOnLevel | null; conversation?: RunsOnLevel | null } = {},
+    now = new Date(),
+  ): RunsOn & { onFallback: FallbackState | null } {
+    const providers = this.deps.providers
+    let onFallback: FallbackState | null = null
+    const r = resolveRunsOn([levels.turn, levels.conversation, agent], providers ? (id) => providers.resolve(id) : null, (chosen) => {
+      const fb = this.fallback.effective(agent.id, now)
+      if (!fb || fb.from !== chosen.id) return null
+      const p = providers?.resolve(fb.providerId) ?? null
+      // The fallback provider could have been deleted, or lost its key, while
+      // active — it's cleared and falls back to the primary, the turn never breaks.
+      if (p && providerRefusal(p) === null) {
+        onFallback = fb
+        return p
       }
-    }
-    return providers.resolveForAgent(agent.id, agent.provider)
+      this.fallback.clear(agent.id)
+      return null
+    })
+    if (r.lost?.why === 'provider-gone') this.warnGone(agent.id, r.lost.provider)
+    return { ...r, onFallback }
   }
 
-  // The provider a CONSOLE spawn must honor — the same cascade as a chat
-  // turn (an explicit pick for a NEW console → the conversation's pin → the
-  // agent's own, with the agent's fallback applied), minus the turn level.
-  consoleProviderFor(agentId: string, cwd: string, sessionId?: string, pick?: string): ResolvedProvider | null {
+  // ONE warning per agent and id
+  private goneWarned = new Set<string>()
+  private warnGone(agentId: string, providerId: string): void {
+    const key = `${agentId}:${providerId}`
+    if (this.goneWarned.has(key)) return
+    this.goneWarned.add(key)
+    console.warn(`chat-service: provider '${providerId}' chosen for ${agentId} no longer exists — what it ran is dropped with it`)
+  }
+
+  providerForTurn(agent: Agent, pinnedId?: string, now = new Date()): { provider: ResolvedProvider | null; onFallback: FallbackState | null } {
+    const { provider, onFallback } = this.runsOnFor(agent, { turn: pinnedId !== undefined ? { provider: pinnedId } : null }, now)
+    return { provider, onFallback }
+  }
+
+  // What a CONSOLE spawn must honor — the same resolution as a chat turn (an
+  // explicit pick for a NEW console → the conversation's pin → the agent's
+  // own, with the agent's fallback applied). null: no such agent. Throws for
+  // a provider that can run nothing: the open is refused with the reason.
+  consoleRunsOn(agentId: string, cwd: string, sessionId?: string, pick?: RunsOnLevel): (RunsOn & { onFallback: FallbackState | null }) | null {
+    const r = this.consoleReading(agentId, cwd, sessionId, pick)
+    if (r?.refusal) throw new Error(r.refusal)
+    return r
+  }
+
+  // The same answer as a reading, for a console that already runs (Usage's
+  // windows, a model pushed to it): nothing is launched, nothing is refused.
+  consoleReading(agentId: string, cwd: string, sessionId?: string, pick?: RunsOnLevel): (RunsOn & { onFallback: FallbackState | null }) | null {
     const agent = this.deps.registry.get(agentId)
     if (!agent) return null
-    const conv = sessionId && this.deps.convPrefs ? this.deps.convPrefs.get(mungePath(cwd), sessionId) : null
-    return this.providerForTurn(agent, pick ?? conv?.provider).provider
+    const conversation = sessionId ? this.deps.convPrefs?.get(mungePath(cwd), sessionId) : null
+    return this.runsOnFor(agent, { turn: pick ?? null, conversation: conversation ?? null })
+  }
+
+  consoleProviderFor(agentId: string, cwd: string, sessionId?: string, pick?: string): ResolvedProvider | null {
+    return this.consoleRunsOn(agentId, cwd, sessionId, pick !== undefined ? { provider: pick } : undefined)?.provider ?? null
+  }
+
+  consoleProviderOf(agentId: string, cwd: string, sessionId?: string, pick?: string): ResolvedProvider | null {
+    return this.consoleReading(agentId, cwd, sessionId, pick !== undefined ? { provider: pick } : undefined)?.provider ?? null
+  }
+
+  /** The stored choice this conversation (or, with none, a new one of the
+   *  agent) can no longer run — what the column's alert says. */
+  lostChoiceOf(agentId: string, conv?: { folder: string; sessionId: string }): LostChoice | null {
+    const agent = this.deps.registry.get(agentId)
+    if (!agent) return null
+    return this.runsOnFor(agent, { conversation: conv ? (this.deps.convPrefs?.get(conv.folder, conv.sessionId) ?? null) : null }).lost
   }
 
   // An agent's current fallback state (the "on fallback · resumes HH:MM"
@@ -334,6 +379,21 @@ export class ChatService extends EventEmitter {
     return this.rateLimits.get(providerId) ?? null
   }
 
+  // The gate every turn on an existing session enters (console-handover.ts):
+  // set by buildServer, where the terminals and the threads are known.
+  private consoleGate: ConsoleGate | null = null
+  useConsoleGate(gate: ConsoleGate): void {
+    this.consoleGate = gate
+  }
+
+  /** The permission mode a turn runs with, by the same cascade as its engine —
+   *  what a pending resume keeps as its ceiling. */
+  permissionModeFor(input: Pick<ChatSendInput, 'agentId' | 'cwd' | 'resume' | 'overrides' | 'unattended' | 'turn'>): CockpitPermissionMode {
+    const cwd = this.deps.registry.get(input.agentId)?.folder ?? input.cwd
+    const conv = input.resume && cwd !== undefined && readsConversationPrefs(input) ? this.deps.convPrefs?.get(mungePath(cwd), input.resume.sessionId) : null
+    return resolveCascade({}, conv, input.overrides).permissionMode
+  }
+
   async *send(input: {
     turnId: string
     agentId: string
@@ -351,8 +411,10 @@ export class ChatService extends EventEmitter {
     // Arrive ALREADY validated by the route (validateTurnOverrides).
     overrides?: CockpitOverrides
     // EXPLICIT marker for an unattended run — the resident passes it on
-    // ALL its sends (runs, keep threads, retries). With it, the cascade's
-    // conversation level is ignored. `isolation` is never overloaded as a
+    // ALL its sends (runs, keep threads, retries). It says nobody is
+    // watching, not whose settings apply: the cascade's conversation level
+    // is ignored for a run or a wake, never for the owner's own turn resent
+    // (readsConversationPrefs). `isolation` is never overloaded as a
     // proxy for this: with inheritHooks:true the resident sends isolation
     // as undefined, and using it as a proxy let the thread's prefs slip through.
     unattended?: boolean
@@ -362,6 +424,13 @@ export class ChatService extends EventEmitter {
     // bearer request. Omitted: a chat turn — and an `unattended` send MUST
     // name its class («attended» is a class, never a default, G2).
     turn?: TurnDeclaration
+    // A turn RESENT (at a limit's reset, or on the fallback): the mode the
+    // original ran with — it never runs with broader permissions than that.
+    permissionCeiling?: CockpitPermissionMode
+    // The Usage window's id when it is not the turn's: a fallback retry goes
+    // on under the SAME turnId (the client follows one turn) but is a second
+    // window, on another provider.
+    windowId?: string
     // SET BY send() ITSELF — the turn token the engine exports as
     // SILOS_TURN; whatever a caller puts here is overwritten
     turnToken?: string
@@ -378,28 +447,36 @@ export class ChatService extends EventEmitter {
     // automation's runsOn uses — so both engines honor it and the agent's
     // fallback chain still applies to the effective provider
     const switched = this.unattendedProviderFor(agent, input)
-    if (switched !== null) input = { ...input, overrides: { ...(input.overrides ?? {}), provider: switched } }
+    if (switched !== null) {
+      // a model the turn names without a provider was chosen for the agent's
+      // own: it rides only if the switch's provider runs it too
+      const { model, ...rest } = input.overrides ?? {}
+      const from = this.deps.providers?.resolve(agent.provider),
+        on = this.deps.providers?.resolve(switched)
+      const rides = model !== undefined && from && on && carryModel(model, from, on) !== null
+      input = { ...input, overrides: { ...rest, ...(rides ? { model } : {}), provider: switched } }
+    }
+    if (input.permissionCeiling !== undefined) {
+      const mode = this.permissionModeFor(input)
+      const capped = narrowerPermissionMode(mode, input.permissionCeiling)
+      if (capped !== mode) input = { ...input, overrides: { ...(input.overrides ?? {}), permissionMode: capped } }
+    }
     const resumeId = input.resume?.sessionId
+    const windowId = input.windowId ?? input.turnId
+    // one turn per session, held from HERE — before the awaits below, which
+    // come ahead of the engine's own lock
+    if (resumeId !== undefined && this.liveTurnsOn.has(resumeId)) throw new Error('a turn is already in progress for this session')
     const declared = input.turn ?? (input.unattended === true ? null : { class: 'chat' as const })
     if (declared === null) throw new Error('an unattended turn must declare its class (turn.class) — attended is never a default')
-    // the turn token: minted for EVERY turn, bound to its session at
-    // chat-init (a resume already knows it; a fork's is the new branch)
-    const turnToken = this.liveTurns.mintTurn({
-      agentId: agent.id,
-      turnId: input.turnId,
-      turn: declared,
-      unattended: input.unattended === true,
-      ...(resumeId !== undefined && input.resume?.mode === 'append' ? { sessionId: resumeId } : {}),
-    })
-    if (resumeId !== undefined) this.liveResumes.set(resumeId, { turnId: input.turnId, unattended: input.unattended === true })
+    let turnToken = ''
+    if (resumeId !== undefined) this.liveTurnsOn.set(resumeId, { turnId: input.turnId, unattended: input.unattended === true })
     let produced = false,
       done = false,
       failed = false
     let doneSubtype: string | null = null,
       opened = false
-    // a NEW conversation's id is known only at chat-init: the turn is live on
-    // it from then on (liveOn — what lets the owner steer a first turn too)
-    let bornLive: string | null = null
+    this.running.set(input.turnId, { unattended: input.unattended === true })
+    this.starting.add(input.turnId)
     try {
       // an engine older than Silos needs never runs the turn:
       // refused like a missing engine, in the verdict's one line — inside
@@ -409,13 +486,29 @@ export class ChatService extends EventEmitter {
         const refused = await this.deps.compatGate(h.id)
         if (refused) throw new EngineRefusedError(refused, h.id)
       }
+      // one engine process per session: the thread's console yields to the
+      // owner's chat turn, or this turn does not start (console-handover.ts)
+      if (this.consoleGate && resumeId !== undefined) await this.consoleGate.enter(resumeId, { ownerTurn: declared.class === 'chat' })
+      this.starting.delete(input.turnId)
+      // cancelled before its engine had it, or a resend no longer wanted: it never starts
+      if (this.cancelledTurns.has(input.turnId) || this.resendable.get(input.turnId)?.stopped()) {
+        yield { ev: 'chat-done', turnId: input.turnId, subtype: 'cancelled', costUsd: null }
+        return
+      }
+      // the turn token: minted for EVERY turn that starts (one a gate held
+      // back is not a turn: nothing counts it), bound to its session at
+      // chat-init (a resume already knows it; a fork's is the new branch)
+      turnToken = this.liveTurns.mintTurn({
+        agentId: agent.id,
+        turnId: input.turnId,
+        turn: declared,
+        unattended: input.unattended === true,
+        ...(resumeId !== undefined && input.resume?.mode === 'append' ? { sessionId: resumeId } : {}),
+      })
       for await (const ev of engine.send(agent, { ...input, turnToken })) {
         if (ev.ev === 'chat-init' && ev.turnId === input.turnId) {
+          this.becameLive(input.turnId, ev.sessionId) // an engine that yields without emitting
           this.liveTurns.bindSession(turnToken, ev.sessionId)
-          if (resumeId === undefined && bornLive === null && !this.liveResumes.has(ev.sessionId)) {
-            bornLive = ev.sessionId
-            this.liveResumes.set(ev.sessionId, { turnId: input.turnId, unattended: input.unattended === true })
-          }
           if (input.unattended === true) {
             if (switched !== null) this.unattendedOn.set(ev.sessionId, switched)
             else this.unattendedOn.delete(ev.sessionId)
@@ -424,7 +517,7 @@ export class ChatService extends EventEmitter {
             opened = true
             try {
               this.deps.usage.turnOpened({
-                turnId: input.turnId,
+                turnId: windowId,
                 agentId: agent.id,
                 folder: ev.folder,
                 sessionId: ev.sessionId,
@@ -460,11 +553,12 @@ export class ChatService extends EventEmitter {
         const outcome =
           this.cancelledTurns.has(input.turnId) || doneSubtype === 'cancelled' ? 'cancelled' : !failed && doneSubtype === 'success' ? 'done' : 'failed'
         try {
-          this.deps.usage.turnClosed(input.turnId, outcome, done)
+          this.deps.usage.turnClosed(windowId, outcome, done)
         } catch (err) {
           console.warn('chat: closing the usage window failed —', err instanceof Error ? err.message : err)
         }
       }
+      this.starting.delete(input.turnId)
       this.cancelledTurns.delete(input.turnId)
       this.turnProviders.delete(input.turnId)
       // an unattended turn that ended WITH output marks what it was served
@@ -478,16 +572,26 @@ export class ChatService extends EventEmitter {
         }
       }
       this.liveTurns.drop(turnToken)
-      if (resumeId !== undefined && this.liveResumes.get(resumeId)?.turnId === input.turnId) this.liveResumes.delete(resumeId)
-      if (bornLive !== null && this.liveResumes.get(bornLive)?.turnId === input.turnId) this.liveResumes.delete(bornLive)
+      this.running.delete(input.turnId)
+      for (const [id, t] of this.liveTurnsOn) if (t.turnId === input.turnId) this.liveTurnsOn.delete(id)
     }
+  }
+
+  // turnId → a turn inside send()
+  private running = new Map<string, { unattended: boolean }>()
+
+  /** The engine named the conversation this turn writes: the turn is live on
+   *  it too, before anyone hears of it — never taken from a turn that holds it. */
+  private becameLive(turnId: string, sessionId: string): void {
+    const t = this.running.get(turnId)
+    if (t && !this.liveTurnsOn.has(sessionId)) this.liveTurnsOn.set(sessionId, { turnId, unattended: t.unattended })
   }
 
   // the turn this service is running on that session right now, or null —
   // what the chat route asks BEFORE handing a console over or colliding with
   // the harness lock (a wake turn's raw «a turn is already in progress»)
   liveOn(sessionId: string): { turnId: string; unattended: boolean } | null {
-    return this.liveResumes.get(sessionId) ?? null
+    return this.liveTurnsOn.get(sessionId) ?? null
   }
 
   private noteRateLimit(
@@ -526,15 +630,58 @@ export class ChatService extends EventEmitter {
     if (turn.onFallback && looksLikeRateLimit(errorText)) this.fallback.clear(agent.id)
   }
 
+  // The one rule for every resend (the fallback retry, a stored pending
+  // resume): a turn the person stopped is never sent again. Whoever may
+  // resend a turn opens it here BEFORE its first send and asks `stopped()`
+  // before sending or storing it again; cancel() marks it, whoever calls it
+  // and whatever the engine answers, and send() never starts a marked one.
+  // `onStop` runs at the stop itself (a stored promise goes then, not when
+  // the engine ends: a restart in between must not find it); `withdrawn`:
+  // the promise behind this resend is gone.
+  private resendable = new Map<string, { stopped: () => boolean; stop: () => void }>()
+  openResendable(turnId: string, o: { onStop?: () => void; withdrawn?: () => boolean } = {}): { stopped: () => boolean; close: () => void } {
+    let marked = false
+    const stopped = (): boolean => marked || o.withdrawn?.() === true
+    const stop = (): void => {
+      if (marked) return
+      marked = true
+      try {
+        o.onStop?.()
+      } catch (err) {
+        console.warn("chat: withdrawing a stopped turn's resend failed —", err instanceof Error ? err.message : err)
+      }
+    }
+    this.resendable.set(turnId, { stopped, stop })
+    return {
+      stopped,
+      close: () => {
+        this.resendable.delete(turnId)
+      },
+    }
+  }
+
+  /** The turn running on that session is not sent again, without cutting it
+   *  (its conversation was deleted while it works). */
+  dropResendOn(sessionId: string): void {
+    const live = this.liveOn(sessionId)
+    if (live) this.resendable.get(live.turnId)?.stop()
+  }
+
   // Non-fallback engines first, the fallback last (the long-standing order:
   // OpenCode, then Claude); the first that knew the turn answers.
   async cancel(turnId: string): Promise<boolean> {
+    // marked BEFORE the engine is asked: the turn may end while it answers
+    this.resendable.get(turnId)?.stop()
     for (const h of nonFallbackFirst(registeredHarnesses())) {
       const engine = this.engines.get(h.id)
       if (engine && (await engine.cancel(turnId))) {
         this.cancelledTurns.add(turnId)
         return true
       }
+    }
+    if (this.starting.has(turnId)) {
+      this.cancelledTurns.add(turnId)
+      return true
     }
     return false
   }
@@ -550,6 +697,9 @@ export class ChatService extends EventEmitter {
   // turns cancel() reached — their window closes `cancelled`, whatever
   // the engine's last word; dropped at the turn's end
   private cancelledTurns = new Set<string>()
+  // turns accepted but not yet with their engine (the compat gate, the
+  // console handover): alive, and cancellable
+  private starting = new Set<string>()
 
   // The engines in the order isInflight/isSessionActive have always asked:
   // the fallback (Claude) first, then the others in registration order.
@@ -572,15 +722,17 @@ export class ChatService extends EventEmitter {
   // it (no persisted-content heuristic is reliable here — a turn with
   // several tool calls can go minutes without persisting anything new).
   isInflight(turnId: string): boolean {
-    return this.fallbackFirst().some((e) => e.isInflight(turnId))
+    return this.starting.has(turnId) || this.fallbackFirst().some((e) => e.isInflight(turnId))
   }
 
-  // Whether a turn (interactive, resident, or mission) is currently WRITING
-  // this session's JSONL — the SDK appends by sessionId, tracked in
-  // activeSessions on resume. The trash route consults this: moving a file the
-  // running claude is appending to lets its next write (or shutdown line)
-  // recreate it at the old path (the SDK dual of the console-resurrection bug).
+  // Whether a turn (interactive, resident, or mission) is running on this
+  // conversation or waiting for its engine — under the one it started from
+  // and the one it became alike (liveTurnsOn), plus whatever an engine still
+  // holds. The trash route consults this: moving a file the running claude is
+  // appending to lets its next write (or shutdown line) recreate it at the
+  // old path (the SDK dual of the console-resurrection bug).
   isSessionActive(sessionId: string): boolean {
+    if (this.liveTurnsOn.has(sessionId)) return true
     return this.fallbackFirst().some((e) => e.isSessionActive(sessionId))
   }
 
@@ -647,16 +799,6 @@ export class ChatService extends EventEmitter {
   consolePermissionMode(cwd: string, sessionId?: string): string {
     const conv = sessionId && this.deps.convPrefs ? this.deps.convPrefs.get(mungePath(cwd), sessionId) : undefined
     return resolveCascade({}, conv, undefined).permissionMode
-  }
-
-  // The model a CONSOLE spawn must open on — the same cascade as a chat
-  // turn (the conversation's pin › the agent's own), minus the turn level.
-  // undefined when nobody opined: the CLI's default stands, never an id
-  // Silos invented.
-  consoleModel(agentId: string, cwd: string, sessionId?: string): string | undefined {
-    const agent = this.deps.registry.get(agentId)
-    const conv = sessionId && this.deps.convPrefs ? this.deps.convPrefs.get(mungePath(cwd), sessionId) : undefined
-    return resolveCascade({ ...(agent?.model ? { model: agent.model } : {}) }, conv, undefined).model
   }
 
   // The output style a CONSOLE spawn must carry — the same cascade as a

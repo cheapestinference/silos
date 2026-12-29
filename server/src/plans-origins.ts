@@ -20,7 +20,8 @@
 //
 // A ref absent from both registries is unknown until the stamper registers
 // it.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { dirname } from 'node:path'
 import { sealHooks } from './seal-hooks.js'
 
@@ -94,9 +95,7 @@ export class PlansOrigins {
     const text = `${JSON.stringify({ refs: this.load() }, null, 2)}\n`
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
     if (sealHooks().write?.(this.file, text) === true) return
-    const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, text, { mode: 0o600 })
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, text)
   }
 
   get(ref: string): Origin | null {

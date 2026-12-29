@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { backupCorruptJson } from './json-store.js'
 import { join } from 'node:path'
 
@@ -119,10 +120,7 @@ export class LineageStore {
   // past. A worktree counts as its project: the console's claude may have
   // entered one before the /clear, and keys follow the transcript there.
   continuationParentIdOf(childId: string): string | null {
-    for (const [child, parent] of Object.entries(this.read().parents)) {
-      if (keyId(child) === childId) return projectOf(keyFolder(child)) === projectOf(keyFolder(parent)) ? keyId(parent) : null
-    }
-    return null
+    return this.continuationParents().get(childId) ?? null
   }
 
   // The folder a session id was recorded under, on either side of a link.
@@ -165,9 +163,7 @@ export class LineageStore {
   }
 
   private write(s: Shape): void {
-    const tmp = this.file + '.tmp'
-    writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n')
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, JSON.stringify(s, null, 2) + '\n')
     this.cache = s
     this.rev++
   }
@@ -262,14 +258,18 @@ export class LineageStore {
   // unknown (not indexed) never wins; the key itself always competes, at
   // -Infinity when unknown. Ties keep the key. Bounded and cycle-safe.
   // tipOf ("last child wins") stays for absorbRotations' chaining.
-  recentTipOf(key: string, mtimeOf: (key: string) => number | null): string {
-    const parents = this.read().parents
-    const children = new Map<string, string[]>()
+  // parent key → its children, recorded and derived: kept while neither
+  // the records (rev) nor the index's derived map changed — a pass asks
+  // for the tip of every conversation.
+  private children: { rev: number; derived: ReadonlyMap<string, string> | null; map: Map<string, string[]> } | null = null
+  private childrenOf(parents: Record<string, string>, derived: ReadonlyMap<string, string> | null): Map<string, string[]> {
+    if (this.children && this.children.rev === this.rev && this.children.derived === derived) return this.children.map
+    const map = new Map<string, string[]>()
     const link = (child: string, parent: string): void => {
-      const list = children.get(parent)
+      const list = map.get(parent)
       if (list) {
         if (!list.includes(child)) list.push(child)
-      } else children.set(parent, [child])
+      } else map.set(parent, [child])
     }
     for (const [child, parent] of Object.entries(parents)) link(child, parent)
     // the continuations only a transcript names (a --resume twin's
@@ -277,7 +277,15 @@ export class LineageStore {
     // walk down from a thread's root stopped at the twin, and the console
     // refused the thread's real tip as «continues in a newer conversation»
     // while the web, which walks those links, sent the owner right back
-    for (const [child, parent] of this.derivedParents?.() ?? []) if (parents[child] === undefined) link(child, parent)
+    for (const [child, parent] of derived ?? []) if (parents[child] === undefined) link(child, parent)
+    this.children = { rev: this.rev, derived, map }
+    return map
+  }
+
+  recentTipOf(key: string, mtimeOf: (key: string) => number | null): string {
+    const parents = this.read().parents
+    const derived = this.derivedParents?.() ?? null
+    const children = this.childrenOf(parents, derived)
     let best = key
     let bestMtime = mtimeOf(key) ?? -Infinity
     const seen = new Set<string>([key])

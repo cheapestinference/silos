@@ -48,6 +48,9 @@
 //
 // Every submit, approval, rejection, update, uninstall and operator switch is
 // an event in silos/events.jsonl.
+import { createHash } from 'node:crypto'
+import { appsDialog, updateSummary } from '../apps/consent.js'
+import { isValidCron } from '../cron.js'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -57,7 +60,17 @@ import { MANIFEST_MAX_BYTES, SLOTS, type SiloEntry, type SiloRegistry } from './
 import type { OperatorSilo, SiloOperatorStore } from './operator.js'
 import type { SiloKernel } from './kernel.js'
 import type { SiloEvents } from './actions.js'
-import { lookChange, readDraftAs, validateSilo, type Preview, type ValidationResult, type ValidatorContext } from './validator.js'
+import { appsChange } from '../apps/steps.js'
+import {
+  conductChange,
+  instructionsChange,
+  lookChange,
+  readDraftAs,
+  validateSilo,
+  type Preview,
+  type ValidationResult,
+  type ValidatorContext,
+} from './validator.js'
 import { SiloReader } from './reader.js'
 import { locationsFor, scanSource, type SiloLocations, type SourceSpec } from './files-source.js'
 import { deriveConvention, type SourceConvention } from './manifest.js'
@@ -68,7 +81,8 @@ import { bindsThroughKernel, producerBrief } from './producer-brief.js'
 import type { VaultCredential } from '../vault-store.js'
 import { kernelKind, kernelVerb, type KernelKindSources } from './kernel-kinds.js'
 import { KERNEL_PRODUCER } from './validator.js'
-import { HOUSE_DIMENSIONS, NATIVE_ERA_IDS, type BuiltinManifest, type Dimensions } from './native.js'
+import { HOUSE_DIMENSIONS, NATIVE_ERA_IDS, type BuiltinManifest, type Dimensions, shippedPart } from './native.js'
+import { claimsPart, partOf, PART_REFUSAL, type PartApp } from '../apps/part.js'
 import { shippedLineup, type Lineup } from './catalog.js'
 import { bearerLocations } from './bearer-scope.js'
 import { resolveTheme } from './theme-rule.js'
@@ -84,11 +98,16 @@ export interface Submission {
   manifest: Json
   submittedBy: string // 'owner' or the submitting agent
   at: string
-  source: 'body' | 'draft'
+  // shipped: a newer version of a silo Silos ships, offered by the kernel
+  // because the switch or the floor keeps it from applying by itself
+  source: 'body' | 'draft' | 'shipped'
   draftPath?: string
   // who the owner's submission proposes to produce it (a role pack's install:
   // the agent it just made) — the dialog's default binding, never a bind
   producers?: string[]
+  // submitted from what Silos ships, at the owner's «Add»: until decided it is
+  // still on offer, so the gesture cut short is taken up again
+  catalog?: true
 }
 
 export interface Answer {
@@ -165,6 +184,17 @@ export interface InstallerOptions {
   // the agents in play, by id — whom a silo's conduct reaches is said by
   // name (absent: nobody is listed)
   agents?: () => string[]
+  // the apps a silo has the kernel keep alive (apps/instances.ts): an
+  // approval publishes one `absent` instance per app and declared target
+  // (it starts nothing); an uninstall retires them — they stop, their data stays
+  apps?: {
+    approved(id: string, manifest: Json): void
+    uninstalled(id: string): Promise<unknown>
+    // it was turned off, or stopped being active: what runs of it stops
+    standing?(id: string): Promise<unknown>
+    // what an uninstall retires — named in its dialog (lineup → retires)
+    retiresAt?(id: string): Array<{ id: string; name: string; where: string; data?: string; keepsBilling?: string }>
+  }
 }
 
 // What a silo tells agents in one conduct slot (approval and its page).
@@ -190,11 +220,21 @@ export interface ConductView {
 // what one boot did with one builtin silo (installBuiltins)
 export interface BuiltinOutcome {
   id: string
-  outcome: 'installed' | 'updated' | 'kept' | 'failed' | 'native-off' | 'adopted'
+  outcome: 'installed' | 'updated' | 'offered' | 'kept' | 'failed' | 'native-off' | 'adopted'
   says: string
 }
 
 const SILO_ID = /^[a-z0-9][a-z0-9-]*$/
+
+// What a decision names: the content the owner was shown. `consequences`
+// answers it, `approve` requires it back.
+// `over`: the installed manifest an update replaces — what the dialog says of
+// an update is read from that pair, so both are what was shown.
+export function submissionDigest(sub: { submittedBy: string; manifest: unknown }, over?: unknown): string {
+  return createHash('sha256')
+    .update(JSON.stringify([sub.submittedBy, sub.manifest, ...(over ? [over] : [])]))
+    .digest('hex')
+}
 
 // cadence → a cron the resident schedules, and the words for it
 export function cronForCadence(cadence: string): { cron: string; says: string } | null {
@@ -226,6 +266,11 @@ export class SiloInstaller {
 
   private now(): number {
     return this.o.now?.() ?? Date.now()
+  }
+
+  // a line on a silo's page about something done for the owner outside this class
+  note(id: string, text: string): void {
+    this.o.events.append({ silo: id, verb: 'note', by: SILOS_AUTHOR, text })
   }
   // the conduct resolver over this installer's registry and operator
   get conduct(): ConductDeps {
@@ -261,9 +306,18 @@ export class SiloInstaller {
   // where each id stands in what Silos ships (catalog.ts shippedLineup) and,
   // for a recommended one, what uninstalling it gives up (native.ts `loses`)
   // and the active silos that stop with it (native.ts `needs`)
-  lineup(): (id: string) => { lineup: Lineup | null; loses: string | null; stops: Array<{ id: string; name: string; loses: string | null }> } {
+  lineup(): (id: string) => {
+    lineup: Lineup | null
+    loses: string | null
+    stops: Array<{ id: string; name: string; loses: string | null }>
+    retires?: Array<{ id: string; name: string; where: string; data?: string; keepsBilling?: string }>
+  } {
     const of = shippedLineup({ dimensions: this.dims })
-    return (id) => ({ lineup: of(id), loses: this.dims.loses(id), stops: this.stopsWith(id) })
+    return (id) => {
+      // the instances an uninstall retires (their data stays): named in its dialog
+      const retires = this.o.apps?.retiresAt?.(id) ?? []
+      return { lineup: of(id), loses: this.dims.loses(id), stops: this.stopsWith(id), ...(retires.length > 0 ? { retires } : {}) }
+    }
   }
 
   // The silos that cannot work without `id` and are active now: an
@@ -274,6 +328,33 @@ export class SiloInstaller {
 
   private get subsDir(): string {
     return join(this.o.root, 'submissions')
+  }
+
+  // ── the apps that are part of Silos (spec.apps[].part) ──
+
+  isPart(id: string): boolean {
+    return shippedPart(id, this.dims) !== null
+  }
+
+  // each one installed here, with whether the owner turned it off
+  parts(): Array<PartApp & { silo: string; description: string | null; off: boolean }> {
+    return this.dims.builtins().flatMap((b) => {
+      if ('error' in b) return []
+      const shipped = partOf(b.manifest)
+      if (!shipped) return []
+      const entry = this.o.registry.get(b.id)
+      if (!entry) return []
+      const held = entry.manifest && partOf(entry.manifest) ? entry.manifest : b.manifest
+      const meta = isObj(held.metadata) ? held.metadata : {}
+      return [
+        {
+          silo: b.id,
+          ...(partOf(held) ?? shipped),
+          description: isStr(meta.description) ? meta.description : null,
+          off: this.o.operator.get(b.id)?.decision === 'disabled',
+        },
+      ]
+    })
   }
 
   // ── submissions ──
@@ -306,6 +387,17 @@ export class SiloInstaller {
         ]
       })
       .sort((a, b) => b.at.localeCompare(a.at))
+  }
+
+  // The installed silos a newer manifest Silos itself ships waits for: what
+  // an app may call «its new version» (anyone else's is read as a submission)
+  shippedUpdates(): Map<string, { from: string; version: string }> {
+    return new Map(
+      this.submissions().flatMap((s) => {
+        const from = s.source === 'shipped' ? (this.o.registry.get(s.id)?.status.manifest.version ?? null) : null
+        return from !== null && s.version !== null && (compareVersions(s.version, from) ?? 0) > 0 ? [[s.id, { from, version: s.version }] as const] : []
+      }),
+    )
   }
 
   // The registry entry a submission would UPDATE: one the owner decided on.
@@ -389,7 +481,7 @@ export class SiloInstaller {
 
   // `from`: where an owner's resubmission came from — said in its event;
   // `producers`: the owner's proposed binding, kept on the submission
-  submit(body: unknown, by: string, opts: { from?: string; producers?: readonly string[] } = {}): Answer {
+  submit(body: unknown, by: string, opts: { from?: string; producers?: readonly string[]; catalog?: true } = {}): Answer {
     let raw: unknown
     let source: Submission['source'] = 'body'
     let draftPath: string | undefined
@@ -403,6 +495,9 @@ export class SiloInstaller {
     } else return { code: 400, body: { error: 'send {"manifest": …} or {"draft": {"id": …, "agent"?: …}}' } }
 
     const id = isObj(raw) && isObj(raw.metadata) && isStr(raw.metadata.id) ? raw.metadata.id : null
+    // part of Silos is never submitted — by anyone, under any id (the boot
+    // installs it; a newer shipped one is offered by offerShipped)
+    if (claimsPart(raw) || (id !== null && this.isPart(id))) return { code: 409, body: { error: PART_REFUSAL } }
     if (id !== null && by !== 'owner') {
       const held = this.o.registry.get(id) !== null || this.o.operator.get(id) !== null || this.o.registry.reservedIds().approved.includes(id)
       const bound = this.o.operator.producersOf(id) ?? []
@@ -421,8 +516,11 @@ export class SiloInstaller {
         }
       }
       const pending = this.getSubmission(id)
-      if (pending && pending.submittedBy !== by && pending.submittedBy !== 'owner')
-        return { code: 409, body: { error: `a submission of ${id} by ${this.named(by, pending.submittedBy)} is already pending` } }
+      if (pending && pending.submittedBy !== by)
+        return {
+          code: 409,
+          body: { error: `a submission of ${id} by ${pending.submittedBy === 'owner' ? 'the owner' : this.named(by, pending.submittedBy)} is already pending` },
+        }
     }
     const result = this.validate(raw, by)
     // a dimension Silos still serves natively: the same dimension twice is
@@ -430,7 +528,10 @@ export class SiloInstaller {
     // the validator says it (check 2), the door answers it as a conflict
     if (result.native !== undefined) return { code: 409, body: { error: result.native, native: true } }
     if (!result.ok || id === null) return { code: 422, body: result }
-    const replaced = this.getSubmission(id) !== null
+    const before = this.getSubmission(id)
+    const replaced = before !== null
+    // only the owner gets here over somebody else's: said, and its author told
+    const displaced = before && before.submittedBy !== by ? before.submittedBy : null
     const proposed = by === 'owner' ? [...new Set(opts.producers ?? [])] : []
     const sub: Submission = {
       id,
@@ -440,6 +541,7 @@ export class SiloInstaller {
       source,
       ...(draftPath ? { draftPath } : {}),
       ...(proposed.length ? { producers: proposed } : {}),
+      ...(opts.catalog ? { catalog: true as const } : {}),
     }
     mkdirSync(this.subsDir, { recursive: true, mode: 0o700 })
     atomicWriteJson(join(this.subsDir, `${id}.json`), sub, { mode: 0o600 })
@@ -447,16 +549,28 @@ export class SiloInstaller {
       silo: id,
       verb: replaced ? 'resubmitted' : 'submitted',
       by,
-      text: `${by === 'owner' ? 'you' : by} submitted ${String((raw as Json & { metadata: Json }).metadata.name)} ${String((raw as Json & { metadata: Json }).metadata.version)}${source === 'draft' ? ' from a draft' : opts.from ? ` from ${opts.from}` : ''} — waiting for the owner`,
+      text: `${by === 'owner' ? 'you' : by} submitted ${String((raw as Json & { metadata: Json }).metadata.name)} ${String((raw as Json & { metadata: Json }).metadata.version)}${source === 'draft' ? ' from a draft' : opts.from ? ` from ${opts.from}` : ''} — waiting for the owner${displaced ? ` · in place of the one ${displaced} submitted` : ''}`,
     })
+    if (displaced && displaced !== 'owner' && displaced !== SILOS_AUTHOR) {
+      try {
+        this.o.messages?.send({ from: 'owner', to: displaced, text: `Your submission of ${id} was replaced by one of the owner's.` })
+      } catch {
+        /* its inbox can't take it */
+      }
+    }
     // Home's Needs you lists it now: the refresh's listener compares the
     // board's fingerprint and tells the web (a `silos` event), so the row
     // never waits for the 20 s poll
     this.o.kernel.refresh(id)
-    return { code: 201, body: { submission: { id, submittedBy: by, at: sub.at, source, state: 'pending' }, validation: result } }
+    return { code: 201, body: { submission: { id, submittedBy: by, at: sub.at, source, state: 'pending', digest: this.digestOf(sub) }, validation: result } }
   }
 
   // ── consequences: everything the dialog shows ──
+
+  // what an approval names: the submission and what it replaces
+  digestOf(sub: Submission): string {
+    return submissionDigest(sub, this.installed(sub.id)?.manifest)
+  }
 
   private proposedProducers(manifest: Json, id: string): string[] {
     const p = isObj((manifest.spec as Json).producer) ? ((manifest.spec as Json).producer as Json) : {}
@@ -529,13 +643,13 @@ export class SiloInstaller {
     const proposed = this.proposedProducers(m, id)
     const producers = opts.producers ? [...new Set(opts.producers)] : proposed
     const reads = (Array.isArray(spec.sources) ? spec.sources : []).filter(isObj).map((s) => {
-      const conv = deriveConvention(s)
+      const conv = deriveConvention(s, id)
       // a kernel source reads no files: there are no paths to list, so the
       // dialog says what kernel data it reads, in the catalog's own words,
       // and how many records Silos holds of it right now
       if (s.root === 'kernel') {
         const kk = kernelKind(String(s.kind))
-        const held = this.o.kernelKinds?.(String(s.kind))?.records(this.now()).length ?? 0
+        const held = this.o.kernelKinds?.(String(s.kind), id)?.records(this.now()).length ?? 0
         return {
           source: String(s.id),
           root: 'kernel',
@@ -568,10 +682,13 @@ export class SiloInstaller {
     // each slot says whether approving starts it off (defaultSlotsOff) — the
     // dialog sends exactly that list, so what it shows is what lands
     const startsOff = this.defaultSlotsOff(id)
+    const loose = installed ? loosening(installed.manifest ?? {}, m, installed.status.conventions, validation.conventions) : []
     const slots = slotsSay(m, validation.preview).map((s) => ({ ...s, off: startsOff.includes(s.slot) }))
     const reserved = this.o.registry.reservedIds().approved.includes(id)
     return {
       id,
+      digest: this.digestOf(sub),
+      ...(sub.catalog ? { catalog: true } : {}),
       submittedBy: sub.submittedBy,
       at: sub.at,
       source: sub.source,
@@ -594,7 +711,11 @@ export class SiloInstaller {
         producerRole: producer.role ?? null,
         // 'protocol': the kernel keeps its records about the agents bound
         // here (Task mode) — binding hands them instructions, not records
-        bindsTo: bindsThroughKernel(m) ? 'protocol' : null,
+        // 'keepers': a silo with apps (its only source is the kernel's
+        // instance) — the bound agents hear of an instance's failures; with
+        // nobody bound they land only in Needs you. Either way binding is
+        // optional: approve takes zero agents (bindsThroughKernel)
+        bindsTo: bindsThroughKernel(m) ? (isObj(m.spec) && Array.isArray(m.spec.apps) && m.spec.apps.length > 0 ? 'keepers' : 'protocol') : null,
         proposedProducers: proposed,
         forProducers: producers, // what requirements and proposedAutomation were derived for
         reads,
@@ -610,7 +731,9 @@ export class SiloInstaller {
           ? {
               from: installed.status.manifest.version,
               lines: validation.update?.lines ?? [],
-              loosening: loosening(installed.manifest ?? {}, m, installed.status.conventions, validation.conventions),
+              loosening: loose,
+              // the one answer to «may it now do more?», and the plain words
+              summary: updateSummary(installed.manifest ?? {}, m, loose),
               off: this.o.operator.get(id)?.decision === 'disabled',
               ...(this.o.operator.get(id)?.decision === 'disabled' ? { says: 'stays off — turn it on from its page' } : {}),
             }
@@ -624,6 +747,10 @@ export class SiloInstaller {
         // the full text, what it replaces and its size; a clash asks the
         // owner to pick (approve answers 409 without the pick)
         conduct: this.conductView(id, { manifest: m, producers }),
+        // the apps it brings (spec.apps): every step of every target as
+        // written, the secrets by name with where each goes, the target's
+        // own words — approving installs and starts nothing
+        apps: isObj(m.spec) && Array.isArray(m.spec.apps) && validation.errors.length === 0 ? appsDialog(m.spec) : [],
       },
     }
   }
@@ -728,6 +855,19 @@ export class SiloInstaller {
     const native = this.nativeRefusal(id)
     if (native !== null) return { code: 409, body: { error: native, native: true } }
     const b = isObj(body) ? body : {}
+    // the approval is of what was shown, never of whatever waits under the id now
+    if (b.digest !== this.digestOf(sub))
+      return {
+        code: 409,
+        body: {
+          error: isStr(b.digest)
+            ? `the submission of ${id} changed since you read it — read it again before approving`
+            : 'say which submission you read: send its digest (GET …/consequences)',
+          changed: true,
+        },
+      }
+    // the schedule the owner wrote for its sync: the one judge of a saved cron
+    if (isObj(b.automation) && isStr(b.automation.cron) && !isValidCron(b.automation.cron)) return { code: 400, body: { error: 'invalid cron' } }
     const m = sub.manifest
     const spec = m.spec as Json
     const role = isObj(spec.producer) ? String((spec.producer as Json).role) : ''
@@ -802,11 +942,20 @@ export class SiloInstaller {
       ...(prev?.automationId ? { automationId: prev.automationId } : {}),
       // an update keeps the owner's per-entry audience vetoes
       ...(kind === 'updated' && prev?.audienceOff ? { audienceOff: prev.audienceOff } : {}),
+      // the owner's upgrade switches — of the silo and of each app — stay
+      ...(prev?.upgrades ? { upgrades: prev.upgrades } : {}),
+      ...(prev?.versionSwitch ? { versionSwitch: prev.versionSwitch } : {}),
       // a silo that came with Silos still did after the owner's reinstall
       ...(prev?.provenance === 'builtin' ? { provenance: 'builtin' as const } : {}),
     })
     this.o.registry.loadOne(id)
     for (const c of clashes) this.o.operator.setConductOrder(c.slot, placeInOrder(c.slot, id, picks[c.slot] === 'use' ? 'first' : 'last', this.conduct))
+    // its apps: the instances it declares exist from now on, absent — nothing runs
+    try {
+      this.o.apps?.approved(id, m)
+    } catch {
+      /* the instances are reconciled at the next approval; the decision stands */
+    }
 
     // the sync automation — opt-in
     let automation: Automation | null = null
@@ -848,7 +997,7 @@ export class SiloInstaller {
     const text = `${kind} ${String((m.metadata as Json).name)} ${kind === 'updated' ? `${before?.status.manifest.version ?? '?'} → ${version}` : version} · producers: ${producers.join(', ') || 'any agent'} · slots: ${granted.join(', ') || 'none'}${automation ? ` · sync automation ${automation.name}` : ''}${kind === 'updated' && prev?.decision === 'disabled' ? ' · stays off' : ''}`
     this.o.events.append({ silo: id, verb: kind, by: 'owner', text })
     // a courtesy note to the submitter — it never fails the owner's decision
-    if (sub.submittedBy !== 'owner') {
+    if (sub.submittedBy !== 'owner' && sub.submittedBy !== SILOS_AUTHOR) {
       try {
         this.o.messages?.send({ from: 'owner', to: sub.submittedBy, text: `Your silo ${String((m.metadata as Json).name)} ${version} was approved (${kind}).` })
       } catch {
@@ -878,10 +1027,17 @@ export class SiloInstaller {
     const words = reason && reason.trim() !== '' ? reason.trim().slice(0, 500) : null
     this.discardSubmission(id, { reason: words })
     const name = isObj(sub.manifest.metadata) ? String(sub.manifest.metadata.name) : id
-    this.o.events.append({ silo: id, verb: 'rejected', by: 'owner', text: `rejected ${name}${words ? `: ${words}` : ''}` })
+    const version = isObj(sub.manifest.metadata) && isStr(sub.manifest.metadata.version) ? sub.manifest.metadata.version : null
+    this.o.events.append({
+      silo: id,
+      verb: 'rejected',
+      by: 'owner',
+      text: `rejected ${name}${words ? `: ${words}` : ''}`,
+      ...(version ? { detail: { version, source: sub.source } } : {}),
+    })
     this.o.kernel.refresh(id) // its Needs you row leaves Home at once (see submit)
     // a courtesy note to the submitter — it never fails the owner's decision
-    if (sub.submittedBy !== 'owner') {
+    if (sub.submittedBy !== 'owner' && sub.submittedBy !== SILOS_AUTHOR) {
       try {
         this.o.messages?.send({ from: 'owner', to: sub.submittedBy, text: `Your silo ${name} was not approved${words ? `: ${words}` : '.'}` })
       } catch {
@@ -894,6 +1050,8 @@ export class SiloInstaller {
   uninstall(id: string): Answer {
     const entry = this.o.registry.get(id)
     if (!entry) return { code: 404, body: { error: `${id} is not installed` } }
+    if (this.isPart(id))
+      return { code: 409, body: { error: `${entry.status.manifest.name ?? id} is part of Silos — turn it off instead; nothing of it is removed` } }
     const now = new Date(this.now()).toISOString()
     // what stops with it, read while it is still active (native.ts `needs`)
     const stops = this.stopsWith(id)
@@ -930,6 +1088,11 @@ export class SiloInstaller {
         )
     }
     this.o.registry.loadOne(id)
+    // its instances are retired — they stop, their data stays where each record says
+    if (this.o.apps)
+      void this.o.apps.uninstalled(id).catch(() => {
+        /* each record says how far it got */
+      })
     const conductBack = filled.map((slot) => ({ slot, to: fillers(slot, this.conduct)[0]?.name ?? null }))
     this.o.kernel.refresh(id)
     this.scanCache = null
@@ -1021,6 +1184,12 @@ export class SiloInstaller {
     this.o.registry.loadOne(id)
     this.o.kernel.refresh(id)
     this.o.events.append({ silo: id, verb: 'operator', by: 'owner', text: said.join(' · ') })
+    // off: what it keeps running stops (and what stops being active with it)
+    if (b.disabled === true)
+      for (const x of [id, ...this.dims.neededBy(id).map((d) => d.id)])
+        void this.o.apps?.standing?.(x).catch(() => {
+          /* the next pass */
+        })
     return { code: 200, body: { operator: this.o.operator.get(id), silo: this.o.registry.describe().find((d) => d.id === id) ?? null } }
   }
 
@@ -1226,7 +1395,7 @@ export class SiloInstaller {
       // decision (approved is updated in the same pass; disabled stays off;
       // uninstalled stays out forever, its door back the normal Reinstall…).
       // A registered version NEWER than the shipped one is a fork: never adopted.
-      if (prev && !nativeEra && prev.provenance !== 'builtin' && !('error' in b)) {
+      if (prev && !nativeEra && prev.provenance !== 'builtin' && !('error' in b) && !this.isPart(b.id)) {
         const adopted = this.adoptBuiltin(b, prev)
         if (adopted) {
           out.push(adopted)
@@ -1346,6 +1515,13 @@ export class SiloInstaller {
       return { id: b.id, outcome: 'failed', says: why }
     }
     const loose = loosening(entry.manifest ?? {}, m, entry.status.conventions, validation.conventions)
+    // the switch, then the floor: pinned stays; manual offers it; auto
+    // applies it only when nothing on the floor changes (silo-standard-v0
+    // «The floor» — the silos the kernel ships included)
+    const sw = this.siloSwitch(b.id)
+    if (sw === 'pinned') return { id: b.id, outcome: 'kept', says: `${b.name} is pinned on ${from} — ${to} is shipped and waits` }
+    const floor = floorLines(entry.manifest ?? {}, m, entry.status.conventions, validation.conventions)
+    if (sw === 'manual' || floor.length > 0) return this.offerShipped(b, m, String(from), String(to), sw === 'manual' ? [] : floor)
     const dir = join(this.o.registry.registryDir, b.id)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     atomicWriteJson(join(dir, 'silo.json'), m, { mode: 0o600 })
@@ -1356,6 +1532,92 @@ export class SiloInstaller {
     const says = `Silos updated ${String(meta.name)} ${from} → ${to} — comes with Silos · your choices kept (${prev.decision === 'disabled' ? 'off' : 'on'} · producers: ${prev.producers.join(', ') || 'none bound yet'} · slots off: ${prev.slotsOff.join(', ') || 'none'})${loose.length > 0 ? ` · loosens: ${loose.join('; ')}` : ''}`
     this.o.events.append({ silo: b.id, verb: 'updated', by: SILOS_AUTHOR, text: says })
     return { id: b.id, outcome: 'updated', says }
+  }
+
+  // An OPTIONAL silo the owner installed from the catalog, when Silos now
+  // ships a newer version of it: offered, never applied — the same pending
+  // submission, diff and click as any update (a silo that is not builtin has
+  // no switch: every version of it passes the owner). A registered version
+  // equal or newer than the shipped one is left (a fork, or up to date); an
+  // uninstalled one stays out; a shipped manifest that does not validate is
+  // said and offered to nobody.
+  offerOptionalUpdates(shipped: ReadonlyArray<BuiltinManifest>): BuiltinOutcome[] {
+    const out: BuiltinOutcome[] = []
+    for (const b of shipped) {
+      const entry = this.o.registry.get(b.id)
+      const prev = this.o.operator.get(b.id)
+      if (!entry || !prev || prev.provenance === 'builtin' || prev.decision === 'uninstalled') continue
+      const meta = isObj(b.manifest.metadata) ? b.manifest.metadata : {}
+      const from = entry.status.manifest.version
+      const to = isStr(meta.version) ? meta.version : null
+      const cmp = from !== null && to !== null ? compareVersions(to, from) : null
+      if (cmp === null || cmp <= 0) continue
+      const validation = this.validate(b.manifest, 'owner')
+      if (!validation.ok) {
+        const why = validation.errors
+          .slice(0, 3)
+          .map((e) => `${e.where}: ${e.message}`)
+          .join('; ')
+        out.push({ id: b.id, outcome: 'failed', says: `Silos ships ${b.name} ${to}, which does not validate here: ${why}; ${from} keeps running` })
+        continue
+      }
+      const floor = floorLines(entry.manifest ?? {}, b.manifest, entry.status.conventions, validation.conventions)
+      const offered = this.offerShipped(b, b.manifest, String(from), String(to), floor)
+      if (offered.outcome !== 'kept') out.push(offered)
+    }
+    return out
+  }
+
+  // A shipped version the switch or the floor keeps from applying: a
+  // pending submission of the kernel's, the dialog's diff and the owner's
+  // click — offered once per version (a rejected one is not offered again).
+  private offerShipped(b: BuiltinManifest, m: Json, from: string, to: string, floor: string[]): BuiltinOutcome {
+    const pending = this.getSubmission(b.id)
+    const pendingVersion = pending && isObj(pending.manifest.metadata) ? pending.manifest.metadata.version : null
+    const declined = this.o.events.list(b.id).some((e) => e.verb === 'rejected' && e.detail?.version === to)
+    const why =
+      floor.length > 0
+        ? `it changes what the silo may do or tells agents (${floor.join('; ')})`
+        : this.hasUpstream(b.id)
+          ? 'its switch is manual'
+          : 'a silo you installed updates only on your word'
+    if (declined) return { id: b.id, outcome: 'kept', says: `${b.name} ${to} was declined by the owner — ${from} stays` }
+    // one author never writes over another's: the owner decides that one first
+    if (pending && pending.submittedBy !== SILOS_AUTHOR)
+      return {
+        id: b.id,
+        outcome: 'kept',
+        says: `${b.name} ${to} is shipped and waits: a submission of ${b.id} by ${pending.submittedBy === 'owner' ? 'the owner' : pending.submittedBy} is pending`,
+      }
+    if (pending && pendingVersion === to) return { id: b.id, outcome: 'kept', says: `${b.name} ${to} waits for the owner` }
+    const sub: Submission = { id: b.id, manifest: m, submittedBy: SILOS_AUTHOR, at: new Date(this.now()).toISOString(), source: 'shipped' }
+    mkdirSync(this.subsDir, { recursive: true, mode: 0o700 })
+    atomicWriteJson(join(this.subsDir, `${b.id}.json`), sub, { mode: 0o600 })
+    const says = `Silos ships ${b.name} ${to} (this is ${from}) — it waits for you: ${why}`
+    this.o.events.append({ silo: b.id, verb: 'submitted', by: SILOS_AUTHOR, text: says, detail: { version: to, source: 'shipped' } })
+    this.o.kernel.refresh(b.id)
+    return { id: b.id, outcome: 'offered', says }
+  }
+
+  // The silo's upgrade switch (operator store; the kernel's default: auto).
+  // Offered for a silo with an upstream — today, one Silos ships.
+  siloSwitch(id: string): 'manual' | 'auto' | 'pinned' {
+    return this.o.operator.get(id)?.versionSwitch ?? 'auto'
+  }
+
+  hasUpstream(id: string): boolean {
+    return this.dims.isBuiltin(id) || this.o.operator.get(id)?.provenance === 'builtin'
+  }
+
+  setSiloSwitch(id: string, mode: unknown): Answer {
+    const cur = this.o.operator.get(id)
+    if (!cur || cur.decision === 'uninstalled') return { code: 404, body: { error: `${id} is not installed` } }
+    if (mode !== 'manual' && mode !== 'auto' && mode !== 'pinned') return { code: 400, body: { error: 'the switch is manual, auto or pinned' } }
+    if (!this.hasUpstream(id))
+      return { code: 409, body: { error: `${cur.name ?? id} has no upstream — its new versions come through the door and always wait for you` } }
+    this.o.operator.patch(id, { versionSwitch: mode })
+    this.o.events.append({ silo: id, verb: 'switch', by: 'owner', text: `its versions: ${mode}` })
+    return { code: 200, body: { id, versionSwitch: mode } }
   }
 
   // A registered silo whose id Silos still serves natively (native.ts) is
@@ -1464,6 +1726,14 @@ export function lookOf(next: Json, prev: Json | null): Json | null {
 }
 
 // What an update LOOSENS — each its own line in the dialog.
+// The floor (silo-standard-v0 «The floor»): every line of an update that
+// keeps it from applying by a switch — a loosening of fence or authorization,
+// a difference under spec.apps, a change to the words agents read. Empty:
+// a switch may apply it.
+export function floorLines(prev: Json, next: Json, prevConvs: readonly SourceConvention[], nextConvs: readonly SourceConvention[]): string[] {
+  return [...loosening(prev, next, prevConvs, nextConvs), ...appsChange(prev, next), ...instructionsChange(prev, next), ...conductChange(prev, next)]
+}
+
 export function loosening(prev: Json, next: Json, prevConvs: readonly SourceConvention[], nextConvs: readonly SourceConvention[]): string[] {
   const out: string[] = []
   const before = new Set(prevConvs.map((c) => c.convention))

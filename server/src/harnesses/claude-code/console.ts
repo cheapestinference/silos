@@ -3,6 +3,7 @@
 // context news on every prompt). Pure, so the flags are unit-testable
 // without a tmux; TerminalService (../../terminal-service.ts) launches it.
 import { CLAUDE_CMD } from './binary.js'
+import { shellQuote } from '../../shell-quote.js'
 import { CONTEXT_GIVEN_HEADING, CONTEXT_NEWS_HEADING } from '../../context-service.js'
 import type { FenceOverlay } from '../../territory.js'
 import type { ConsoleTheme } from '../../terminal-service.js'
@@ -23,7 +24,7 @@ export type ConsoleCommandOpts = {
   outputStyle?: string
   theme?: ConsoleTheme
   rotationHook?: { dir: string; key: string }
-  contextNews?: { dir: string; key: string; cwd: string; agentId: string; queue?: string }
+  contextNews?: { dir: string; key: string; cwd: string; agentId: string; queue?: string; inboxHook?: string }
   fence?: FenceOverlay
   rolePluginDir?: string
   prompt?: string
@@ -87,6 +88,17 @@ export function contextNewsHookCommand(dir: string, key: string, cwd: string, ag
   return `node -e "${js.replace(/["\\$`]/g, (c) => '\\' + c)}"`
 }
 
+// The second UserPromptSubmit hook of an agent's console: the messages that
+// reached the agent's inbox since its last prompt (plugin/hooks/
+// prompt-inbox.sh asks the server with the console's own bearer and turn —
+// a console's serving marks them read, so each message is announced once).
+// A message used to wait for the agent's NEXT conversation; a console lives
+// for days. `script` is the plugin script's path, quoted for the shell.
+export const INBOX_HOOK_TIMEOUT = 5
+export function inboxHookCommand(script: string): string {
+  return shellQuote(script)
+}
+
 // The command the real console runs. Exported (and pure) so the flags are
 // unit-testable without a tmux.
 export function defaultConsoleCommand({
@@ -128,6 +140,7 @@ export function defaultConsoleCommand({
                           type: 'command',
                           command: contextNewsHookCommand(contextNews.dir, contextNews.key, contextNews.cwd, contextNews.agentId, contextNews.queue),
                         },
+                        ...(contextNews.inboxHook ? [{ type: 'command', command: inboxHookCommand(contextNews.inboxHook), timeout: INBOX_HOOK_TIMEOUT }] : []),
                       ],
                     },
                   ],

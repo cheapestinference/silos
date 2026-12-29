@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
-import { AgentRegistry } from '../src/agent-registry.js'
+import { AgentRegistry, mungePath } from '../src/agent-registry.js'
+import type { SdkMessage } from '../src/harnesses/claude-code/sdk-types.js'
 import { SessionStore } from '../src/session-store.js'
 import { NativeStore } from '../src/native-store.js'
 import { ChatService } from '../src/chat-service.js'
@@ -284,5 +285,79 @@ describe('trash kills the console resolved by lineage', () => {
     expect(res.json().error).toContain('in progress')
     expect(existsSync(join(root, '-tmp-p', 'n.jsonl'))).toBe(true) // the file was NOT moved
     expect(killed).toBe(false) // and we bailed before touching consoles
+  })
+
+  it('refuses (409) to trash a fresh fork during its first turn, though the turn started from another conversation; once it ends, it goes', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'deck-'))
+    const root = join(base, 'projects')
+    const folder = join(base, 'proj')
+    const mf = mungePath(folder)
+    mkdirSync(folder)
+    mkdirSync(join(root, mf), { recursive: true })
+    mkdirSync(join(base, 'data', 'trash'), { recursive: true })
+    const write = (id: string): void =>
+      writeFileSync(join(root, mf, `${id}.jsonl`), JSON.stringify({ type: 'user', cwd: folder, message: { role: 'user', content: 'hello' } }) + '\n')
+    write('source')
+    const index = claudeSessionIndex(root, join(base, 'data', 'cache.json'))
+    await index.init()
+    const registry = new AgentRegistry(join(base, 'data', 'agents.json'))
+    registry.load()
+    registry.create({ id: 'builder', name: 'Builder', folder })
+    const terminals = new TerminalService(registry, index, undefined, undefined, { tmuxSocket: join(base, 'tmux.sock') })
+    terminals.listConsoles = async () => []
+    terminals.killConsoleAndWait = async () => {}
+    const native = new NativeStore(join(base, 'data', 'native.json'))
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const chat = new ChatService({
+      registry,
+      native,
+      queryFn: (args) => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: args.options.sessionId as string } as SdkMessage
+          await gate
+          yield { type: 'result', subtype: 'success', total_cost_usd: 0 } as SdkMessage
+        },
+        async interrupt() {
+          return undefined
+        },
+      }),
+    })
+    app = buildServer({
+      index,
+      registry,
+      store: new SessionStore(root, join(base, 'data')),
+      native,
+      chat,
+      exec: new ExecService(registry),
+      complete: new CompleteService(registry, index),
+      prefs: new PrefsStore(join(base, 'data')),
+      memory: new MemoryService(root, join(base, 'data'), registry),
+      terminals,
+      token: 't0k',
+      liveMs: 120_000,
+    })
+    const born = new Promise<string>((r) => {
+      chat.on('chat-event', ({ event }) => {
+        if (event.ev === 'chat-init') r(event.sessionId)
+      })
+    })
+    const turn = (async () => {
+      for await (const _ of chat.send({ turnId: 't1', agentId: 'builder', text: 'go', resume: { sessionId: 'source', mode: 'fork' } })) {
+        /* drained */
+      }
+    })()
+    const fork = await born
+    write(fork)
+    await index.refresh(mf, fork)
+    const trash = (id: string) => app.inject({ method: 'POST', url: `/api/sessions/${mf}/${id}/trash`, headers: { 'x-token': 't0k' } })
+    expect((await trash(fork)).statusCode).toBe(409)
+    expect((await trash('source')).statusCode).toBe(409)
+    expect(existsSync(join(root, mf, `${fork}.jsonl`))).toBe(true)
+    release()
+    await turn
+    expect((await trash(fork)).statusCode).toBe(200)
   })
 })

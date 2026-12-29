@@ -38,23 +38,6 @@ export function harnessOptions(list: readonly HarnessDescriptor[] = harnessDescr
   return list.map((d) => ({ value: d.id, label: d.label }))
 }
 
-const SLUG_MAX = 32 // the server's cap (agent-registry.ts: /^[a-z0-9][a-z0-9-]{0,31}$/)
-
-// slug: lowercase, no accents (NFD + strip combining marks), spaces →
-// hyphens, and only [a-z0-9-] survives; truncated to the server's max.
-// The server's own rule (server/src/slug.ts — the id is derived THERE; this
-// is only its preview).
-export function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, SLUG_MAX)
-    .replace(/-+$/, '')
-}
-
 // maps a 400/409 message from the backend (agent-registry.ts,
 // birth-project.ts: 'name required', 'a project called … exists',
 // 'folder must be an absolute path', …) to the form field it's shown
@@ -269,7 +252,7 @@ export function AgentModal() {
               <button
                 type="button"
                 onClick={() => packRef.current?.click()}
-                className="text-xs text-ink-2 underline underline-offset-2 hover:text-terracotta"
+                className="text-xs text-ink-2 underline underline-offset-2 hover:text-terracotta-strong"
                 data-testid="from-role-pack"
               >
                 From a role pack…
@@ -300,11 +283,11 @@ export function AgentModal() {
                 }}
               />
             </div>
-            {packError ? <p className="mt-1 text-sm text-terracotta">{packError}</p> : null}
+            {packError ? <p className="mt-1 text-sm text-terracotta-strong">{packError}</p> : null}
 
             <form onSubmit={(e) => void onSubmit(e)} className="mt-4 flex flex-col gap-3">
               {errorTop ? (
-                <p role="alert" className="text-sm text-terracotta">
+                <p role="alert" className="text-sm text-terracotta-strong">
                   {errorTop}
                 </p>
               ) : null}
@@ -333,7 +316,7 @@ export function AgentModal() {
                 <button
                   type="submit"
                   disabled={saving || !ready}
-                  className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+                  className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
                 >
                   {saving ? 'Creating…' : 'Create'}
                 </button>

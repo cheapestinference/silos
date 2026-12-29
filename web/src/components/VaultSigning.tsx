@@ -251,11 +251,15 @@ export function BindingAskCard({
       <ProvenanceLine ask={ask} nameOf={nameOf} />
       <div className="flex items-center gap-3 pt-0.5">
         {broken ? (
-          <button type="button" onClick={onOpenVault} className="text-[12px] text-ink-2 hover:text-terracotta">
+          <button type="button" onClick={onOpenVault} className="text-[12px] text-ink-2 hover:text-terracotta-strong">
             Open the Vault ›
           </button>
         ) : (
-          <button type="button" onClick={onSign} className="rounded-md bg-terracotta px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90">
+          <button
+            type="button"
+            onClick={onSign}
+            className="rounded-md bg-terracotta-strong px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90"
+          >
             Review and sign ›
           </button>
         )}
@@ -440,7 +444,7 @@ export function BindingEditor({
         environment.
       </p>
       {refusal ? (
-        <p role="alert" className="max-w-[62ch] text-[11px] leading-snug text-terracotta">
+        <p role="alert" className="max-w-[62ch] text-[11px] leading-snug text-terracotta-strong">
           {refusal}
         </p>
       ) : null}
@@ -448,7 +452,7 @@ export function BindingEditor({
         <button
           type="submit"
           disabled={!ready || busy}
-          className="rounded-md bg-terracotta px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+          className="rounded-md bg-terracotta-strong px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
         >
           {busy ? 'Signing…' : entry.binding ? 'Save signing' : 'Sign it'}
         </button>

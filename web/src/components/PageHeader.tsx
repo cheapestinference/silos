@@ -15,6 +15,8 @@
 import type { ReactNode } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { BackButton } from './Chat'
+import { useStore } from '../store'
+import { inConsole } from '../lib/rail'
 
 export interface Crumb {
   label: string
@@ -66,13 +68,16 @@ export function PageHeader({
   // rule under the title, the row draws the band's edge
   joined?: boolean
   testId?: string
-  // a sentence-long title (a task) wraps to two lines instead of truncating;
-  // 'phone' only below md, where one line holds a dozen letters
-  wrapTitle?: boolean | 'phone'
+  // a sentence-long title (a task) wraps to two lines at a desk too; below
+  // md, where one line holds a dozen letters, every title wraps (to three)
+  wrapTitle?: boolean
   // a centred page (the task) passes its body's measure so header and body share one left edge
   measure?: string
 }) {
   const up = crumbs.length > 0 ? crumbs[crumbs.length - 1]! : null
+  // the list of agents and conversations is the Console's: a page outside it
+  // (Settings, an app's) has no door to it
+  const consolePage = useStore((s) => inConsole(s.page, s.silos))
   return (
     <header data-testid={testId} className={joined ? 'shrink-0 bg-panel px-4 pt-3 sm:px-5' : 'shrink-0 border-b border-line bg-panel px-4 pt-3 sm:px-5'}>
       <div className={measure ?? ''}>
@@ -94,7 +99,7 @@ export function PageHeader({
                       onClick={up.onClick}
                       disabled={!up.onClick}
                       title={up.title}
-                      className="-my-1.5 flex min-w-0 items-center gap-0.5 py-1.5 hover:text-terracotta disabled:hover:text-ink-3"
+                      className="-my-1.5 flex min-w-0 items-center gap-0.5 py-1.5 hover:text-terracotta-strong disabled:hover:text-ink-3"
                     >
                       <ChevronLeft size={13} aria-hidden="true" className="shrink-0" />
                       <span className="max-w-[11rem] truncate">{up.label}</span>
@@ -113,7 +118,7 @@ export function PageHeader({
                       {c.node ? (
                         c.node
                       ) : c.onClick ? (
-                        <button type="button" onClick={c.onClick} title={c.title} className="min-w-0 truncate rounded-sm hover:text-terracotta">
+                        <button type="button" onClick={c.onClick} title={c.title} className="min-w-0 truncate rounded-sm hover:text-terracotta-strong">
                           {c.label}
                         </button>
                       ) : (
@@ -138,23 +143,31 @@ export function PageHeader({
           </div>
         ) : null}
         {/* desktop: seal | title over its facts | actions — the facts sit
-          under the title. A phone can't spare that column: the seal, the
-          title and the actions share the first row, and the facts and
-          notes take the band's whole width under it, from the gutter. */}
-        <div className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center ${crumbs.length > 0 || aside ? 'mt-1.5' : ''}`}>
+          under the title. A phone can't spare that column: the title gets
+          the first row, and the actions stay on it only while its words fit
+          whole beside them — else they take the next row (a wrapping line
+          decides it, no page does). The facts and notes take the band's
+          whole width under both, from the gutter. */}
+        <div
+          className={`flex flex-wrap items-center gap-y-2 md:grid md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-y-0 ${crumbs.length > 0 || aside ? 'mt-1.5' : ''}`}
+        >
           {/* the phone's door to the agents and conversations list (md:hidden)
             — every page has it, in the same place, so no page strands you */}
-          <div className={`col-[1] row-[1] flex items-center gap-3 pr-3 ${seal ? '' : 'md:pr-0'} ${facts || notes ? 'md:row-[1/3]' : ''}`}>
-            <BackButton />
-            {seal ?? null}
+          <div className="flex min-w-0 max-w-full flex-auto items-center md:contents">
+            {consolePage || seal ? (
+              <div className={`col-[1] row-[1] flex shrink-0 items-center gap-3 pr-3 ${seal ? '' : 'md:pr-0'} ${facts || notes ? 'md:row-[1/3]' : ''}`}>
+                {consolePage ? <BackButton /> : null}
+                {seal ?? null}
+              </div>
+            ) : null}
+            <h1
+              className={`col-[2] row-[1] min-w-0 font-display text-[22px] leading-tight text-ink break-words ${wrapTitle ? 'line-clamp-2 max-md:line-clamp-3' : 'max-md:line-clamp-3 md:truncate'}`}
+            >
+              {title}
+            </h1>
           </div>
-          <h1
-            className={`col-[2] row-[1] min-w-0 font-display text-[22px] leading-tight text-ink ${wrapTitle === true ? 'line-clamp-2' : wrapTitle === 'phone' ? 'max-md:line-clamp-2 md:truncate' : 'truncate'}`}
-          >
-            {title}
-          </h1>
           {facts || notes ? (
-            <div className="col-[1/4] row-[2] min-w-0 max-md:mt-1 md:col-[2]">
+            <div className="order-last min-w-0 basis-full max-md:-mt-1 md:col-[2] md:row-[2]">
               {/* the clip: a run of <Fact>s carries its separators in its own
                 left margin, and this box hides whichever lands at a line's
                 start — so a fact line never opens on a «·» (theme.css) */}
@@ -167,7 +180,11 @@ export function PageHeader({
             </div>
           ) : null}
           {actions ? (
-            <div className={`col-[3] row-[1] flex shrink-0 items-center gap-1.5 self-start pl-3 pt-0.5 ${facts || notes ? 'md:row-[1/3]' : ''}`}>{actions}</div>
+            <div
+              className={`col-[3] row-[1] flex max-w-full shrink-0 flex-wrap items-center gap-1.5 md:self-start md:pl-3 md:pt-0.5 ${facts || notes ? 'md:row-[1/3]' : ''}`}
+            >
+              {actions}
+            </div>
           ) : null}
         </div>
         {fold ?? null}
@@ -284,8 +301,8 @@ export function HeaderButton({
       aria-haspopup={popup}
       className={
         primary
-          ? 'flex items-center gap-1.5 rounded-lg bg-terracotta px-3 py-1.5 text-[13px] font-medium text-on-terracotta hover:opacity-90'
-          : `flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] hover:border-terracotta hover:text-terracotta ${expanded ? 'border-terracotta text-terracotta' : 'border-line text-ink-2'}`
+          ? 'flex items-center gap-1.5 rounded-lg bg-terracotta-strong px-3 py-1.5 text-[13px] font-medium text-on-terracotta hover:opacity-90'
+          : `flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] hover:border-terracotta hover:text-terracotta-strong ${expanded ? 'border-terracotta text-terracotta-strong' : 'border-line text-ink-2'}`
       }
     >
       {children}

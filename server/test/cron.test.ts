@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseCron, nextRun, isValidCron } from '../src/cron.js'
+import { humanCron } from '../src/cron-summary.js'
 
 describe('parseCron', () => {
   it('accepts * in every field', () => {
@@ -107,5 +108,63 @@ describe('nextRun — general cases', () => {
 
   it('invalid cron in nextRun also throws "invalid cron"', () => {
     expect(() => nextRun('* * * *', new Date())).toThrow('invalid cron')
+  })
+})
+
+// one expression, three readings: what fires, what may be saved, what is said
+describe('the parser, the next run and the words agree', () => {
+  const from = Date.UTC(2026, 7, 19, 10, 6) // a Wednesday
+  const runs = (expr: string, n: number): string[] => {
+    const out: string[] = []
+    for (let t = from; out.length < n;) {
+      t = nextRun(expr, new Date(t), 'UTC').getTime()
+      out.push(new Date(t).toISOString().slice(5, 16))
+    }
+    return out
+  }
+  it.each<[string, string[], string]>([
+    ['5/10 * * * *', ['08-19T10:15', '08-19T10:25', '08-19T10:35'], 'every 10min from :05'],
+    ['*/10 * * * *', ['08-19T10:10', '08-19T10:20'], 'every 10min'],
+    ['0/15 * * * *', ['08-19T10:15', '08-19T10:30'], 'every 15min'],
+    ['5/25 * * * *', ['08-19T10:30', '08-19T10:55', '08-19T11:05'], '5/25 * * * *'], // uneven across the hour: never «every 25min»
+    ['*/45 * * * *', ['08-19T10:45', '08-19T11:00'], '*/45 * * * *'],
+    ['5,7/20 * * * *', ['08-19T10:07', '08-19T10:27', '08-19T10:47', '08-19T11:05'], '5,7/20 * * * *'],
+    ['0 2/4 * * *', ['08-19T14:00', '08-19T18:00', '08-19T22:00', '08-20T02:00'], 'every 4h from 02:00'],
+    ['30 9/5 * * *', ['08-19T14:30', '08-19T19:30', '08-20T09:30'], 'every 5h at :30, 09–23'],
+    ['0 */5 * * *', ['08-19T15:00', '08-19T20:00', '08-20T00:00'], 'every 5h at :00, 00–23'],
+    ['0 9 10/7 * *', ['08-24T09:00', '08-31T09:00', '09-10T09:00'], '0 9 10/7 * *'],
+    ['0 9 1 9/2 *', ['09-01T09:00', '11-01T09:00', '09-01T09:00'], '0 9 1 9/2 *'],
+    ['0 9 * * 5/1', ['08-21T09:00', '08-22T09:00', '08-23T09:00', '08-28T09:00'], '0 9 * * 5/1'],
+    ['0 9 */1 * 1', ['08-24T09:00', '08-31T09:00'], '0 9 */1 * 1'], // */1 is *: Mondays, not every day
+  ])('%s', (expr, next, words) => {
+    expect(isValidCron(expr)).toBe(true)
+    expect(runs(expr, next.length)).toEqual(next)
+    expect(humanCron(expr)).toBe(words)
+  })
+
+  it.each([
+    '*/90 * * * *',
+    '5/61 * * * *',
+    '0 */25 * * *',
+    '5/0 * * * *',
+    '60/5 * * * *',
+    '5-1/2 * * * *',
+    '5/ * * * *',
+    '1/2/3 * * * *',
+    '0 9 * * MON',
+    '0 9 L * *',
+    '0 9 ? * 1',
+    '0 9 * * 1#2',
+    '@daily',
+    '0 0 30 2 *',
+    '0 0 9 * * *',
+    '99 9 * * *',
+  ])('never saved, and never put in words: %s', (expr) => {
+    expect(isValidCron(expr)).toBe(false)
+    expect(humanCron(expr)).toBe(expr)
+  })
+
+  it('an expression saved before a rule got stricter still runs as it did', () => {
+    expect(nextRun('*/90 * * * *', new Date(from), 'UTC').toISOString()).toBe('2026-08-19T11:00:00.000Z')
   })
 })

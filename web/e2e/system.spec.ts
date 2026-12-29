@@ -6,7 +6,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, cleanupTempDirs, type E2EServer } from './helpers'
+import { startServer, openConsole, cleanupTempDirs, type E2EServer } from './helpers'
 
 const SHOTS = process.env.SYSTEM_SHOTS
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -46,7 +46,8 @@ test.afterAll(async () => {
 test.use({ viewport: { width: 1440, height: 1000 } })
 
 test("the rail's System door lands on Vitals, which draws the seeded series", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
+  await openConsole(page)
   await page.locator('aside').getByLabel('System', { exact: true }).click()
   await expect(page).toHaveURL(/\/system$/)
   const main = page.locator('main')

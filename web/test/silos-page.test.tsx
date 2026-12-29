@@ -71,7 +71,7 @@ describe('SilosPage', () => {
       uninstalled: [],
       available: [{ id: 'hierarchy', name: 'Hierarchy', description: 'who reports to whom', version: '0.1.0' }],
     })
-    mockedApi.silos.installAvailable.mockResolvedValue({ submission: { id: 'hierarchy' } })
+    mockedApi.silos.installAvailable.mockResolvedValue({ submission: { id: 'hierarchy', digest: 'd1' } })
     render(<SilosPage />)
     const row = await screen.findByTestId('silo-available-hierarchy')
     expect(within(row).getByText('Hierarchy')).toBeInTheDocument()

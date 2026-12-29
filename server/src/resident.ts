@@ -42,6 +42,7 @@ export class Resident {
   private deps: ResidentDeps
   private now: () => Date
   private tickIntervalMs: number
+  private unhear: Array<() => void>
   private chatEventHandler = (m: { agentId: string; event: ChatEvent }): void => this.watchers.onChatEvent(m)
 
   constructor(deps: ResidentDeps) {
@@ -54,6 +55,10 @@ export class Resident {
     this.watchers = new Watchers(this.core, this.runs)
     this.resumes = new PendingResumeSweep(this.core)
     this.tickIntervalMs = deps.tickIntervalMs ?? DEFAULT_TICK_MS
+    // a watch's check ends with the definition it was started for, whichever
+    // door changed it (a route, a silo's installer, the agent's archive)
+    const changed = (): void => this.schedule.dropStaleChecks()
+    this.unhear = [deps.store.onChange(changed), deps.registry.onChange(changed)]
   }
 
   start(): void {
@@ -72,7 +77,10 @@ export class Resident {
     // restart it's recalculated the same way from the real sessions).
     this.reconcileFileWatchers()
     this.deps.chat.on('chat-event', this.chatEventHandler)
-    this.deps.index.on('session', (m: SessionMeta) => this.watchers.onSessionForNeedsYou(m))
+    this.deps.index.on('session', (m: SessionMeta) => {
+      this.watchers.onSessionForNeedsYou(m)
+      this.watchers.onSessionForFinished(m)
+    })
     // CRITICAL: without .catch, a throw inside tick() (e.g. a malformed
     // automation) leaves an orphaned rejected promise → unhandledRejection
     // → Node 22 kills the process. tick() already runs in a cascade every
@@ -91,6 +99,8 @@ export class Resident {
     }
     this.deps.chat.off('chat-event', this.chatEventHandler)
     this.watchers.closeAll()
+    this.schedule.stopChecks()
+    for (const off of this.unhear) off()
   }
 
   // ---- fire-and-forget tracking (tests only, see drain()) ------
@@ -232,15 +242,14 @@ export class Resident {
         }
       }
       for (const a of this.deps.store.list()) {
-        if (a.paused) continue
-        // latestRun() is an in-memory index maintained by AutomationsStore
-        // on every appendRun — O(1), no longer re-reads the whole
-        // automation's runs.jsonl on EVERY tick.
-        const latest = this.deps.store.latestRun(a.id)
-        if (latest?.status === 'waiting_reset' && a.nextRunAt && new Date(a.nextRunAt) <= now) {
-          this.track(this.schedule.retryWaitingReset(a, latest.promptOverride, now, latest.cause))
+        if (this.core.archivedWhy(a) !== null) {
+          this.schedule.passArchived(a, now)
           continue
         }
+        // the runs waiting for a reset first, before the switch is read: a
+        // spent `once` still retries (an in-memory index, no file read)
+        if (this.schedule.retryWaiting(a, now)) continue
+        if (a.paused) continue
         switch (a.trigger.kind) {
           case 'cron':
             this.schedule.fireCronIfDue(a, now)
@@ -258,6 +267,8 @@ export class Resident {
             break
         }
       }
+      // the file changes that waited for a run, a slot or the engine
+      this.watchers.deliverWaiting()
       // a think the spend cap, the account or the engine skipped, or that failed (never the ceiling)
       try {
         this.runs.heartbeats.rearm(now, (a) => this.track(this.schedule.runRearmed(a)))
@@ -320,8 +331,13 @@ export class Resident {
 
   // ---- webhook: POST /api/hooks/:id (resident/watchers.ts) ----
 
-  fireWebhook(automationId: string, secret: string, payload: unknown): { ok: true } | { error: string; code: number } {
-    return this.watchers.fireWebhook(automationId, secret, payload)
+  fireWebhook(
+    automationId: string,
+    secret: string,
+    payload: unknown,
+    caller: { automationId: string; runId: string } | null = null,
+  ): { ok: true } | { error: string; code: number } {
+    return this.watchers.fireWebhook(automationId, secret, payload, caller)
   }
 
   // ---- run-now / pause / resume / approve / skip (routes) ---------------
@@ -359,9 +375,10 @@ export class Resident {
   // the owner's «Run now» waiting for a live slot (turn-slots.ts)
   private manualQueue = new Set<string>()
 
-  /** Why an automation's due run waits right now (the live caps), or null. */
+  /** Why an automation's due run waits right now (its agent archived, the live caps), or null. */
   heldWhy(automationId: string): string | null {
-    return this.runs.held.get(automationId) ?? null
+    const a = this.deps.store.get(automationId)
+    return (a ? this.core.archivedWhy(a) : null) ?? this.runs.held.get(automationId) ?? null
   }
 
   /** The agent's automation runs in flight with a live turn (the sheet). */
@@ -386,30 +403,35 @@ export class Resident {
   }
 
   pause(id: string): Automation {
-    const a = this.deps.store.update(id, { paused: true, autoPaused: undefined })
+    const a = this.deps.store.update(id, this.deps.store.switchPatch(id, true))
     this.watchers.reconcileFileWatchers() // pausing closes a `files` trigger's watcher
     return a
   }
 
   resume(id: string): Automation {
-    const a = this.deps.store.update(id, { paused: false, autoPaused: undefined })
+    const a = this.deps.store.update(id, this.deps.store.switchPatch(id, false))
     if (a.trigger.kind === 'cron' || a.trigger.kind === 'watch') {
       const expr = a.trigger.kind === 'cron' ? a.trigger.expr : a.trigger.every
       this.schedule.setNextRunAt(a, expr, this.now())
     } else if (a.trigger.kind === 'period') this.schedule.setNextSlot(a, this.now())
+    // resuming never repeats a slot that already ran (Run now does)
+    else if (a.trigger.kind === 'once') this.core.settleOnce(id)
     this.watchers.reconcileFileWatchers() // resuming reopens the watcher if it's a `files` trigger
     return this.deps.store.get(id) ?? a
   }
 
   // Same criterion as runNowManual — fire-and-forget + 202.
-  approveRun(runId: string): { ok: true } | { error: string } {
+  approveRun(runId: string): { ok: true } | { error: string; code?: number } {
     const found = this.deps.store.findRun(runId)
     if (!found) return { error: 'run not found' }
     const { automationId, run } = found
     if (run.status !== 'waiting_approval') return { error: 'run is not waiting for approval' }
     const a = this.deps.store.get(automationId)
     if (!a) return { error: 'automation not found' }
-    this.track(this.runs.runNow(a, run.id, run.promptOverride, run.cause))
+    // its go still waits: nothing is consumed
+    const archived = this.core.archivedWhy(a)
+    if (archived !== null) return { error: archived, code: 409 }
+    this.track(this.runs.runNow(a, run.id, run.promptOverride, run.cause, run.chain ? { chain: run.chain } : {}))
     return { ok: true }
   }
 
@@ -419,6 +441,17 @@ export class Resident {
     const { automationId, run } = found
     if (run.status !== 'waiting_approval') return { error: 'run is not waiting for approval' }
     this.core.appendRun(automationId, { ...run, status: 'skipped', reason: 'skipped by the owner', endedAt: this.now().toISOString() })
+    // the owner's no is the end of a `once`'s slot — their own answer, so
+    // nothing to tell them
+    const a = this.deps.store.get(automationId)
+    if (a?.trigger.kind === 'once' && Date.parse(run.at) >= Date.parse(a.trigger.at)) {
+      this.deps.store.update(a.id, {
+        paused: true,
+        spent: true,
+        nextRunAt: undefined,
+        lastRun: { at: this.now().toISOString(), status: 'skipped', durationMs: 0 },
+      })
+    }
     return { ok: true }
   }
 
@@ -429,10 +462,8 @@ export class Resident {
   // opposed to a pure NO-OP (the `running` lock from a run of THIS SAME
   // automation already in flight, or a latest already
   // waiting_approval/running/queued from an earlier call). Callers
-  // (runOnceScheduled/runCronScheduled/retryWaitingReset) use this to skip
-  // their post-processing (pause/reschedule) when nothing happened —
-  // without it, a concurrent tick while a `once` is still in flight would
-  // pause the automation mid-real-run.
+  // (runCronScheduled/retryWaitingReset) use this to skip their
+  // rescheduling when nothing happened.
   async executeRun(a: Automation, opts?: { promptOverride?: string; cause?: string; onDispatch?: () => void }): Promise<boolean> {
     return this.runs.executeRun(a, opts)
   }

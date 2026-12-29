@@ -2,6 +2,7 @@
 // right; the assistant at full width with collapsed reasoning, markdown
 // and a row of tool chips. `active` is the same drawing applied to the turn
 // that's streaming (text still growing + a blinking cursor).
+import { taskBriefOf, type TaskBrief } from '../lib/task-brief'
 import { ConversationRefLink } from './ConversationRefLink'
 import { FileRefLink } from './FileRefLink'
 import { FILE_HREF, pathOfToken, remarkFileRefs } from '../lib/file-refs'
@@ -196,7 +197,7 @@ function NudgeCheapest() {
       <button
         type="button"
         onClick={() => useStore.getState().changePage({ kind: 'settings', tab: 'accounts' })}
-        className="font-medium text-terracotta hover:underline"
+        className="font-medium text-terracotta-strong hover:underline"
       >
         Skip limits with cheapestinference →
       </button>
@@ -260,7 +261,7 @@ function InterSessionMessage({ from, agentId, text }: { from: string; agentId?: 
             type="button"
             onClick={() => useStore.getState().selectAgent(agentId)}
             title={`go to ${from}`}
-            className="rounded-sm text-terracotta underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
+            className="rounded-sm text-terracotta-strong underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
           >
             {from}
           </button>
@@ -269,6 +270,24 @@ function InterSessionMessage({ from, agentId, text }: { from: string; agentId?: 
         )}
       </div>
       <Markdown text={text} />
+    </div>
+  )
+}
+
+// the turn that put this conversation on ONE task (lib/task-brief.ts): the
+// same anatomy as the third voice above — Silos wrote it, not the owner —
+// with the task said first and what the agent was told folded under it.
+function TaskBriefNote({ brief }: { brief: TaskBrief }) {
+  return (
+    <div data-task-brief role="note" className="rounded-sm border-l-2 border-line bg-panel/50 px-3 py-2">
+      <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-ink-2">
+        {brief.kind === 'wake' ? 'Silos woke it for a task' : 'Its task'} · <span className="normal-case tracking-normal">{brief.ref}</span>
+      </div>
+      <p className="text-[15px] text-ink whitespace-pre-wrap break-words">{brief.title}</p>
+      <details className="mt-1">
+        <summary className="cursor-pointer text-[12.5px] text-ink-3 hover:text-ink-2">What Silos told it</summary>
+        <div className="mt-1 text-[13px] leading-relaxed text-ink-2 whitespace-pre-wrap break-words">{brief.text}</div>
+      </details>
     </div>
   )
 }
@@ -304,6 +323,10 @@ function TurnBase({ turn, isNew, limit }: { turn: TurnType; isNew?: boolean; lim
   if (turn.interSession) return <InterSessionMessage from={turn.interSession.from} agentId={turn.interSession.agentId} text={turn.text} />
 
   if (turn.role === 'user') {
+    // Silos' own words putting the conversation on a task — never the
+    // owner's bubble (they did not type it)
+    const brief = turn.images?.length ? null : taskBriefOf(turn.text)
+    if (brief) return <TaskBriefNote brief={brief} />
     return (
       <div className={`ml-auto max-w-[85%] rounded-2xl bg-panel px-4 py-2 text-[15px] whitespace-pre-wrap break-words ${isNew ? 'turn-appear' : ''}`}>
         {/* images pasted by the user, inside their bubble — a click opens

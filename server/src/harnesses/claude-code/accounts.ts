@@ -12,19 +12,8 @@
 // owner pastes Claude's code into Claude's prompt). Whether an account is
 // signed in, and as whom, is Claude's own answer to `claude auth status
 // --json` under that account (auth-status.ts) — never a file Silos reads.
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  rmdirSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { replaceOwnFile } from '../../replace-file.js'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { shellQuote } from '../../shell-quote.js'
@@ -135,9 +124,9 @@ function followMachineSettings(dir: string, defaultConfigDir: string): FollowAns
     }
   }
   if (JSON.stringify(next) !== JSON.stringify(own)) {
-    const tmp = `${path}.silos-tmp`
-    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
-    renameSync(tmp, path)
+    // the login's own file: a link here (to the machine's settings, say) is
+    // replaced — writing through it would change what it points at
+    replaceOwnFile(path, JSON.stringify(next, null, 2) + '\n')
   }
   if (JSON.stringify(wrote) !== JSON.stringify(ledger)) writeFileSync(ledgerPath, JSON.stringify(wrote) + '\n', { mode: 0o600 })
   return { followed: true }

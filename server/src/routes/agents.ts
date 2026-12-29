@@ -7,7 +7,6 @@
 // the session vocabulary (validParams) stay in buildServer and arrive
 // through the ctx.
 import { stat } from 'node:fs/promises'
-import { slugify } from '../slug.js'
 import { join } from 'node:path'
 import { PLUGIN_DIR } from '../repo-paths.js'
 import type { LimitsStore } from '../limits-store.js'
@@ -31,7 +30,7 @@ import {
   storedProactive,
   type ControlPatch,
 } from '../control.js'
-import { birthFolder, parseBirthProject } from '../birth-project.js'
+import { birthFolder, parseBirthProject, makeBirthFolder } from '../birth-project.js'
 import { noteControlChange } from '../fleet-events.js'
 import { missionHeader } from '../mission.js'
 import { validateAgentProviderFields } from '../providers-validate.js'
@@ -49,6 +48,7 @@ import type { NativeStore } from '../native-store.js'
 import type { ThreadIdOf } from '../task-threads.js'
 import type { PlanProgress } from '../plans-floor.js'
 import type { ProvidersStore } from '../providers-store.js'
+import { stopPendingOfAgent, type PendingResumesStore } from '../pending-resumes-store.js'
 import type { TerminalService } from '../terminal-service.js'
 import type { AgentRegistry } from '../agent-registry.js'
 import type { Agent, SessionMeta } from '../types.js'
@@ -127,6 +127,7 @@ export interface AgentRoutesCtx {
   hooks: (id: HarnessId) => HarnessServerHooks
   hookContext: (id: HarnessId) => ServerHookContext
   broadcast: (msg: unknown) => void
+  pendingResumes?: PendingResumesStore
   home: string // the home this server works in (server.ts machineHome)
   dataDir: string | undefined
   /** the machine's managed-settings directory as configured (absent: the engine's default) */
@@ -537,14 +538,15 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
         project: rawProject,
         ...body
       } = req.body as Parameters<AgentRegistry['create']>[0] & Record<string, unknown>
-      // creation without decisions: the id comes from the name
-      // (the client no longer sends one); the folder is its project's
+      // creation without decisions: the id comes from the name, free
+      // for any name (the client sends none) — refused: a name an agent in
+      // play already has, and one that leaves only a stub (slug.ts); the folder is its project's
       // (birth-project.ts): a new project by name, one Silos knows, or —
       // when none was asked — a new project named like the agent
       const name = typeof body.name === 'string' ? body.name.trim() : ''
-      const id = slugify(name, 32)
-      if (id === '') throw new Error('name is required — use letters or digits')
-      if (registry.get(id)) throw new ControlError(409, `an agent called ${name} exists — pick another name`)
+      if (name === '') throw new Error('name is required')
+      registry.claimName(name)
+      const id = registry.freeId(name)
       const hasMission = body.mission !== undefined && body.mission !== null
       if (askedProactive && !hasMission) throw new ControlError(409, noMissionForOwn(name))
       const project = parseBirthProject(rawProject)
@@ -560,6 +562,7 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
     if (out && fenceWarn && out.agent.control === 'own') out.agent = registry.update(out.agent.id, { control: 'told' })
     // the folder's first agent of this engine: what the project starts
     // with (starting-set.ts) — never blocks, a folder it can't set is said
+    if (out) makeBirthFolder(out.agent.folder)
     const startWarn = out && birthDeps ? applyStartingSet(birthDeps, out.agent, null) : undefined
     if (out) reconcileBeat(out.agent.id)
     if (out) return reply.code(201).send({ ...out, ...(fenceWarn ? { warn: fenceWarn } : {}), ...(startWarn ? { startWarn } : {}) })
@@ -709,6 +712,9 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
     }
     return { ...out, ...said }
   })
+  // its turns waiting for a limit's reset stop with it, and say so in their banner
+  const stopPending = (id: string): void =>
+    stopPendingOfAgent(ctx.pendingResumes, id, { broadcast: ctx.broadcast, inFlight: (sid) => ctx.chat.liveOn(sid) !== null })
   app.post<{ Params: { id: string } }>('/api/agents/:id/archive', async (req, reply) => {
     let consoles: string[] = []
     const out = await agentErrors(reply, () => {
@@ -717,6 +723,7 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
       // An archived agent stops thinking: its heartbeat goes with it
       // (reconcile — unarchiving brings it back with its control)
       reconcileBeat(req.params.id)
+      stopPending(req.params.id)
       // tear down the agent's live consoles — the fresh-conversation one plus
       // one per session — so no orphan claude keeps running for an archived agent.
       // ONE tmux listing for all of them (killConsoles): only the consoles
@@ -1294,7 +1301,11 @@ export function agentRoutes(app: FastifyInstance, ctx: AgentRoutesCtx): void {
   }
 
   app.post<{ Params: { id: string } }>('/api/agents/:id/unarchive', async (req, reply) => {
-    const out = await agentErrors(reply, () => registry.unarchive(req.params.id))
+    const out = await agentErrors(reply, () => {
+      // one stored while it was archived is never sent by the restore
+      if (registry.get(req.params.id)?.archived) stopPending(req.params.id)
+      return registry.unarchive(req.params.id)
+    })
     if (out) reconcileBeat(req.params.id)
     return out
   })

@@ -21,6 +21,7 @@ import { UsesView } from './UsesView'
 import { orgSource } from '../lib/org'
 import { mapViewsFor, type MapMode } from '../lib/map-views'
 import { OrgByProject } from './silo/OrgByProject'
+import { AppsView } from './AppsView'
 import type { SiloRelationEdge } from '../lib/types'
 
 // Map › Org: the org chart the installed relation draws (read-only); the
@@ -55,7 +56,7 @@ function OrgView() {
         {!source ? (
           <p className="text-[13px] text-ink-2">No installed silo draws an org chart now — Settings › Silos lists the ones that can.</p>
         ) : error ? (
-          <p role="alert" className="text-[13px] text-terracotta">
+          <p role="alert" className="text-[13px] text-terracotta-strong">
             {error}
           </p>
         ) : edges === null ? (
@@ -83,7 +84,13 @@ export function MapPage({ embedded = false, projectFolder }: { embedded?: boolea
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <Header embedded={embedded} mode={mode} onModeChange={handleModeChange} />
-      {mode === 'org' ? <OrgView /> : <UsesView embedded={embedded} {...(projectFolder !== undefined ? { folder: projectFolder } : {})} />}
+      {mode === 'org' ? (
+        <OrgView />
+      ) : mode === 'apps' ? (
+        <AppsView />
+      ) : (
+        <UsesView embedded={embedded} {...(projectFolder !== undefined ? { folder: projectFolder } : {})} />
+      )}
     </div>
   )
 }
@@ -96,21 +103,23 @@ function ModeToggle({ mode, onChange }: { mode: MapMode; onChange: (m: MapMode) 
   const silos = useStore((s) => s.silos)
   return (
     <div role="tablist" aria-label="Map view" className="flex shrink-0 items-center gap-1">
-      {mapViewsFor(silos).map((v) => (
-        <button
-          key={v.id}
-          type="button"
-          role="tab"
-          aria-selected={mode === v.id}
-          title={v.about}
-          onClick={() => onChange(v.id)}
-          className={`rounded-full px-3 py-1 font-mono text-xs transition-colors duration-150 ${
-            mode === v.id ? 'bg-terracotta-soft text-terracotta' : 'text-ink-2 hover:text-ink'
-          }`}
-        >
-          {v.label}
-        </button>
-      ))}
+      {mapViewsFor(silos)
+        .filter((v) => !v.whole)
+        .map((v) => (
+          <button
+            key={v.id}
+            type="button"
+            role="tab"
+            aria-selected={mode === v.id}
+            title={v.about}
+            onClick={() => onChange(v.id)}
+            className={`rounded-full px-3 py-1 font-mono text-xs transition-colors duration-150 ${
+              mode === v.id ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink-2 hover:text-ink'
+            }`}
+          >
+            {v.label}
+          </button>
+        ))}
     </div>
   )
 }
@@ -128,6 +137,7 @@ function MapTabs({ mode, onChange }: { mode: MapMode; onChange: (m: MapMode) => 
 const LEGEND: Record<MapMode, string> = {
   uses: 'what was actually used, read from the conversations',
   org: 'who reports to whom, and what each one has open',
+  apps: 'the apps Silos runs here, and the accounts, keys and secrets each was given',
 }
 function Header({ embedded = false, mode, onModeChange }: { embedded?: boolean; mode: MapMode; onModeChange: (m: MapMode) => void }) {
   if (embedded) {

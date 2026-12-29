@@ -4,7 +4,7 @@
 //
 // The packet is a DELTA, not a state: every item has a key (message:<id>,
 // run:<automationId>/<runId>, wait:<taskKey>, task:<key>, row:<rowKey>,
-// proposal:<id>, ask:<taskKey>) and only enters when its fact changed since `since`. An
+// proposal:<id>, ask:<taskKey>, answer:<id>.<when>) and only enters when its fact changed since `since`. An
 // item the agent considered `dropped` — or `later` with an `until` still
 // ahead — does not come back without a new change (the server crosses keys
 // against considered.jsonl). A message still `new` ALWAYS re-enters (m6: its
@@ -21,6 +21,11 @@
 // and comes back PACKET_RELIST_MS after it was last listed — past its reach
 // too (a late answer still counts); `later`/`dropped` suppress it like any
 // item, and a listing in a run that FAILED is no listing (lastListedOf).
+// A message line that is cut is no delivery (message-reads.ts): the packet
+// says where it is whole. An answer it still has to be told enters like a
+// message, on its own key; it is told, never a signal for new work.
+import { answerWords, messageFits, answerFits, messagePreview, WHOLE_AT } from './harnesses/inbox-text.js'
+import type { AgentAnswer } from './types.js'
 import { PACKET_PER_SOURCE_MAX, PACKET_RELIST_MS } from './limits.js'
 
 export interface PacketMessage {
@@ -99,7 +104,7 @@ export interface Considered {
 // considered.jsonl, and the line's only free text naming its item is
 // its `idea` («message:m1 — the invoice reminder»), so the keys are read
 // from it in the packet's own forms.
-const KEY_RE = /\b(?:message|run|wait|task|row|proposal|ask):[^\s«»"',;)]+/g
+const KEY_RE = /\b(?:message|run|wait|task|row|proposal|ask|answer):[^\s«»"',;)]+/g
 export function keysOfIdea(idea: string): string[] {
   return [...new Set(idea.match(KEY_RE) ?? [])]
 }
@@ -117,6 +122,8 @@ export interface PacketInput {
   owner: PacketOwnerRow[]
   // (B2.4) the asks other agents left it — absent: none
   asks?: PacketAsk[]
+  // what became of its own messages, not told yet — absent: none
+  answers?: AgentAnswer[]
   // key → the last time an earlier heartbeat run listed it (its packet.keys)
   lastListed: ReadonlyMap<string, number>
   considered: readonly Considered[]
@@ -188,8 +195,14 @@ export function composePacket(i: PacketInput): Packet {
       key: `message:${m.id}`,
       source: 'messages',
       at: m.at,
-      line: `message:${m.id} from ${m.fromName}: «${clip(m.text, 140)}»${outsideMark(m.readOutside)}`,
+      line: `message:${m.id} from ${m.fromName}: «${messagePreview(m)}»${outsideMark(m.readOutside)}`,
     })),
+  )
+  push(
+    'answers',
+    (i.answers ?? [])
+      .map((a) => ({ key: a.key, source: 'answers', at: Date.parse(a.at) || 0, line: `${a.key} — ${answerWords(a)}` }))
+      .filter((x) => fresh(x.key, x.at)),
   )
   push(
     'failedRuns',
@@ -286,6 +299,15 @@ export function composePacket(i: PacketInput): Packet {
     lines.push(...shown.map((x) => x.line))
     const more = s.items.length - shown.length
     if (more > 0) lines.push(`…and ${more} more`)
+    const shownKeys = new Set(shown.map((x) => x.key))
+    const cut =
+      s.source === 'messages'
+        ? i.messages.some((m) => shownKeys.has(`message:${m.id}`) && !messageFits(m))
+        : s.source === 'answers'
+          ? (i.answers ?? []).some((a) => shownKeys.has(a.key) && !answerFits(a))
+          : false
+    if (cut || (more > 0 && (s.source === 'messages' || s.source === 'answers')))
+      lines.push(`(what is cut or not listed is whole in ${WHOLE_AT}${s.source === 'answers' ? ', under "answers"' : ''})`)
   }
   return { items, keys: items.map((x) => x.key), lines, empty: items.length === 0 }
 }

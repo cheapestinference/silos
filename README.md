@@ -85,7 +85,7 @@ A silo uses the parts it needs: a process alone is a _mode_, relations alone are
 Almost everything Silos does is itself a silo, so you can take it apart:
 
 - **Recommended, installed for you, removable:** Plans, Task mode, System.
-- **Optional, one click away:** Support, Hierarchy, Executions, Heather.
+- **Optional, one click away:** Support, Hierarchy, Executions, Heather — and apps Silos installs and opens inside itself: Roam, Orca.
 - **Your own:** a silo is one declarative `silo.json` — no code, no UI to write. Silos draws the screens from what the manifest declares, shows you the exact consequences (which paths it reads, who writes, what it proposes to run) and nothing is active until you approve it. An agent can draft one for you with the `silo-author` skill.
 
 Start with [Writing a silo](docs/standard/authoring.md); the full contract is the [Silo Standard](docs/standard/silo-standard-v0.md), and the shipped silos in [`docs/standard/reference/`](docs/standard/reference/) are working examples.
@@ -117,6 +117,8 @@ The package is `silosplatform`; it installs the command `silos`, which starts Si
 ```
 Silos at http://127.0.0.1:3210/?token=<token>
 ```
+
+To start with [Orca](https://github.com/stablyai/orca) already added and running inside Silos (Linux): `SILOS_APPS=orca npx silosplatform`, on the first run only.
 
 Opening it pairs that browser: a request without the token only reads, and the `?token=` is also the way in through a tunnel. The token also lives in `~/.silos/token`. Silos binds `127.0.0.1` and keeps its state in `~/.silos`; `SILOS_PORT` picks another port.
 
@@ -152,7 +154,7 @@ Remote sign-in is opt-in and has one way in: Silos ID (`SILOS_ID_URL` + `SILOS_O
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/silos?referralCode=aDkqEf)
 
-**Railway, one click — sign-in included.** The supported way to run Silos in the cloud is the [Railway](https://railway.com?referralCode=aDkqEf) template: one service running the released image (`ghcr.io/cheapestinference/silos`, kept up to date by Railway's image auto-updates), one volume at `/data` (it holds `~/.claude` and `~/.silos`), and an access token generated for you. Sign-in is **Silos ID** and it is already wired: the template asks for one thing, `SILOS_OWNER_EMAIL`, and you log in with Google or an email link on your instance's own domain — no auth provider to set up, no Firebase project of your own. Silos ID only vouches for who you are; your instance checks the email and mints its own session, and nothing of your data leaves it. Settings and details: [docs/deploy/railway-template.md](docs/deploy/railway-template.md).
+**Railway, one click — sign-in included.** The supported way to run Silos in the cloud is the [Railway](https://railway.com?referralCode=aDkqEf) template: one service running the released image (`ghcr.io/cheapestinference/silos`, kept up to date by Railway's image auto-updates), one volume at `/data` (it holds `~/.claude` and `~/.silos`), and an access token generated for you. A deploy can start with [Orca](https://github.com/stablyai/orca) added and running (`SILOS_APPS=orca`, read at the first start only). Sign-in is **Silos ID** and it is already wired: the template asks for one thing, `SILOS_OWNER_EMAIL`, and you log in with Google or an email link on your instance's own domain — no auth provider to set up, no Firebase project of your own. Silos ID only vouches for who you are; your instance checks the email and mints its own session, and nothing of your data leaves it. Settings and details: [docs/deploy/railway-template.md](docs/deploy/railway-template.md).
 
 <sub>The Railway links on this page carry the maintainer's referral code: deploying through them supports the project at no cost to you.</sub>
 
@@ -162,11 +164,12 @@ Remote sign-in is opt-in and has one way in: Silos ID (`SILOS_ID_URL` + `SILOS_O
 
 ```bash
 echo "SILOS_TOKEN=$(openssl rand -hex 32)" > .env   # your access token
+echo "SILOS_APPS=orca" >> .env                      # optional: start with Orca
 docker compose -f deploy/docker-compose.yml up -d --build
 curl -fsS http://127.0.0.1:3210/healthz          # {"ok":true}; then open /?token=<SILOS_TOKEN>
 ```
 
-Settings, the volume and Claude's login are as in [docs/deploy/railway-template.md](docs/deploy/railway-template.md); the comments in [`deploy/docker-compose.yml`](deploy/docker-compose.yml) say what to change.
+Without building, one `docker run` of the released image does the same ([With Docker, in one command](docs/deploy/railway-template.md#with-docker-in-one-command)). Settings, the volume, what Orca needs (1 GB of memory at least, a 3 GB volume) and Claude's login are as in [docs/deploy/railway-template.md](docs/deploy/railway-template.md); the comments in [`deploy/docker-compose.yml`](deploy/docker-compose.yml) say what to change.
 
 ## License and third-party terms
 

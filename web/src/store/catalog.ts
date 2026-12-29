@@ -6,12 +6,17 @@ import { setHarnessDescriptors } from '../lib/harnesses'
 import { reconcileSiloLooks } from '../lib/look'
 import type { State } from './state'
 
-export type CatalogSlice = Pick<State, 'catalog' | 'providers' | 'silos' | 'loadCatalog' | 'loadHarnesses' | 'loadProviders' | 'loadSilos'>
+export type CatalogSlice = Pick<
+  State,
+  'catalog' | 'providers' | 'ownLoginEmpty' | 'silos' | 'siloOffers' | 'loadCatalog' | 'loadHarnesses' | 'loadProviders' | 'loadSilos'
+>
 
 export const createCatalogSlice: StateCreator<State, [], [], CatalogSlice> = (set) => {
   return {
     silos: [],
+    siloOffers: null,
     providers: [],
+    ownLoginEmpty: [],
     catalog: [],
 
     // an honest catalog — boot-only, failure = an honest empty (the chips
@@ -41,7 +46,8 @@ export const createCatalogSlice: StateCreator<State, [], [], CatalogSlice> = (se
     async loadProviders() {
       try {
         const providers = await api.providers.list()
-        set({ providers: providers ?? [] })
+        // an automocked api answers undefined
+        set({ providers: providers ?? [], ownLoginEmpty: api.providers.ownLoginEmpty() ?? [] })
       } catch (e) {
         console.warn('failed to load providers:', e)
       }
@@ -49,14 +55,22 @@ export const createCatalogSlice: StateCreator<State, [], [], CatalogSlice> = (se
 
     async loadSilos() {
       try {
-        const { silos } = await api.silos.list()
-        set({ silos })
+        const { silos, available } = await api.silos.list()
+        // the app whose sheet is open was submitted by it: its card stays
+        // under the sheet until it is added
+        set((s) => {
+          const adding = s.siloOffers?.find((o) => o.id === s.addingApp)
+          const offers = available ?? []
+          const waits = adding !== undefined && !offers.some((o) => o.id === adding.id) && !silos.some((x) => x.id === adding.id && x.state === 'active')
+          return { silos, siloOffers: waits ? [...offers, adding].sort((a, b) => a.id.localeCompare(b.id)) : offers }
+        })
         // a look chosen from a silo was painted from its cache at boot:
         // settle it against what the active silos bring now (lib/look.ts)
         reconcileSiloLooks(silos)
       } catch {
         // best-effort: an unread registry keeps the surface as it was (the
         // next silo event reads it again)
+        set((s) => (s.siloOffers === null ? { siloOffers: [] } : {}))
       }
     },
   }

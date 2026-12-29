@@ -13,6 +13,7 @@ import { useStore } from '../src/store'
 import { api } from '../src/lib/api'
 import { WsClient } from '../src/lib/ws'
 import type { AgentView, KnowsEvent, MemoryLayers, SessionView } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api')
 const mockedApi = vi.mocked(api, { deep: true })
@@ -60,6 +61,7 @@ const liveSlice = () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   mockedApi.memory.list.mockResolvedValue(layers)
   mockedApi.context.list.mockResolvedValue({ shared: [], agent: [] })
   mockedApi.skillsCatalog.mockResolvedValue([])

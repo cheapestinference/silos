@@ -109,7 +109,7 @@ each answer means is in [reference/answers.md](reference/answers.md).
    into that task's `notes`, not into a second task. The answer to the
    message names the file and the task id. When that work is done (or not
    yours), close the message with
-   `{"state":"answered","answer":"<what you did / where it is / what is left>"}`
+   `{"turn":"$SILOS_TURN","state":"answered","answer":"<what you did / where it is / what is left>"}`
    — that answer is the reply; the sender sees it — and close the task.
 7. **Close the loop wherever the work ends.** Work often finishes in a
    session that never opened the task (an incident, a quick fix, a merge).

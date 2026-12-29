@@ -80,6 +80,7 @@ export function WriteInstructions({
     const body = dir && paths.trim() ? `---\npaths: ${paths.trim()}\n---\n\n${text.trim()}\n` : `${text.trim()}\n`
     try {
       await api.memory.write(target, body, {
+        version: null,
         ...(folder ? { folder } : {}),
         ...(confirmed ? { confirmed: true } : {}),
         ...(pick.ignoreLine ? { ignoreLine: true } : {}),
@@ -199,7 +200,7 @@ export function WriteInstructions({
                 type="button"
                 disabled={!ready || saving}
                 onClick={() => void save()}
-                className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
+                className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
               >
                 {saving ? 'Saving…' : saveWords(pick, agentName)}
               </button>

@@ -5,6 +5,7 @@
 // conversation stops, or is deleted), exited and its 24 h prune, pid reuse,
 // an unreadable listener, redaction, no churn on a cpu-only change; the
 // /proc parsers over fixture text, and the manifest. Fixtures are generic.
+import { approveSeen } from './approve-seen.js'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -662,7 +663,7 @@ describe('Home stays as quiet as it was', () => {
     })
     const m = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'docs', 'standard', 'reference', 'system.silo.json'), 'utf8'))
     expect(installer.submit({ manifest: m }, 'owner').code).toBe(201)
-    expect(installer.approve('system', { slotsOff: ['pulse'] }).code).toBe(200)
+    expect(approveSeen(installer, 'system', { slotsOff: ['pulse'] }).code).toBe(200)
     const listeners = [{ port: 5193, uid: 1000, user: 'op', pids: [22] }]
     w.src.observe(table(now, convTree(), listeners), now)
     kernel.refresh()
@@ -688,10 +689,12 @@ describe('Home stays as quiet as it was', () => {
       ['transition', 'exited'],
     ])
   })
-  it("the catalog: a process exiting and a worktree removed are the quiet ends; every other kernel kind's ends stay Done today", () => {
+  it("the catalog: a process exiting, a worktree removed and an instance absent or retired are the quiet ends; every other kernel kind's ends stay Done today", () => {
     expect(Object.entries(KERNEL_KINDS).flatMap(([k, kk]) => kk.states.filter((st) => st.quiet).map((st) => `${k}:${st.value}`))).toEqual([
       'process:exited',
       'worktree:removed',
+      'instance:absent',
+      'instance:retired',
     ])
   })
 })

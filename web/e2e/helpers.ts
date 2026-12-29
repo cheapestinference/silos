@@ -2197,7 +2197,7 @@ function seedExecutions(dataDir: string, agentFolder: string, webFolder: string)
 // read from the installed SDK so an SDK upgrade never breaks the stub.
 // `auth status --json` answers the account's STUB_AUTH_STATUS file (its
 // CLAUDE_CONFIG_DIR, or ~/.claude for the machine's), exit 1 when absent.
-const STUB_AUTH_STATUS = 'e2e-auth-status.json'
+export const STUB_AUTH_STATUS = 'e2e-auth-status.json'
 const PAIRED_CLAUDE = (
   JSON.parse(readFileSync(join(REPO_ROOT, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'), 'utf8')) as { claudeCodeVersion: string }
 ).claudeCodeVersion
@@ -2761,6 +2761,9 @@ export function seedMachine(dataDir: string): void {
     const k = 29 - Math.floor(h / 24)
     lines.push({ at: new Date(ms).toISOString(), disk: disk(k), mem: { usedBytes: Math.round((5 + 2 * Math.sin(h / 4)) * G), totalBytes: 16 * G }, load: 1.1 })
   }
+  // today's own sample: in the first hour after local midnight the newest
+  // hourly one above is still yesterday's, and the chart drew 29 days
+  lines.push({ at: new Date(now - 60_000).toISOString(), disk: disk(29), mem: { usedBytes: 5 * G, totalBytes: 16 * G }, load: 1.1 })
   const dir = join(dataDir, 'machine')
   mkdirSync(dir, { recursive: true })
   const byMonth = new Map<string, string[]>()
@@ -3193,4 +3196,11 @@ export async function openDigest(page: import('@playwright/test').Page): Promise
   const band = main.getByRole('region', { name: 'Daily digest' })
   await band.waitFor()
   return band
+}
+// from Home into the Console by the apps rail — the way to the conversations
+// sidebar, which Home does not carry. Lands where this tab last was in it: a
+// fresh one on the Map, on a phone the list itself.
+export async function openConsole(page: import('@playwright/test').Page): Promise<void> {
+  await page.getByTestId('apps-rail').getByTestId('rail-app-console').click()
+  await page.getByTestId('sidebar-conversations').waitFor({ state: 'attached' })
 }

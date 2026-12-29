@@ -70,7 +70,7 @@ export function PeriodEditor({
 
   const pill = (active: boolean, extra = ''): string =>
     `rounded-full px-2.5 py-0.5 text-[12.5px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30 ${
-      active ? 'bg-terracotta-soft font-medium text-terracotta' : 'text-ink-2 hover:text-ink'
+      active ? 'bg-terracotta-soft font-medium text-terracotta-strong' : 'text-ink-2 hover:text-ink'
     } ${extra}`
 
   return (
@@ -141,7 +141,9 @@ export function PeriodEditor({
                       data-testid={`${testId}-day-${w.day}`}
                       onClick={() => set({ day: w.day })}
                       className={`grid size-6 place-items-center rounded-full text-[11.5px] tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30 ${
-                        draft.day === w.day ? 'bg-terracotta font-medium text-canvas' : 'text-ink-2 hover:bg-terracotta-soft hover:text-terracotta'
+                        draft.day === w.day
+                          ? 'bg-terracotta-strong font-medium text-canvas'
+                          : 'text-ink-2 hover:bg-terracotta-soft hover:text-terracotta-strong'
                       }`}
                     >
                       {w.letter}
@@ -202,7 +204,7 @@ export function PeriodEditor({
                 type="button"
                 data-testid={`${testId}-band`}
                 onClick={() => set({ band: { from: '08:00', to: '20:00' } })}
-                className="rounded underline decoration-line underline-offset-2 hover:text-terracotta"
+                className="rounded underline decoration-line underline-offset-2 hover:text-terracotta-strong"
               >
                 only between some hours
               </button>
@@ -214,7 +216,7 @@ export function PeriodEditor({
       )}
 
       {problem ? (
-        <p role="alert" data-testid={`${testId}-problem`} className="text-[12.5px] text-terracotta">
+        <p role="alert" data-testid={`${testId}-problem`} className="text-[12.5px] text-terracotta-strong">
           {problem}
         </p>
       ) : consequence ? (

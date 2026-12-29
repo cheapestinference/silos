@@ -61,6 +61,67 @@ describe('CRUD', () => {
     expect(() => reg.create({ id: 'Mal Id!', name: 'X', folder: '/x' })).toThrow('invalid id')
     expect(() => reg.create({ id: 'ok', name: 'X', folder: 'relative' })).toThrow('absolute path')
   })
+  it('a name has a free id: cut, punctuation, another script, a reserved word, an archived holder', () => {
+    const born = (name: string): string => reg.create({ id: reg.freeId(name), name, folder: '/x' }).id
+    expect(born('Marketing for Example Europe team')).toBe('marketing-for-example-europe-tea')
+    expect(born('Marketing for Example Europe tech')).toBe('marketing-for-example-europe-tec')
+    expect(born('Marketing for Example Europe teams')).toBe('marketing-for-example-europe-t-2')
+    expect(born('R&D')).toBe('r-d')
+    expect(born('R/D')).toBe('r-d-2')
+    expect(born('🚀 Ops')).toBe('ops')
+    expect(born('C')).toBe('c')
+    expect(born('Мария')).toBe('agent')
+    expect(born('財務')).toBe('agent-2')
+    expect(born('財務 v2')).toBe('agent-3')
+    expect(born('Shared')).toBe('shared-2')
+    expect(born('Owner')).toBe('owner-2')
+    expect(born('Builder')).toBe('builder')
+    reg.archive('builder')
+    expect(born('Builder')).toBe('builder-2')
+    for (const a of reg.list(true)) expect(a.id).toMatch(/^[a-z0-9][a-z0-9-]{0,31}$/)
+  })
+  it('a name that leaves only a stub gives no id; an agent keeps its id through a rename to one', () => {
+    for (const name of ['C++', 'C#', '¡¡c!!', '!!!', '🚀']) {
+      expect(() => reg.freeId(name), name).toThrow()
+      expect(reg.idRefusal(name), name).not.toBeNull()
+    }
+    reg.create({ id: 'builder', name: 'Builder', folder: '/x' })
+    expect(reg.update('builder', { name: 'C++' }).id).toBe('builder')
+    reg.archive('builder')
+    expect(reg.unarchive('builder').name).toBe('C++')
+  })
+  it('one name, one agent in play: create, rename and unarchive refuse a taken one (case and spacing aside)', () => {
+    reg.create({ id: 'finance', name: 'Finance Desk', folder: '/x' })
+    reg.create({ id: 'builder', name: 'Builder', folder: '/x' })
+    const taken = /an agent called .* exists/
+    expect(() => reg.create({ id: 'other', name: ' finance  DESK ', folder: '/x' })).toThrow(taken)
+    expect(() => reg.update('builder', { name: 'FINANCE desk' })).toThrow(taken)
+    expect(reg.get('builder')?.name).toBe('Builder')
+    // its own name, in another case, is its own
+    expect(reg.update('builder', { name: ' BUILDER ' }).name).toBe('BUILDER')
+    // archived, it holds no name; coming back it is judged, by either door
+    reg.archive('finance')
+    reg.update('builder', { name: 'Finance desk' })
+    expect(() => reg.unarchive('finance')).toThrow(/rename that one first/)
+    expect(() => reg.update('finance', { archived: false })).toThrow(taken)
+    expect(reg.get('finance')?.archived).toBe(true)
+    expect(reg.update('finance', { archived: false, name: 'Ledger' }).archived).toBe(false)
+  })
+  it('agents that already share a name keep saving; only a change of name is judged', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        agents: [
+          { id: 'a', name: 'Twin', folder: '/x', skills: [] },
+          { id: 'b', name: 'twin', folder: '/y', skills: [] },
+        ],
+      }),
+    )
+    const old = new AgentRegistry(file)
+    old.load()
+    expect(old.update('b', { name: 'twin', emoji: 'x' }).emoji).toBe('x')
+    expect(old.archive('b').archived).toBe(true)
+  })
   it('archive removes from list() but not list(true); master cannot be archived', () => {
     reg.create({ id: 'finance', name: 'FINANCE', folder: '/x' })
     reg.archive('finance')
@@ -268,9 +329,9 @@ describe('resolveSender (cross-session link)', () => {
     expect(reg.resolveSender('a/b')).toBeNull()
     expect(reg.resolveSender(42)).toBeNull()
   })
-  it('an ambiguous match (two agents with the same name) -> null', () => {
-    reg.create({ id: 'twin-a', name: 'Twin', folder: '/home/u/a' })
-    reg.create({ id: 'twin-b', name: 'Twin', folder: '/home/u/b' })
+  it("an ambiguous match (one agent's name is another's id) -> null", () => {
+    reg.create({ id: 'twin', name: 'First', folder: '/home/u/a' })
+    reg.create({ id: 'other', name: 'Twin', folder: '/home/u/b' })
     expect(reg.resolveSender('Twin')).toBeNull()
   })
 })

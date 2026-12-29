@@ -30,6 +30,14 @@ const providers = [
 const turn = (over: Partial<Turn>): Turn => ({ index: 0, role: 'assistant', text: 'ok', tools: [], ts: null, ...over })
 
 describe('cannotRun', () => {
+  it('an engine whose own login is empty blocks a conversation left on the default — not one on a provider, nor one naming a provider/model', () => {
+    expect(cannotRun(null, providers, undefined, null, 'Pi')).toBe('Pi has no login of its own: pick what it runs on')
+    expect(cannotRun(null, providers, 'default', null, 'Pi')).not.toBeNull()
+    expect(cannotRun(null, providers, 'some-provider-id', null, 'Pi')).toBeNull()
+    expect(cannotRun(null, providers, undefined, 'anthropic/claude-x', 'Pi')).toBeNull()
+    expect(cannotRun(null, providers, undefined, null, null)).toBeNull()
+  })
+
   it("a refused last turn (the engine's synthetic band that closed the turn) is the reason, first line, as written", () => {
     const turns = [
       turn({ role: 'user', text: 'hi' }),
@@ -53,6 +61,16 @@ describe('cannotRun', () => {
     expect(cannotRun(null, providers, 'gone')).toBe('old proxy: key needed')
     expect(cannotRun({ turns: [] }, providers, 'ci')).toBeNull()
     expect(cannotRun({ turns: [] }, providers, 'default')).toBeNull()
+  })
+  it('a stored choice the server dropped is the reason, from its answer alone', () => {
+    const lost = { why: 'not-listed' as const, provider: 'ci', label: 'ci', model: 'kimi-k3' }
+    expect(cannotRun(null, providers, 'ci', 'kimi-k3', null, lost)).toContain('kimi-k3')
+    // the list on screen says otherwise: not worked out here
+    expect(cannotRun(null, providers, 'ci', 'not-in-the-list', null, null)).toBeNull()
+    expect(cannotRun(null, providers, 'deleted', 'kimi-k3', null, { why: 'provider-gone', provider: 'deleted', label: null, model: 'kimi-k3' })).toContain(
+      'kimi-k3',
+    )
+    expect(cannotRun(null, providers, 'deleted', null, null, { why: 'provider-gone', provider: 'deleted', label: null, model: null })).not.toBeNull()
   })
   it('a long reason is capped with an ellipsis', () => {
     const long = 'p: ' + 'x'.repeat(400)

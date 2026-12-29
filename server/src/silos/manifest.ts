@@ -6,9 +6,11 @@
 // «Versioning», conformance.md §1):
 //   ADDITIVE    — unknown ⇒ load what is understood, the field goes to `wants`
 //   RESTRICTIVE — unknown ⇒ the silo is REJECTED with a reason (must-understand)
-// Every spec field of v0 is additive and the restrictive class is EMPTY in v0
-// (its first planned member is `sensitive`, annex) — the rule already holds:
-// RESTRICTIVE_FIELDS is the list a kernel consults, empty today.
+// Every spec field of v0 is additive except `spec.apps` (25-12), the first
+// member of the restrictive class: this kernel runs apps, so it knows the
+// field — and UNDER it every unknown (a key, a step, a target) is
+// restrictive whatever its name (RESTRICTIVE_SUBTREES): what the kernel
+// would execute is understood whole or refused, never loaded with a want.
 //
 // The CONVENTION of each source is DERIVED from its canonical root — the root
 // class plus the glob's static directory prefix — never read from a manifest
@@ -39,6 +41,12 @@ export const DEFAULT_SCHEMA_PATH = join(import.meta.dirname, '..', '..', '..', '
 // field classes»): a v0.x field lands here when the standard publishes it as
 // restrictive and this kernel does not implement it yet.
 export const RESTRICTIVE_FIELDS: readonly string[] = []
+
+// Subtrees inside which EVERY unknown is restrictive, whatever its name
+// (conformance.md §1, §14): `spec.apps` — a step, a key or a target this
+// kernel does not know refuses the silo.
+export const RESTRICTIVE_SUBTREES: readonly string[] = ['/spec/apps']
+const underRestrictive = (instancePath: string): boolean => RESTRICTIVE_SUBTREES.some((t) => instancePath === t || instancePath.startsWith(`${t}/`))
 
 export interface SourceConvention {
   source: string // the source's id
@@ -173,7 +181,12 @@ function removeAt(obj: unknown, instancePath: string, prop: string): void {
 // The convention of a source: its root class + the glob's static directory
 // prefix (the segments before the first wildcard, minus the file pattern).
 // A glob that escapes its root or names no directory of its own derives none.
-export function deriveConvention(source: { id?: unknown; root?: unknown; glob?: unknown; kind?: unknown }): SourceConvention | { error: string } {
+// `silo`: the silo's id — a SCOPED kernel kind (instance) derives
+// `kernel:<kind>~<silo>`, its records being that silo's alone.
+export function deriveConvention(
+  source: { id?: unknown; root?: unknown; glob?: unknown; kind?: unknown },
+  silo?: string,
+): SourceConvention | { error: string } {
   const id = typeof source.id === 'string' ? source.id : '?'
   const root = String(source.root)
   // a kernel source reads no files: its convention is the kernel kind it
@@ -183,7 +196,10 @@ export function deriveConvention(source: { id?: unknown; root?: unknown; glob?: 
   if (root === 'kernel') {
     const kind = typeof source.kind === 'string' ? source.kind : ''
     if (!/^[a-z][a-z0-9_-]*$/.test(kind)) return { error: `source ${id}: a kernel source names the kernel kind it presents` }
-    const convention = `kernel:${kind}`
+    const scoped = kernelKind(kind)?.scoped === true
+    if (scoped && (silo === undefined || !/^[a-z0-9][a-z0-9-]*$/.test(silo)))
+      return { error: `source ${id}: the kernel kind ${kind} is scoped to its silo — the silo needs an id` }
+    const convention = scoped ? `kernel:${kind}~${silo!}` : `kernel:${kind}`
     return { source: id, root, glob: '', convention, dir: encodeURIComponent(convention) }
   }
   const glob = typeof source.glob === 'string' ? source.glob : ''
@@ -238,7 +254,7 @@ export function schemaCheck(raw: unknown, opts: ReadOptions = {}): SchemaReading
     for (const e of unknown) {
       const prop = String((e.params as { additionalProperty: string }).additionalProperty)
       const path = where(e.instancePath, prop)
-      if (restrictiveNames.has(prop)) {
+      if (restrictiveNames.has(prop) || underRestrictive(e.instancePath)) {
         if (!restrictive.includes(path)) restrictive.push(path)
       } else if (!wants.includes(path)) wants.push(path)
       removeAt(clone, e.instancePath, prop)
@@ -271,8 +287,10 @@ export function readManifest(raw: unknown, opts: ReadOptions = {}): ManifestRead
   // an edge-only silo (spec.relations, step 4) has no sources: nothing to read
   const sources = ((clone.spec as Record<string, unknown>).sources as Array<Record<string, unknown>> | undefined) ?? []
   const conventions: SourceConvention[] = []
+  const siloId =
+    typeof (clone.metadata as Record<string, unknown> | undefined)?.id === 'string' ? ((clone.metadata as Record<string, unknown>).id as string) : undefined
   for (const s of sources) {
-    const c = deriveConvention(s)
+    const c = deriveConvention(s, siloId)
     if ('error' in c) return { ok: false, reason: c.error, wants, restrictive }
     if (c.root === 'kernel') {
       if (!kernelKind(String(s.kind))) return { ok: false, reason: kernelKindMissing(c.source, String(s.kind)), wants, restrictive }

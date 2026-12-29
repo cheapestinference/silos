@@ -24,9 +24,8 @@ import { Pause, Pencil, Play, Square, Zap } from 'lucide-react'
 import { AutomationIcon, CommandIcon, RowMenuIcon } from '../lib/icons'
 import { useStore } from '../store'
 import { api } from '../lib/api'
-import { argvLine, commandOf, earlierKeptThread, foldRangeLabel, foldRoutine, foldWords, isEnded, promptGist } from '../lib/automations'
+import { argvLine, commandOf, earlierKeptThread, foldRangeLabel, foldRoutine, foldWords, isEnded, isPaused, promptGist } from '../lib/automations'
 import { isBeatAutomation } from '../lib/automations-signal'
-import { MASTER_ID, ANYWHERE_LABEL } from '../lib/constants'
 import type { CommandRun } from '../lib/types'
 import { RunRow } from './RunRow'
 import { HeaderButton, PageHeader, Seal } from './PageHeader'
@@ -34,8 +33,9 @@ import { AutomationFacts, BelongingSentence, useAutomationLive } from './automat
 import { AutomationEditor } from './automation/AutomationEditor'
 import { AutomationLimit } from './limits/AutomationLimit'
 import { UsageBlock, useFreshUsage } from './automation/AutomationUsage'
-import { beatHomeOpen, PAUSED_BEAT_WORDS } from '../lib/beat-home'
+import { beatHomeOpen, heldByArchive, PAUSED_BEAT_WORDS } from '../lib/beat-home'
 import { openAgentControl } from './agent/doors'
+import { automationAgentName } from '../lib/agent-name'
 
 // The history reads as results: consecutive "no news" runs fold into one
 // quiet row (click to unfold them in place); acted, failed, waiting and
@@ -91,7 +91,7 @@ function WhatItDoes({ prompt, label = 'What it asks' }: { prompt: string; label?
       type="button"
       onClick={() => setOpen((v) => !v)}
       aria-expanded={open}
-      className="ml-1.5 rounded text-xs text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+      className="ml-1.5 rounded text-xs text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta"
     >
       {open ? 'less' : 'show all'}
     </button>
@@ -250,7 +250,7 @@ function MoreMenu({ automationId, templatable, phoneItems = [] }: { automationId
             </button>
           ) : null}
           {saveError ? (
-            <p className="px-3 pb-1.5 text-xs leading-snug text-terracotta" data-testid="save-template-problem">
+            <p className="px-3 pb-1.5 text-xs leading-snug text-terracotta-strong" data-testid="save-template-problem">
               {saveError}
             </p>
           ) : null}
@@ -265,7 +265,7 @@ function MoreMenu({ automationId, templatable, phoneItems = [] }: { automationId
               close()
               void useStore.getState().deleteAutomation(automationId)
             }}
-            className={`block w-full px-3 py-1.5 text-left text-sm ${sure ? 'bg-terracotta-soft text-terracotta' : 'text-ink hover:bg-canvas hover:text-terracotta'}`}
+            className={`block w-full px-3 py-1.5 text-left text-sm ${sure ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink hover:bg-canvas hover:text-terracotta-strong'}`}
           >
             {sure ? 'Delete — sure?' : 'Delete'}
           </button>
@@ -325,7 +325,7 @@ export function AutomationsPage() {
           <p className="text-sm text-ink-2">Reading automations…</p>
           <button
             type="button"
-            className="text-sm text-ink underline underline-offset-2 hover:text-terracotta"
+            className="text-sm text-ink underline underline-offset-2 hover:text-terracotta-strong"
             onClick={() => void useStore.getState().loadAutomations()}
           >
             Retry
@@ -343,14 +343,15 @@ export function AutomationsPage() {
 
   const agent = agents.find((a) => a.id === automation.agentId)
   const command = commandOf(automation)
-  const agentName = automation.agentId === MASTER_ID ? ANYWHERE_LABEL : (agent?.name ?? automation.agentId)
+  const agentName = automationAgentName(automation, agents)
 
   if (editing) {
     return <AutomationEditor key={automation.id} mode="edit" automation={automation} onDone={() => setEditing(false)} />
   }
   // an ended once says «ended» (AutomationFacts), never «paused»
   const done = isEnded(automation, nowTick, live)
-  const stateWord = done ? 'ended' : live ? 'running' : automation.paused ? 'paused' : automation.approval ? 'asks first' : null
+  const archived = heldByArchive(agents, automation.agentId, automation.agentArchived)
+  const stateWord = done ? 'ended' : live ? 'running' : archived ? 'archived' : isPaused(automation) ? 'paused' : automation.approval ? 'asks first' : null
   const thread = automation.thread
   const keepInfo = thread.mode === 'keep' && thread.folder && thread.sessionId ? { folder: thread.folder, sessionId: thread.sessionId } : null
   const waiting = pending.filter((r) => r.automationId === automation.id)
@@ -379,7 +380,7 @@ export function AutomationsPage() {
         facts={<AutomationFacts automation={automation} stateWord={stateWord} />}
         notes={
           <>
-            <BelongingSentence agentId={automation.agentId} thread={automation.thread} agent={agent} command={command} oneLine />
+            <BelongingSentence agentId={automation.agentId} agentName={agentName} thread={automation.thread} agent={agent} command={command} oneLine />
             {isBeatAutomation(automation) ? (
               // a heartbeat's rhythm is not edited here (the server refuses
               // it); this page IS its home — its runs and Run now
@@ -392,7 +393,7 @@ export function AutomationsPage() {
                     type="button"
                     data-testid="beat-schedule-door"
                     onClick={() => openAgentControl(automation.agentId)}
-                    className="text-ink-2 hover:text-terracotta"
+                    className="text-ink-2 hover:text-terracotta-strong"
                   >
                     Set its rhythm on {agentName}&rsquo;s page ›
                   </button>
@@ -402,6 +403,17 @@ export function AutomationsPage() {
                   {agentName}&rsquo;s heartbeat — {PAUSED_BEAT_WORDS}
                 </p>
               )
+            ) : archived ? (
+              <p data-testid="automation-archived" className="mt-0.5 text-[12.5px] text-ink-2">
+                Its agent is archived — nothing of it runs until the agent is restored ·{' '}
+                <button
+                  type="button"
+                  onClick={() => useStore.getState().changePage({ kind: 'settings', tab: 'archived' })}
+                  className="hover:text-terracotta-strong"
+                >
+                  Restore in Settings › Archived agents ›
+                </button>
+              </p>
             ) : null}
           </>
         }
@@ -416,17 +428,17 @@ export function AutomationsPage() {
               <div className="hidden md:contents">
                 <HeaderButton
                   testId="automation-pause"
-                  label={automation.paused ? 'Resume' : 'Pause'}
+                  label={isPaused(automation) ? 'Resume' : 'Pause'}
                   onClick={() =>
-                    void (automation.paused ? useStore.getState().resumeAutomation(automation.id) : useStore.getState().pauseAutomation(automation.id))
+                    void (isPaused(automation) ? useStore.getState().resumeAutomation(automation.id) : useStore.getState().pauseAutomation(automation.id))
                   }
                 >
-                  {automation.paused ? (
+                  {isPaused(automation) ? (
                     <Play size={15} aria-hidden="true" className="sm:hidden" />
                   ) : (
                     <Pause size={15} aria-hidden="true" className="sm:hidden" />
                   )}
-                  <span className="hidden sm:inline">{automation.paused ? 'Resume' : 'Pause'}</span>
+                  <span className="hidden sm:inline">{isPaused(automation) ? 'Resume' : 'Pause'}</span>
                 </HeaderButton>
               </div>
             )}
@@ -455,15 +467,20 @@ export function AutomationsPage() {
                 <span className="hidden sm:inline">Stop</span>
               </HeaderButton>
             ) : null}
-            <HeaderButton
-              primary
-              testId="automation-run-now"
-              label={done ? 'Run again' : 'Run now'}
-              onClick={() => void api.automations.runNow(automation.id).then(() => useStore.getState().loadAutomationRuns(automation.id))}
-            >
-              <Zap size={15} aria-hidden="true" className="sm:hidden" />
-              <span className="hidden sm:inline">{done ? 'Run again' : 'Run now'}</span>
-            </HeaderButton>
+            {/* nothing of an archived agent runs (the server refuses it): the
+              band says why, with the way back, and offers no Run now. Any
+              other refusal is said by the store */}
+            {archived ? null : (
+              <HeaderButton
+                primary
+                testId="automation-run-now"
+                label={done ? 'Run again' : 'Run now'}
+                onClick={() => void useStore.getState().runNowAutomation(automation.id)}
+              >
+                <Zap size={15} aria-hidden="true" className="sm:hidden" />
+                <span className="hidden sm:inline">{done ? 'Run again' : 'Run now'}</span>
+              </HeaderButton>
+            )}
             {isBeatAutomation(automation) ? null : (
               <MoreMenu
                 automationId={automation.id}
@@ -474,9 +491,11 @@ export function AutomationsPage() {
                     : [
                         {
                           testId: 'automation-pause-menu',
-                          label: automation.paused ? 'Resume' : 'Pause',
+                          label: isPaused(automation) ? 'Resume' : 'Pause',
                           onSelect: () =>
-                            void (automation.paused ? useStore.getState().resumeAutomation(automation.id) : useStore.getState().pauseAutomation(automation.id)),
+                            void (isPaused(automation)
+                              ? useStore.getState().resumeAutomation(automation.id)
+                              : useStore.getState().pauseAutomation(automation.id)),
                         },
                       ]),
                   { testId: 'automation-edit-menu', label: 'Edit', onSelect: () => setEditing(true) },
@@ -509,13 +528,16 @@ export function AutomationsPage() {
           <span className="min-w-0 flex-1 text-ink">
             Waiting for your go{r.promptOverride ? <span className="text-ink-2"> — {r.promptOverride}</span> : null}
           </span>
-          <button
-            type="button"
-            onClick={() => void approveRun(r.id)}
-            className="rounded-md bg-terracotta px-2.5 py-1 font-medium text-on-terracotta hover:opacity-90"
-          >
-            Approve
-          </button>
+          {/* its go is refused too while the agent is archived; Skip is not */}
+          {archived ? null : (
+            <button
+              type="button"
+              onClick={() => void approveRun(r.id)}
+              className="rounded-md bg-terracotta-strong px-2.5 py-1 font-medium text-on-terracotta hover:opacity-90"
+            >
+              Approve
+            </button>
+          )}
           <button type="button" onClick={() => void skipRun(r.id)} className="rounded-md px-2 py-1 text-ink-2 hover:text-ink">
             Skip
           </button>
@@ -527,7 +549,7 @@ export function AutomationsPage() {
           onClick={() => {
             void openSession(keepInfo.folder, keepInfo.sessionId)
           }}
-          className="shrink-0 border-b border-line px-4 py-1.5 text-left text-xs font-medium text-terracotta hover:underline"
+          className="shrink-0 border-b border-line px-4 py-1.5 text-left text-xs font-medium text-terracotta-strong hover:underline"
         >
           Open its conversation →
         </button>
@@ -539,7 +561,7 @@ export function AutomationsPage() {
           onClick={() => {
             void openSession(earlier.folder, earlier.id)
           }}
-          className="shrink-0 border-b border-line px-4 py-1.5 text-left text-xs text-ink-2 hover:text-terracotta"
+          className="shrink-0 border-b border-line px-4 py-1.5 text-left text-xs text-ink-2 hover:text-terracotta-strong"
         >
           Earlier heartbeats ran in one thread — open it ›
         </button>

@@ -42,7 +42,7 @@ export function AgentMeasures({ agents }: { agents: readonly AgentView[] }) {
 
   const num = (n: number | undefined, accent = false): ReactNode => (
     <td
-      className={`px-2 py-2 text-right font-mono text-[12px] tabular-nums ${n === undefined ? 'text-ink-3' : n === 0 ? 'text-ink-3' : accent ? 'text-terracotta' : 'text-ink'}`}
+      className={`px-2 py-2 text-right font-mono text-[12px] tabular-nums ${n === undefined ? 'text-ink-3' : n === 0 ? 'text-ink-3' : accent ? 'text-terracotta-strong' : 'text-ink'}`}
     >
       {n === undefined ? '—' : n}
     </td>
@@ -95,7 +95,7 @@ export function AgentMeasures({ agents }: { agents: readonly AgentView[] }) {
           {rows.map(({ agent, m }) => (
             <tr key={agent.id} className="border-t border-line" data-testid="agent-measures-row">
               <th scope="row" className="max-w-[12rem] px-2 py-2 text-left font-normal">
-                <button type="button" onClick={() => changePage({ kind: 'agent', id: agent.id })} className="truncate text-ink hover:text-terracotta">
+                <button type="button" onClick={() => changePage({ kind: 'agent', id: agent.id })} className="truncate text-ink hover:text-terracotta-strong">
                   {agent.emoji} {agent.name}
                 </button>
               </th>

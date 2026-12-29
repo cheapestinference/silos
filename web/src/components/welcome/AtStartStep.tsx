@@ -35,7 +35,7 @@ function ClassTick({ c, on, sends, onToggle }: { c: ChosenClass; on: boolean; se
           {line ? (
             <span
               data-testid={`start-${c.id}-line`}
-              className={`mt-0.5 block text-xs leading-relaxed ${c.recommended && !on ? 'text-terracotta' : 'text-ink-2'}`}
+              className={`mt-0.5 block text-xs leading-relaxed ${c.recommended && !on ? 'text-terracotta-strong' : 'text-ink-2'}`}
             >
               {line}
             </span>
@@ -63,7 +63,7 @@ function MachineTick({ c, on, words, onToggle }: { c: ChosenClass; on: boolean; 
           <span className="block text-[14px] text-ink">{AT_START_MACHINE}</span>
           <span className="mt-0.5 block text-xs leading-relaxed text-ink-2">{words}</span>
           {on ? null : (
-            <span data-testid={`start-${c.id}-line`} className="mt-0.5 block text-xs leading-relaxed text-terracotta">
+            <span data-testid={`start-${c.id}-line`} className="mt-0.5 block text-xs leading-relaxed text-terracotta-strong">
               {classOffWords(c)}
             </span>
           )}

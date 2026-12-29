@@ -9,6 +9,7 @@
 // agent's Secrets tab — every agent name here is its door, and each row
 // there it cannot edit comes back here, «in the Vault ›», open on itself
 // (?entry=<id>). The tab edits its own, this page manages the ring.
+import { SEG_GROUP, segItem } from './segmented'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Hourglass, Plus } from 'lucide-react'
@@ -46,6 +47,7 @@ import {
   type AnnotatedVaultEntry,
   type VaultPageAgent,
 } from '../lib/vault-page'
+import { agentNameIn } from '../lib/agent-name'
 
 // ---- the visibility picker — shared by the composer and the row editor.
 // Three choices in the Knows scope vocabulary (the selected one takes its
@@ -180,7 +182,7 @@ function AgentNames({ names, agents, max = 3 }: { names: string[]; agents: Vault
                 type="button"
                 onClick={() => openAgentSecrets(a.id)}
                 title={`${n}’s Secrets — what reaches it, and why`}
-                className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta/50"
+                className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta/50"
               >
                 {n}
               </button>
@@ -236,7 +238,7 @@ function EntryRow({
   const [warnings, setWarnings] = useState<string[]>([])
   // what the last save answered: the tasks it let go
   const [released, setReleased] = useState<string | null>(null)
-  const agentName = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const agentName = (id: string): string => agentNameIn(agents, id)
   const rowRef = useRef<HTMLLIElement | null>(null)
   // re-arm the editor whenever the row opens (or the entry changed under it)
   useEffect(() => {
@@ -327,7 +329,7 @@ function EntryRow({
 
   // written by an agent into its own scope (createdBy) — named, so the owner
   // tells at a glance what they typed from what an agent stored itself
-  const author = v.entry.createdBy ? (agents.find((a) => a.id === v.entry.createdBy)?.name ?? v.entry.createdBy) : null
+  const author = v.entry.createdBy ? agentNameIn(agents, v.entry.createdBy) : null
 
   // every agent named is a door to its Secrets tab — what reaches it, and why
   const names = (list: string[], max = 3): ReactNode => <AgentNames names={list} agents={agents} max={max} />
@@ -386,7 +388,7 @@ function EntryRow({
         ) : null}
         {asks.length > 0 ? (
           // said BEFORE the gesture: what signing this entry lets go
-          <span className="inline-flex items-center gap-1 text-[11px] text-terracotta" data-testid="vault-unblocks">
+          <span className="inline-flex items-center gap-1 text-[11px] text-terracotta-strong" data-testid="vault-unblocks">
             <Hourglass size={11} aria-hidden="true" className="shrink-0" />
             unblocks {asks.map((a) => a.ref).join(', ')}
           </span>
@@ -410,7 +412,7 @@ function EntryRow({
                 type="button"
                 onClick={() => void saveVisibility()}
                 disabled={busy || draftToScope(draft) === null}
-                className="mt-2 rounded-md bg-terracotta px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+                className="mt-2 rounded-md bg-terracotta-strong px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
               >
                 {busy ? 'Saving…' : 'Save visibility'}
               </button>
@@ -425,7 +427,7 @@ function EntryRow({
           {asks.length > 0 && binding === 'idle' && !v.entry.public ? (
             <p className="max-w-[62ch] text-[11px] leading-snug text-ink-2">
               {asks.length === 1 ? `${asks[0]!.ref} waits for you to sign it` : `${asks.length} tasks wait for you to sign it`} —{' '}
-              <button type="button" onClick={() => setBinding('editing')} className="text-terracotta hover:underline">
+              <button type="button" onClick={() => setBinding('editing')} className="text-terracotta-strong hover:underline">
                 review {asks.length === 1 ? 'the proposal' : 'the proposals'}
               </button>
               .
@@ -487,7 +489,7 @@ function EntryRow({
                     type="button"
                     onClick={() => void handBack()}
                     disabled={busy}
-                    className="rounded-md bg-terracotta px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+                    className="rounded-md bg-terracotta-strong px-2.5 py-1 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
                   >
                     Hand it over
                   </button>
@@ -507,10 +509,10 @@ function EntryRow({
                     <dt className="text-ink-3">agents call</dt>
                     <dd className="break-all font-mono text-ink-2">{egressUrl(v.entry.name)}</dd>
                   </dl>
-                  <button type="button" onClick={() => setBinding('editing')} className="text-[11px] text-ink-2 hover:text-terracotta">
+                  <button type="button" onClick={() => setBinding('editing')} className="text-[11px] text-ink-2 hover:text-terracotta-strong">
                     Change the signing
                   </button>
-                  <SignedCallsFold filter={{ entry: v.entry.id }} nameOf={(id) => (id === null ? 'you' : (agents.find((a) => a.id === id)?.name ?? id))} />
+                  <SignedCallsFold filter={{ entry: v.entry.id }} nameOf={(id) => (id === null ? 'you' : agentNameIn(agents, id))} />
                   <SigningLimits />
                 </div>
               ) : (
@@ -581,8 +583,8 @@ function EntryRow({
               onConfirm={() => void run(() => api.vault.remove(v.entry.id), 'Could not delete')}
               ariaLabel={`delete ${v.entry.name}`}
               confirmLabel={`${lossPhrase(v)} — sure?`}
-              className="rounded-md border border-line px-2.5 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
-              armedClassName="rounded-md bg-terracotta px-2.5 py-1 text-xs font-medium text-on-terracotta"
+              className="rounded-md border border-line px-2.5 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
+              armedClassName="rounded-md bg-terracotta-strong px-2.5 py-1 text-xs font-medium text-on-terracotta"
             >
               Delete
             </ConfirmButton>
@@ -673,7 +675,7 @@ function AddComposer({
           type="button"
           onClick={() => void add()}
           disabled={!ready || saving}
-          className="ml-auto rounded-md bg-terracotta px-3 py-1.5 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+          className="ml-auto rounded-md bg-terracotta-strong px-3 py-1.5 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
         >
           {saving ? 'Saving…' : 'Add to vault'}
         </button>
@@ -769,7 +771,7 @@ export function VaultPage({ sign, entry, add }: { sign?: string; entry?: string;
         testId="vault-header"
         title="System"
         tabs={<SystemTabs />}
-        facts={<span className="min-w-0 truncate">{pulse || 'Nothing stored yet'}</span>}
+        facts={<span className="min-w-0 max-md:whitespace-normal md:truncate">{pulse || 'Nothing stored yet'}</span>}
         actions={
           !empty && entries !== null ? (
             <HeaderButton primary expanded={composerOpen} onClick={() => setComposerOpen(true)} testId="vault-add">
@@ -788,7 +790,7 @@ export function VaultPage({ sign, entry, add }: { sign?: string; entry?: string;
           </p>
 
           {error ? (
-            <p role="alert" className="mt-3 text-sm text-terracotta">
+            <p role="alert" className="mt-3 text-sm text-terracotta-strong">
               {error}
             </p>
           ) : null}
@@ -816,15 +818,9 @@ export function VaultPage({ sign, entry, add }: { sign?: string; entry?: string;
                 placeholder="Search by name or agent…"
                 className="min-w-0 flex-1 basis-48 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs outline-none placeholder:text-ink-3 focus:border-terracotta"
               />
-              <div className="flex items-center gap-0.5 rounded-md border border-line p-0.5" role="group" aria-label="sort">
+              <div className={SEG_GROUP} role="group" aria-label="sort">
                 {(['name', 'oldest'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    aria-pressed={sort === s}
-                    onClick={() => setSort(s)}
-                    className={`rounded px-2 py-1 text-[11px] transition-colors ${sort === s ? 'bg-panel font-medium text-ink' : 'text-ink-3 hover:text-ink'}`}
-                  >
+                  <button key={s} type="button" aria-pressed={sort === s} onClick={() => setSort(s)} className={segItem(sort === s)}>
                     {s === 'name' ? 'Name' : 'Oldest first'}
                   </button>
                 ))}

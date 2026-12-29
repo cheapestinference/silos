@@ -10,7 +10,7 @@
 import { useId, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import type { AgentView } from '../../lib/types'
 import type { EngineRow } from '../../lib/first-run'
-import { AGENT_SLUG_MAX, PROJECT_SLUG_MAX, projectName, slugOf, type Birth, type BirthProblems } from '../../lib/birth'
+import { AGENT_SLUG_MAX, freeSlug, projectSlug, type Birth, type BirthProblems } from '../../lib/birth'
 import {
   ENGINE_FIELD,
   PROJECT_ASK,
@@ -158,7 +158,7 @@ export function ProjectField({
               >
                 {projectsFolder.shown}
               </button>
-              /{slugOf(projectName(birth), PROJECT_SLUG_MAX) || '<name>'}
+              /{projectSlug(birth, known, projectsFolder.path) || '<name>'}
             </span>
             {PROJECT_NEW_TAIL}
           </p>
@@ -169,12 +169,12 @@ export function ProjectField({
         </p>
       )}
       {problems.project ? (
-        <p role="alert" className="mt-1 text-xs text-terracotta">
+        <p role="alert" className="mt-1 text-xs text-terracotta-strong">
           {problems.project}
         </p>
       ) : null}
       {errors.project ? (
-        <p role="alert" className="mt-1 text-xs text-terracotta">
+        <p role="alert" className="mt-1 text-xs text-terracotta-strong">
           {errors.project}
         </p>
       ) : null}
@@ -205,7 +205,9 @@ export function AgentFields({
   const uid = useId()
   const enter = enterOn(onEnter)
   const name = birth.name.trim()
-  const idPreview = slugOf(birth.name, AGENT_SLUG_MAX)
+  // the server derives it (it also counts the archived agents)
+  const taken = useStore((s) => s.agents)
+  const idPreview = freeSlug(birth.name, AGENT_SLUG_MAX, 'agent', (id) => taken.some((a) => a.id === id))
   return (
     <>
       <div>
@@ -224,15 +226,14 @@ export function AgentFields({
           onChange={(e) => onBirth({ name: e.target.value })}
           className={`font-display text-[17px] ${field}`}
         />
-        {name !== '' ? (
-          problems.nameEmpty ? (
-            <p className="mt-1 text-xs text-terracotta">The name needs letters or digits.</p>
-          ) : (
-            <p className="mt-1 font-mono text-xs text-ink-3">{idPreview}</p>
-          )
+        {name !== '' && !problems.name ? <p className="mt-1 font-mono text-xs text-ink-3">{idPreview}</p> : null}
+        {problems.name ? (
+          <p role="alert" className="mt-1 text-xs text-terracotta-strong">
+            {problems.name}
+          </p>
         ) : null}
         {errors.name ? (
-          <p role="alert" className="mt-1 text-xs text-terracotta">
+          <p role="alert" className="mt-1 text-xs text-terracotta-strong">
             {errors.name}
           </p>
         ) : null}
@@ -253,7 +254,7 @@ export function AgentFields({
           className={`resize-y font-display text-[15px] leading-snug ${field}`}
         />
         {problems.mission ? (
-          <p role="alert" className="mt-1 text-xs text-terracotta">
+          <p role="alert" className="mt-1 text-xs text-terracotta-strong">
             {problems.mission}
           </p>
         ) : null}

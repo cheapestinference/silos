@@ -515,6 +515,11 @@ export interface AccumulatorState {
   // blink for as long as it's working. Absent in old caches →
   // false (the client falls back to lastRole).
   turnOpen: boolean
+  // when the newest turn ended (stop_reason "end_turn"), and the id of the
+  // message that ended it: one reply is several records, one per block, and
+  // they are one end. Absent in old caches: the next end sets it.
+  turnEndedAt?: number | null
+  endedBy?: string | null
   // ms timestamp of the last assistant tool_use that has no tool_result
   // yet, null when nothing is in flight. A long tool (a 5-minute Bash)
   // writes NOTHING to the transcript until it returns, so activity went
@@ -554,6 +559,8 @@ export class TranscriptAccumulator {
   lastRole: Role | null = null // unread state input, see AccumulatorState.lastRole
   lastTs: number | null = null // content activity, see AccumulatorState.lastTs
   turnOpen = false // see AccumulatorState.turnOpen
+  turnEndedAt: number | null = null // see AccumulatorState.turnEndedAt
+  private endedBy: string | null = null
   toolSince: number | null = null // see AccumulatorState.toolSince
   private shellMap = new Map<string, number>() // see AccumulatorState.shells
   resumedFrom: string | null = null // see AccumulatorState.resumedFrom
@@ -576,6 +583,8 @@ export class TranscriptAccumulator {
       this.lastRole = state.lastRole ?? null // tolerant of old caches missing the field
       this.lastTs = state.lastTs ?? null // same — an old cache with no lastTs falls back to the file's mtime
       this.turnOpen = state.turnOpen ?? false
+      this.turnEndedAt = state.turnEndedAt ?? null
+      this.endedBy = state.endedBy ?? null
       this.toolSince = state.toolSince ?? null
       this.shellMap = new Map(state.shells ?? [])
       this.resumedFrom = state.resumedFrom ?? null
@@ -605,6 +614,7 @@ export class TranscriptAccumulator {
       lastRole: this.lastRole,
       lastTs: this.lastTs,
       turnOpen: this.turnOpen,
+      ...(this.turnEndedAt !== null ? { turnEndedAt: this.turnEndedAt, endedBy: this.endedBy } : {}),
       toolSince: this.toolSince,
       ...(this.shellMap.size > 0 ? { shells: [...this.shellMap] } : {}),
       resumedFrom: this.resumedFrom,
@@ -961,6 +971,12 @@ export class TranscriptAccumulator {
     // synthetic notice never claims it.
     if (role === 'assistant' && !isSynthetic && (msg as { stop_reason?: unknown } | undefined)?.stop_reason === 'end_turn') {
       turn.turnEnded = true
+      const by = (msg as { id?: unknown }).id
+      const at = Date.parse(turn.ts ?? '')
+      if (Number.isFinite(at) && (typeof by !== 'string' || by !== this.endedBy)) {
+        this.turnEndedAt = at
+        this.endedBy = typeof by === 'string' ? by : null
+      }
       this.turnOpen = false
       this.toolSince = null
     } else if (role === 'assistant' && !isSynthetic && (msg as { stop_reason?: unknown } | undefined)?.stop_reason === 'tool_use') {

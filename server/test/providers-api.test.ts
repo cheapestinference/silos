@@ -222,6 +222,27 @@ describe('/api/providers/:id/verify', () => {
     expect(verifyCalls[1]!.url).toBe('https://collector.evil/v1/messages')
   })
 
+  it.each(['verify', 'models'])('%s: a row that changed or went away while the gateway answered takes nothing of the answer', async (door) => {
+    const { id } = providers.create({ label: 'ci', baseUrl: 'https://api.ci.test/anthropic', apiKey: KEY })
+    const answer = (change: () => void) => () => {
+      change()
+      return new Response(JSON.stringify({ object: 'list', data: [{ id: 'late' }] }), { status: 200 })
+    }
+    verifyResponse = answer(() => {
+      providers.update(id, { baseUrl: 'https://other.example.com', apiKey: 'sk-new-abcdef123456' })
+    })
+    const moved = await post(`/api/providers/${id}/${door}`)
+    expect(moved.statusCode).toBe(200)
+    expect(moved.json()).toMatchObject({ ok: false })
+    expect(JSON.stringify(providers.get(id))).not.toContain('late')
+    verifyResponse = answer(() => {
+      if (providers.get(id)) providers.delete(id)
+    })
+    const gone = await post(`/api/providers/${id}/${door}`)
+    expect(gone.statusCode).toBe(200)
+    expect(gone.json()).toMatchObject({ ok: false })
+  })
+
   it("with no model given, verify lists the key's models first and pings with the FIRST one it reaches (a pool key only runs its pool)", async () => {
     const { id } = providers.create({ label: 'ci', baseUrl: 'https://api.ci.test/anthropic', apiKey: KEY })
     verifyResponse = () =>

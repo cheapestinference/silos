@@ -8,7 +8,10 @@
 // no agent page at all (a cold start): in that case `selectedAgentId` is
 // also null and EmptyChatHeader (with its back button) is all that's
 // needed — EmptyState (inside Transcript) decides which variant to show.
+import { MASTER_ID } from '../lib/constants'
+import { EngineMovedStrip } from './EngineMoved'
 import { useRef, useState, useEffect } from 'react'
+import type { ReactNode } from 'react'
 import { Lock, RotateCcw, TriangleAlert } from 'lucide-react'
 import { ChatIcon, ConsoleIcon, ListIcon } from '../lib/icons'
 import { useStore } from '../store'
@@ -21,8 +24,12 @@ import { api, ApiError } from '../lib/api'
 import { Transcript } from './Transcript'
 import { Composer, type ComposerHandle } from './Composer'
 import { ConsoleCue } from './ConsoleCue'
+import { OpenConsole } from './PlanProposal'
 import { TerminalPanel, TerminalView, consoleTheme, consoleLightTheme } from './TerminalPanel'
+import { useHarness } from '../lib/harnesses'
 import { useDarkMode } from './Sidebar'
+import { useConversationFocus } from '../hooks/useConversationFocus'
+import { agentNameIn } from '../lib/agent-name'
 
 // a shared back button — an agent with no sessions (selectAgent jumps
 // straight to 'chat' so the composer is reachable) arrives at the chat
@@ -107,7 +114,7 @@ function TerminalBanner({ onContinue, reason, mtime }: { onContinue: () => void;
     <div className="mx-4 mb-2 flex items-center gap-2 border-b border-line/70 px-1 pb-2 text-[12px] text-ink-2">
       <Pulse />
       <span className="min-w-0 flex-1 truncate">Terminal session — following live.</span>
-      <button type="button" onClick={onContinue} className="shrink-0 text-terracotta hover:underline">
+      <button type="button" onClick={onContinue} className="shrink-0 text-terracotta-strong hover:underline">
         Continue in Silos ›
       </button>
     </div>
@@ -178,7 +185,7 @@ export function isReadOnly(reason: ViewReason | null): boolean {
 // family (a status line, not a call to action), on the panel tone so it
 // reads as a different surface from the messages.
 const stripClass = 'mx-4 mb-3 flex shrink-0 items-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 text-[12px] text-ink-2'
-const stripAction = 'shrink-0 text-terracotta hover:underline'
+const stripAction = 'shrink-0 text-terracotta-strong hover:underline'
 
 function TranscriptFooter({ reason }: { reason: ViewReason }) {
   const automations = useStore((s) => s.automations)
@@ -205,7 +212,7 @@ function TranscriptFooter({ reason }: { reason: ViewReason }) {
     }
     case 'nested': {
       const parent = reason.parent
-      const who = agents.find((a) => a.id === reason.agentId)?.name ?? reason.agentId
+      const who = agentNameIn(agents, reason.agentId)
       why = parent ? `Nested run launched from “${parent.title}”; runs never open a console` : `Nested run of ${who}; runs never open a console`
       button = parent ? { label: 'Open the conversation that ran it ›', onClick: () => void useStore.getState().openSession(parent.folder, parent.id) } : null
       break
@@ -240,7 +247,9 @@ function ConsoleFallbackStrip({ error, onRetry }: { error: string; onRetry: () =
   )
 }
 
-export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
+// `dock`: what waits on the owner when the context column is not on screen
+// (WaitingDock) — over the composer in chat, under the console in console.
+export function Chat({ modeSelector = true, dock = null }: { modeSelector?: boolean; dock?: ReactNode } = {}) {
   const selected = useStore((s) => s.selected)
   const selectedAgentId = useStore((s) => s.selectedAgentId)
   const composerRef = useRef<ComposerHandle>(null)
@@ -256,7 +265,6 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
 
   // the console serves both an open session (--resume) and starting a new
   // conversation (a fresh claude in the agent's folder).
-  const canConsole = Boolean(selected || selectedAgentId)
   // an old rotation of a thread (a newer session continues it) reads as its
   // transcript even in console mode — the live console is the tip's.
   const agents = useStore((s) => s.agents)
@@ -266,6 +274,11 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
   // server refuses too — 409): a --resume on it would make the run one of
   // the owner's threads and spawn a claude nobody is driving.
   const selectedView = selected ? (allSessions.find((s) => s.folder === selected.folder && s.id === selected.id) ?? null) : null
+  // …on an engine whose console Silos can open (descriptor `console`): a
+  // chat-only engine's conversations are chat, with no selector to a console
+  // that would only refuse.
+  const engine = useHarness(selectedView?.harness ?? agents.find((a) => a.id === selectedAgentId)?.framework)
+  const canConsole = Boolean(selected || selectedAgentId) && engine.console
   // the birth comes from the overview row, or — for a session outside the
   // capped overview (⌘K, a link) — from the open detail's own meta.
   // …or from the console route's own refusal (409 naming the run), which can
@@ -314,10 +327,23 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
             })()
           : chatFallback !== null
             ? { kind: 'fallback', error: chatFallback }
-            : mode === 'chat'
+            : mode === 'chat' || !engine.console
               ? { kind: 'chat' }
               : null
   const readOnly = isReadOnly(reason)
+  const movedAgent = selectedView ? (agents.find((a) => a.id === selectedView.agentId && a.id !== MASTER_ID) ?? null) : null
+  // no message box to hand the focus to: the transcript takes it
+  const paneRef = useRef<HTMLDivElement>(null)
+  useConversationFocus(readOnly ? sessionKey : null, () => paneRef.current?.focus())
+  // the door of a plan that waits: this conversation's console (a fallback
+  // retries it); a read-only window has none
+  const openConsole =
+    canConsole && !readOnly
+      ? () => {
+          setChatFallback(null)
+          setMode('console')
+        }
+      : null
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
@@ -325,15 +351,23 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
       {/* the Console|Chat selector normally lives in the agent band (AgentPage)
           — here only when nobody above renders it (no agent found). */}
       {canConsole && modeSelector ? <ModeSelector mode={mode} onChange={setMode} /> : null}
+      {/* it ran on an engine its agent left: the way to carry the work over */}
+      {selectedView && movedAgent && runOf === null && nestedOf === null && !superseded ? (
+        <EngineMovedStrip key={`moved-${sessionKey}`} session={selectedView} agent={movedAgent} />
+      ) : null}
       {inConsole ? (
-        <ConsoleView
-          key={consoleKey ?? '__console__'}
-          sessionId={selected?.id}
-          agentId={!selected ? (selectedAgentId ?? undefined) : undefined}
-          lastActivity={selectedView?.mtime ?? null}
-          onFallback={(err) => setChatFallback(err)}
-          onRefused={(origin) => setRefusedBirth({ key: selected ? `${selected.folder}/${selected.id}` : null, origin })}
-        />
+        <>
+          <ConsoleView
+            key={consoleKey ?? '__console__'}
+            sessionId={selected?.id}
+            conversation={sessionKey}
+            agentId={!selected ? (selectedAgentId ?? undefined) : undefined}
+            lastActivity={selectedView?.mtime ?? null}
+            onFallback={(err) => setChatFallback(err)}
+            onRefused={(origin) => setRefusedBirth({ key: selected ? `${selected.folder}/${selected.id}` : null, origin })}
+          />
+          {dock}
+        </>
       ) : (
         <>
           <TerminalBanner onContinue={continueChat} reason={reason} mtime={selectedView?.mtime ?? null} />
@@ -343,11 +377,16 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
               bg-canvas/from-canvas inside — the scroll fade included — follows;
               the user bubbles (bg-panel) stay one step apart. */}
           <div
-            className={`flex min-h-0 flex-1 flex-col${readOnly ? ' bg-canvas' : ''}`}
+            className={`flex min-h-0 flex-1 flex-col${readOnly ? ' bg-canvas outline-none' : ''}`}
+            ref={paneRef}
+            tabIndex={readOnly ? -1 : undefined}
             style={readOnly ? { ['--canvas' as string]: 'color-mix(in srgb, var(--panel) 55%, var(--canvas))' } : undefined}
           >
-            <Transcript key={sessionKey ?? '__no-session__'} />
+            <OpenConsole.Provider value={openConsole}>
+              <Transcript key={sessionKey ?? '__no-session__'} />
+            </OpenConsole.Provider>
           </div>
+          {dock}
           {readOnly && reason ? <TranscriptFooter reason={reason} /> : null}
           {reason?.kind === 'fallback' ? <ConsoleFallbackStrip error={reason.error} onRetry={() => setChatFallback(null)} /> : null}
           {/* key by the destination so the composer's unsent draft is scoped
@@ -376,7 +415,18 @@ export function Chat({ modeSelector = true }: { modeSelector?: boolean } = {}) {
 // and stops being a second header bar under the band). `own` lets a
 // caller pass the store's mode/setter itself; without it the selector
 // reads the store directly.
-export function ModeSelector({ mode, onChange, inBand = false }: { mode?: 'chat' | 'console'; onChange?: (m: 'chat' | 'console') => void; inBand?: boolean }) {
+// `compact` (a phone's crumb row): the two words alone, a thumb tall.
+export function ModeSelector({
+  mode,
+  onChange,
+  inBand = false,
+  compact = false,
+}: {
+  mode?: 'chat' | 'console'
+  onChange?: (m: 'chat' | 'console') => void
+  inBand?: boolean
+  compact?: boolean
+}) {
   const storeMode = useStore((s) => s.chatMode)
   const storeSet = useStore((s) => s.setChatMode)
   const current = mode ?? storeMode
@@ -390,20 +440,20 @@ export function ModeSelector({ mode, onChange, inBand = false }: { mode?: 'chat'
       // default. "Experimental" became a tooltip + a small dot instead of
       // an uppercase tag louder than the title above it.
       title={experimental ? `${label} — experimental` : undefined}
-      className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-        current === m ? 'bg-terracotta-soft text-terracotta' : 'text-ink-2 hover:text-ink'
+      className={`flex items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors ${compact ? 'py-1.5' : 'py-1'} ${
+        current === m ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink-2 hover:text-ink'
       }`}
     >
-      <Icon size={13} aria-hidden="true" />
+      {compact ? null : <Icon size={13} aria-hidden="true" />}
       {label}
-      {experimental ? <span aria-label="experimental" className="h-1.5 w-1.5 rounded-full bg-terracotta/60" /> : null}
+      {experimental && !compact ? <span aria-label="experimental" className="h-1.5 w-1.5 rounded-full bg-terracotta/60" /> : null}
     </button>
   )
   // The real console goes FIRST — it's the default and the reliable path;
   // chat follows, flagged experimental.
   return (
     <div className={inBand ? 'flex shrink-0 items-center gap-0.5' : 'flex shrink-0 items-center gap-1 border-b border-line px-3 py-1.5'}>
-      {btn('console', ConsoleIcon, 'Real console')}
+      {btn('console', ConsoleIcon, compact ? 'Console' : 'Real console')}
       {btn('chat', ChatIcon, 'Chat', true)}
     </div>
   )
@@ -434,12 +484,14 @@ function asleepLabel(ts: number): string {
 
 function ConsoleView({
   sessionId,
+  conversation = null,
   agentId,
   lastActivity = null,
   onFallback,
   onRefused,
 }: {
   sessionId?: string
+  conversation?: string | null
   agentId?: string
   lastActivity?: number | null
   onFallback?: (error: string) => void
@@ -496,12 +548,16 @@ function ConsoleView({
   const [dark] = useDarkMode()
   // the sentence this console was opened to send (consoleCue): shown beside
   // THIS console only — the new one of its agent, then the conversation it
-  // became (the key it was born with)
+  // became (the console's key, whatever id its engine gave the session)
   const cue = useStore((s) => s.consoleCue)
-  const cueHere = cue !== null && (sessionId ? cue.console === sessionId : agentId === cue.agentId && (cue.console === null || cue.console === termId))
+  const cueHere = cue !== null && (cue.console === null ? !sessionId && agentId === cue.agentId : cue.console === termId)
   useEffect(() => {
     if (!sessionId && termId && cue && cue.agentId === agentId && cue.console === null) useStore.getState().pinConsoleCue(termId)
   }, [sessionId, agentId, termId, cue])
+  useEffect(() => {
+    useStore.getState().setConsoleOnScreen(termId)
+    return () => useStore.getState().setConsoleOnScreen(null)
+  }, [termId])
 
   useEffect(() => {
     let alive = true
@@ -528,8 +584,8 @@ function ConsoleView({
         setTermId(h.key)
         setPaneTheme(h.theme ?? (dark ? 'dark' : 'light'))
         setState('ready')
-        // a new conversation: the key IS the session id claude was born
-        // with — the store opens it once its JSONL appears (applyWs 'session').
+        // a new conversation: the store opens the session born in this
+        // console once the server announces it (applyWs 'session').
         if (!sessionId && agentId) useStore.getState().setPendingConsole(h.key)
       })
       .catch((e: unknown) => {
@@ -629,7 +685,7 @@ function ConsoleView({
             <button
               type="button"
               onClick={() => void closeHolderAndOpen()}
-              className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90"
+              className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90"
             >
               Close it and open ›
             </button>
@@ -640,7 +696,7 @@ function ConsoleView({
             className={
               canClose
                 ? 'rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2 hover:text-ink'
-                : 'rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90'
+                : 'rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90'
             }
           >
             View in chat instead
@@ -708,6 +764,7 @@ function ConsoleView({
           key={`${termId}:${epoch}`}
           id={termId}
           endpoint="console"
+          conversation={conversation}
           isActive
           paneDark={paneTheme === 'dark'}
           theme={paneTheme === 'dark' ? consoleTheme() : consoleLightTheme()}

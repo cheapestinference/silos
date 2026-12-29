@@ -176,6 +176,16 @@ describe("a plan's tasks that can't be read: the reader's own why, one due row p
       }),
     ])
   })
+  it('an id on two tasks: the row names the file and the id, and counts both', () => {
+    const bad = unreadableTasksOf(readingOfFile(['a', 'b'].map((title) => ({ id: 't84', title, owner: 'writer', status: 'done' }))))
+    expect(bad[0]!.tasks.map((x) => [x.id, x.twice])).toEqual([
+      ['t84', true],
+      ['t84', true],
+    ])
+    expect(tasksUnreadableRows(bad, NOW)).toEqual([
+      expect.objectContaining({ count: 2, first: 't84', voice: expect.stringMatching(/ship\.plan\.json: id "t84" is on 2 entries/) }),
+    ])
+  })
   it('a plan whose tasks all read: no row', () => {
     expect(tasksUnreadableRows(unreadableTasksOf(readingOfFile([{ id: 't1', title: 'fine', owner: 'writer', status: 'pending' }])), NOW)).toEqual([])
   })

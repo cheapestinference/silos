@@ -23,7 +23,8 @@
 //                   attributes, adopts or cancels, reverts, re-stamps the
 //                   mirror fields, and judges the restoration of what Silos
 //                   cancelled or the owner undid (race (c)).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { dirname, posix } from 'node:path'
 import type { Creation, CreationsStore } from './creations.js'
 import { counted } from './creations.js'
@@ -147,6 +148,9 @@ export type CreationVerdict =
 /** Does a non-mission signal name something of THIS turn? A
  *  heartbeat: an item of its packet. A wake: its task. A run: its run. */
 export function signalMatches(turn: JudgeTurn, signal: string): boolean {
+  // an answer to its own message is told, never a reason to create work: its
+  // message may be mission-rooted, and the answer would launder that root
+  if (signal.startsWith('answer:')) return false
   if (turn.class === 'heartbeat') return (turn.packetKeys ?? []).includes(signal)
   if (turn.class === 'wake') return turn.taskKey !== undefined && signal === `task:${turn.taskKey}`
   if (turn.class === 'run') {
@@ -540,9 +544,7 @@ export class PlansProvenance {
     const text = `${JSON.stringify({ cursors: this.cursors, pending: this.pending }, null, 2)}\n`
     mkdirSync(dirname(f), { recursive: true, mode: 0o700 })
     if (sealHooks().write?.(f, text) === true) return
-    const tmp = `${f}.tmp`
-    writeFileSync(tmp, text, { mode: 0o600 })
-    renameSync(tmp, f)
+    replaceOwnFile(f, text)
   }
 
   // ---- API-path registration -------------------------------------------
@@ -663,7 +665,7 @@ export class PlansProvenance {
     }
     this.snap = new Map(s.tasks)
     this.savePending()
-    void this.settle()
+    this.settle().catch((err: unknown) => console.warn('plans: settling who wrote failed —', err instanceof Error ? err.message : err))
   }
 
   // ---- appeared ------------------------------------------------------------
@@ -1118,8 +1120,13 @@ export function plansSnapshotOf(
     if (r.kind !== 'plan' || !isObj(r.raw)) continue
     if (r.partial?.includes('tasks')) complete = false
     const list = Array.isArray(r.raw.tasks) ? r.raw.tasks : []
+    // an id on two tasks names neither (silos/reader.ts repeatedIds): the
+    // second is no change to the first — nothing is judged on that key until
+    // the file is fixed (the reading is partial: nor is it «removed»)
+    const seen = new Map<string, number>()
+    for (const t of list) if (isObj(t) && isStr(t.id)) seen.set(t.id, (seen.get(t.id) ?? 0) + 1)
     for (const t of list) {
-      if (!isObj(t) || !isStr(t.id)) continue
+      if (!isObj(t) || !isStr(t.id) || seen.get(t.id)! > 1) continue
       const key = `${r.location}/${r.record.id}/tasks/${t.id}`
       tasks.set(key, { key, file: r.file, location: r.location, raw: JSON.parse(JSON.stringify(t)) as Json })
     }

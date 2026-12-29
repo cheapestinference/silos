@@ -1,25 +1,27 @@
-// ProvidersTab.tsx — Providers v1: Settings › Accounts & providers. The
-// install's unattended provider, then three tiers, in order: first Claude
-// accounts — this machine's own login included, its one house — (identity, login via terminal — NEVER a
-// claude.ai login button in the product), then key-based providers
-// (cheapestinference as a one-step widget + custom BYOK), then one section
-// per engine that runs its own providers (descriptor providerKinds has
-// 'harness-provider' — today OpenCode: import from OpenCode's auth.json,
-// own key or OpenCode's login). Every row with config can "Copy config" (no key). Every key
-// travels whole only toward the server; here it's only ever seen masked
-// (sk-…last4). Verification errors come from the server and are shown as-is.
+// ProvidersTab.tsx — Settings › Accounts & providers: the ONE list of what
+// Silos holds to run agents on — Claude accounts (this machine's own login
+// included, its one house), key providers and each engine's own —, each
+// saying which engines can run on it and what does; under it, the ways to add
+// one. Every other place that names an account or a provider points here.
+// (ConsoleDefaults, in the same file, is the Console's: what its turns with
+// nobody in front run on and what its new projects start with — drawn under
+// Settings › Engines.) Every row with config can "Copy config" (no key).
+// Every key travels whole only toward the server; here it's only ever seen
+// masked (sk-…last4). Verification errors come from the server, shown as-is.
+import { SubSection } from './settings/primitives'
+import { useAppsGiven } from '../hooks/useAppsGiven'
 import { EngineSignIn } from './EngineSignIn'
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Check, Copy, ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import { ClaudeSignIn } from './ClaudeSignIn'
-import { api } from '../lib/api'
+import { api, type AppsGiven } from '../lib/api'
 import type { ClaudeAccountView, HarnessDescriptor, MachineHeads, PlatformSettingsView, ProviderView, RateWindow, StartingSetClass } from '../lib/types'
 import { WhereItLoads } from './knows/WhereItLoads'
 import { canonicalProviderId, providerLabel } from '../lib/runs-on'
 import { useHarnessDescriptors } from '../lib/harnesses'
 import { limitLabel } from '../lib/rate-limits'
 import { LimitsTable, useLimits } from './limits/Limits'
-import { CHEAPESTINFERENCE_BASE_URL, CHEAPESTINFERENCE_KEYS_URL, isCheapestProvider } from '../lib/providers'
+import { CHEAPESTINFERENCE_BASE_URL, CHEAPESTINFERENCE_KEYS_URL, gatewayHost, isCheapestProvider } from '../lib/providers'
 import { relTime } from '../lib/rel-time'
 import { ConfirmButton } from './ConfirmButton'
 import { classOffWords, classOn, classOnWords, classTitle, classWhat } from '../lib/starting-set'
@@ -73,7 +75,7 @@ function StatusDot({ active, label }: { active: boolean; label: string }) {
   )
 }
 
-function AccountCard({ account, onRefresh }: { account: ClaudeAccountView; onRefresh: () => void }) {
+function AccountCard({ account, onRefresh, foot }: { account: ClaudeAccountView; onRefresh: () => void; foot?: ReactNode }) {
   const [verifying, setVerifying] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [signingIn, setSigningIn] = useState(false)
@@ -95,16 +97,16 @@ function AccountCard({ account, onRefresh }: { account: ClaudeAccountView; onRef
   }
 
   return (
-    <div className="flex w-full max-w-sm flex-col gap-3 rounded-xl border border-line bg-panel p-4">
+    <div className="flex w-full flex-col gap-3 rounded-xl border border-line bg-panel p-4">
       <div className="flex items-center gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-sm text-terracotta">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-sm text-terracotta-strong">
           {(identity ?? account.name).slice(0, 1).toUpperCase()}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-ink">{account.name === 'default' ? 'This machine' : account.name}</p>
+          <p className="break-words text-sm font-medium text-ink">{account.name === 'default' ? 'Claude (this machine)' : account.name}</p>
           <p className="truncate text-xs text-ink-2">{account.email ?? 'no email on record'}</p>
         </div>
-        <StatusDot active={account.loggedIn} label={account.loggedIn ? 'logged in' : 'not logged in'} />
+        <StatusDot active={account.loggedIn} label={account.loggedIn ? 'signed in' : 'needs sign-in'} />
       </div>
       {account.plan ? <p className="font-mono text-[11px] text-ink-2">{account.plan}</p> : null}
       {account.shared === false ? (
@@ -139,9 +141,20 @@ function AccountCard({ account, onRefresh }: { account: ClaudeAccountView; onRef
           </button>
         </div>
       ) : (
-        <p className="font-mono text-[10.5px] text-ink-2">uses the claude login of this machine</p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-mono text-[10.5px] text-ink-2">uses the claude login of this machine</p>
+          {!account.loggedIn && !signingIn ? (
+            <button
+              type="button"
+              onClick={() => setSigningIn(true)}
+              className="shrink-0 rounded-lg bg-ink px-2 py-1 text-xs font-medium text-canvas hover:opacity-90"
+            >
+              Sign in
+            </button>
+          ) : null}
+        </div>
       )}
-      {signingIn && account.configDir ? (
+      {signingIn && !account.loggedIn ? (
         <ClaudeSignIn
           account={account.name}
           onSignedIn={() => {
@@ -151,7 +164,8 @@ function AccountCard({ account, onRefresh }: { account: ClaudeAccountView; onRef
           onCancel={() => setSigningIn(false)}
         />
       ) : null}
-      {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
+      {foot}
     </div>
   )
 }
@@ -245,7 +259,7 @@ export function ConnectAccount({ onCreated }: { onCreated: () => void }) {
               Create
             </button>
           </div>
-          {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+          {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
         </>
       ) : (
         <>
@@ -311,7 +325,8 @@ type VerifyState = { phase: 'idle' | 'checking' } | { phase: 'ok' } | { phase: '
 // verification, and the models each key reaches (POST /api/providers/:id/models).
 type KeyProvider = Extract<ProviderView, { kind: 'anthropic-compatible' }>
 
-export function CheapestCard({ providers, onChange }: { providers: KeyProvider[]; onChange: () => void }) {
+// `rows` false: the keys are listed elsewhere (the one list), this only adds
+export function CheapestCard({ providers, onChange, rows = true }: { providers: KeyProvider[]; onChange: () => void; rows?: boolean }) {
   const [key, setKey] = useState('')
   const [state, setState] = useState<VerifyState>({ phase: 'idle' })
   const [busy, setBusy] = useState(false)
@@ -349,7 +364,7 @@ export function CheapestCard({ providers, onChange }: { providers: KeyProvider[]
     <div className="flex w-full max-w-sm flex-col gap-3 rounded-xl border border-line bg-panel p-4">
       <div className="flex items-center justify-between gap-2">
         <p className="font-mono text-sm font-semibold lowercase tracking-tight text-ink">
-          cheapest<span className="text-terracotta">inference</span>
+          cheapest<span className="text-terracotta-strong">inference</span>
         </p>
         {connected && !needsKey && state.phase !== 'error' ? <StatusDot active label={state.phase === 'checking' ? 'checking…' : 'connected'} /> : null}
       </div>
@@ -361,19 +376,19 @@ export function CheapestCard({ providers, onChange }: { providers: KeyProvider[]
         href={CHEAPESTINFERENCE_KEYS_URL}
         target="_blank"
         rel="noreferrer"
-        className="flex w-fit items-center gap-1 text-xs font-medium text-terracotta hover:opacity-80"
+        className="flex w-fit items-center gap-1 text-xs font-medium text-terracotta-strong hover:opacity-80"
       >
         {connected ? 'Your keys' : 'Get your key'}
         <ExternalLink size={11} aria-hidden="true" />
       </a>
-      {providers.length > 0 ? (
+      {rows && providers.length > 0 ? (
         <ul className="flex flex-col gap-1.5">
           {providers.map((p) => (
             <CheapestRow key={p.id} p={p} onChange={onChange} />
           ))}
         </ul>
       ) : null}
-      {needsKey ? <p className="text-xs text-terracotta">Key required — paste it again to reconnect.</p> : null}
+      {needsKey ? <p className="text-xs text-terracotta-strong">Key required — paste it again to reconnect.</p> : null}
       <div className="flex items-center gap-2">
         <input
           type="password"
@@ -387,18 +402,18 @@ export function CheapestCard({ providers, onChange }: { providers: KeyProvider[]
           type="button"
           onClick={() => void connect()}
           disabled={busy || key.trim() === ''}
-          className="shrink-0 rounded-lg bg-terracotta px-3 py-1.5 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
+          className="shrink-0 rounded-lg bg-terracotta-strong px-3 py-1.5 text-xs font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
         >
           {busy ? 'Verifying…' : connected && !needsKey ? 'Add another key' : 'Connect'}
         </button>
       </div>
-      {state.phase === 'error' ? <p className="text-xs text-terracotta">{state.message}</p> : null}
+      {state.phase === 'error' ? <p className="text-xs text-terracotta-strong">{state.message}</p> : null}
     </div>
   )
 }
 
 // one cheapestinference key: what it reaches, its masked key, Verify / Copy config / Remove
-function CheapestRow({ p, onChange }: { p: KeyProvider; onChange: () => void }) {
+function CheapestRow({ p, onChange, foot }: { p: KeyProvider; onChange: () => void; foot?: ReactNode }) {
   const [state, setState] = useState<VerifyState>({ phase: 'idle' })
   const hasKey = p.apiKey !== ''
 
@@ -426,7 +441,7 @@ function CheapestRow({ p, onChange }: { p: KeyProvider; onChange: () => void }) 
         {hasKey ? (
           <span className="shrink-0 font-mono text-[11px] text-ink-2">{p.apiKey}</span>
         ) : (
-          <span className="shrink-0 text-[11px] text-terracotta">key required</span>
+          <span className="shrink-0 text-[11px] text-terracotta-strong">key required</span>
         )}
       </div>
       <p className="font-mono text-[11px] text-ink-2">
@@ -441,7 +456,7 @@ function CheapestRow({ p, onChange }: { p: KeyProvider; onChange: () => void }) 
         ) : null}
         {state.phase === 'ok' ? <StatusDot active label="connected" /> : null}
         {state.phase === 'error' ? (
-          <span className="min-w-0 truncate text-terracotta" title={state.message}>
+          <span className="min-w-0 truncate text-terracotta-strong" title={state.message}>
             {state.message}
           </span>
         ) : null}
@@ -449,18 +464,19 @@ function CheapestRow({ p, onChange }: { p: KeyProvider; onChange: () => void }) 
         <ConfirmButton
           onConfirm={() => void remove()}
           confirmLabel="Remove?"
-          className="font-medium text-ink-2 hover:text-terracotta"
-          armedClassName="font-medium text-terracotta"
+          className="font-medium text-ink-2 hover:text-terracotta-strong"
+          armedClassName="font-medium text-terracotta-strong"
         >
           Remove
         </ConfirmButton>
       </div>
+      {foot}
     </li>
   )
 }
 
 // custom BYOK: any endpoint compatible with the Anthropic API.
-export function CustomCard({ onChange }: { onChange: () => void }) {
+export function CustomCard({ onChange, onSaved }: { onChange: () => void; onSaved?: (id: string, unreachable: string | null) => void }) {
   const [open, setOpen] = useState(false)
   const [label, setLabel] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
@@ -473,11 +489,15 @@ export function CustomCard({ onChange }: { onChange: () => void }) {
     setState({ phase: 'checking' })
     try {
       const created = await api.providers.create({ label: label.trim(), baseUrl: baseUrl.trim(), apiKey: key.trim() })
-      const r = await api.providers.verify(created.id)
-      setState(r.ok ? { phase: 'ok' } : { phase: 'error', message: r.error ?? 'error' })
+      // it is stored whatever its check says: the form closes, and a provider
+      // that could not be reached says so on its own row
+      const r = await api.providers.verify(created.id).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
+      setState({ phase: 'idle' })
       setLabel('')
       setBaseUrl('')
       setKey('')
+      setOpen(false)
+      onSaved?.(created.id, r.ok ? null : (r.error ?? 'error'))
       onChange()
     } catch (e) {
       setState({ phase: 'error', message: e instanceof Error ? e.message : String(e) })
@@ -529,7 +549,7 @@ export function CustomCard({ onChange }: { onChange: () => void }) {
       />
       <div className="mt-1 flex items-center justify-end gap-3">
         {state.phase === 'error' ? (
-          <p className="mr-auto min-w-0 truncate text-xs text-terracotta" title={state.message}>
+          <p className="mr-auto min-w-0 truncate text-xs text-terracotta-strong" title={state.message}>
             {state.message}
           </p>
         ) : null}
@@ -549,7 +569,61 @@ export function CustomCard({ onChange }: { onChange: () => void }) {
   )
 }
 
-function ProviderRow({ p, onChange }: { p: Extract<ProviderView, { kind: 'anthropic-compatible' }>; onChange: () => void }) {
+// A row whose key was cleared (its endpoint changed): the key goes back in here.
+function PasteKeyAgain({ p, what, onSaved }: { p: Pick<ProviderView, 'id' | 'label'>; what: string; onSaved: () => void }) {
+  const [key, setKey] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  async function saveKey(): Promise<void> {
+    setError(null)
+    try {
+      await api.providers.update(p.id, { apiKey: key.trim() })
+      setKey('')
+      onSaved()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2 pt-1">
+      <input
+        type="password"
+        aria-label={`${p.label} api key`}
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+        placeholder={`paste the ${what} key`}
+        className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-1 font-mono text-xs outline-none focus:border-terracotta"
+      />
+      <button
+        type="button"
+        onClick={() => void saveKey()}
+        disabled={key.trim() === ''}
+        className="shrink-0 rounded-lg bg-ink px-3 py-1 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-50"
+      >
+        Save key
+      </button>
+      {/* its own line: beside the field, a long reason squeezed it to nothing */}
+      {error ? (
+        <p role="alert" className="w-full break-words text-xs text-terracotta-strong">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function ProviderRow({
+  p,
+  onChange,
+  foot,
+  note,
+}: {
+  p: Extract<ProviderView, { kind: 'anthropic-compatible' }>
+  onChange: () => void
+  foot?: ReactNode
+  note?: string
+}) {
   const [state, setState] = useState<VerifyState>({ phase: 'idle' })
 
   async function verify(): Promise<void> {
@@ -571,30 +645,39 @@ function ProviderRow({ p, onChange }: { p: Extract<ProviderView, { kind: 'anthro
       </span>
       {p.apiKey === '' ? (
         // an invalidated key (the baseUrl changed without re-pasting it) — honest, not a gap
-        <span className="text-[11px] text-terracotta">key required</span>
+        <span className="text-[11px] text-terracotta-strong">key required</span>
       ) : (
         <span className="font-mono text-[11px] text-ink-2">{p.apiKey}</span>
       )}
       <span className="ml-auto flex items-center gap-3">
         {state.phase === 'ok' ? <StatusDot active label="connected" /> : null}
         {state.phase === 'error' ? (
-          <span className="max-w-56 truncate text-xs text-terracotta" title={state.message}>
+          <span className="max-w-56 truncate text-xs text-terracotta-strong" title={state.message}>
             {state.message}
           </span>
         ) : null}
-        <button type="button" onClick={() => void verify()} className="text-xs font-medium text-ink-2 hover:text-ink">
-          {state.phase === 'checking' ? 'Checking…' : 'Verify'}
-        </button>
+        {p.apiKey !== '' ? (
+          <button type="button" onClick={() => void verify()} className="text-xs font-medium text-ink-2 hover:text-ink">
+            {state.phase === 'checking' ? 'Checking…' : 'Verify'}
+          </button>
+        ) : null}
         <CopyConfig p={p} />
         <ConfirmButton
           onConfirm={() => void remove()}
           confirmLabel="Remove?"
-          className="text-xs font-medium text-ink-2 hover:text-terracotta"
-          armedClassName="text-xs font-medium text-terracotta"
+          className="text-xs font-medium text-ink-2 hover:text-terracotta-strong"
+          armedClassName="text-xs font-medium text-terracotta-strong"
         >
           Remove
         </ConfirmButton>
       </span>
+      {p.apiKey === '' ? <PasteKeyAgain p={p} what={gatewayHost(p.baseUrl)} onSaved={() => void verify().then(onChange)} /> : null}
+      {note && state.phase === 'idle' ? (
+        <p role="alert" className="w-full break-words text-xs text-terracotta-strong">
+          Saved, but {note}
+        </p>
+      ) : null}
+      {foot}
     </li>
   )
 }
@@ -657,21 +740,8 @@ type EngineProvider = Extract<ProviderView, { kind: 'harness-provider' | 'harnes
 
 // One engine's own provider: its catalogue id, then what it runs on — its
 // own key (masked), a cleared key waiting for a re-paste, or the engine's login.
-function EngineProviderRow({ p, engine, onChange }: { p: EngineProvider; engine: string; onChange: () => void }) {
-  const [key, setKey] = useState('')
-  const [error, setError] = useState<string | null>(null)
+function EngineProviderRow({ p, engine, onChange, foot }: { p: EngineProvider; engine: string; onChange: () => void; foot?: ReactNode }) {
   const needsKey = p.kind === 'harness-provider' && p.apiKey === ''
-
-  async function saveKey(): Promise<void> {
-    setError(null)
-    try {
-      await api.providers.update(p.id, { apiKey: key.trim() })
-      setKey('')
-      onChange()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
 
   async function remove(): Promise<void> {
     await api.providers.delete(p.id)
@@ -685,7 +755,7 @@ function EngineProviderRow({ p, engine, onChange }: { p: EngineProvider; engine:
       {p.kind === 'harness-native' ? (
         <span className="text-[11px] text-ink-2">{`login from ${engine} · shared by every ${engine} agent`}</span>
       ) : needsKey ? (
-        <span className="text-[11px] text-terracotta">key needed — paste it again</span>
+        <span className="text-[11px] text-terracotta-strong">key needed — paste it again</span>
       ) : (
         <span className="font-mono text-[11px] text-ink-2">{p.apiKey}</span>
       )}
@@ -694,33 +764,14 @@ function EngineProviderRow({ p, engine, onChange }: { p: EngineProvider; engine:
         <ConfirmButton
           onConfirm={() => void remove()}
           confirmLabel="Remove?"
-          className="text-xs font-medium text-ink-2 hover:text-terracotta"
-          armedClassName="text-xs font-medium text-terracotta"
+          className="text-xs font-medium text-ink-2 hover:text-terracotta-strong"
+          armedClassName="text-xs font-medium text-terracotta-strong"
         >
           Remove
         </ConfirmButton>
       </span>
-      {needsKey ? (
-        <div className="flex w-full items-center gap-2 pt-1">
-          <input
-            type="password"
-            aria-label={`${p.label} api key`}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={`paste the ${p.providerId} key`}
-            className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-1 font-mono text-xs outline-none focus:border-terracotta"
-          />
-          <button
-            type="button"
-            onClick={() => void saveKey()}
-            disabled={key.trim() === ''}
-            className="shrink-0 rounded-lg bg-ink px-3 py-1 text-xs font-medium text-canvas hover:opacity-90 disabled:opacity-50"
-          >
-            Save key
-          </button>
-          {error ? <span className="text-xs text-terracotta">{error}</span> : null}
-        </div>
-      ) : null}
+      {needsKey ? <PasteKeyAgain p={p} what={p.providerId} onSaved={onChange} /> : null}
+      {foot}
     </li>
   )
 }
@@ -790,7 +841,7 @@ function ImportFromEngine({ d, logins, imported, onChange }: { d: HarnessDescrip
           </ul>
         </>
       )}
-      {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }
@@ -903,7 +954,7 @@ export function EngineCustomCard({ d, logins, onChange }: { d: HarnessDescriptor
       ) : null}
       <div className="mt-1 flex items-center justify-end gap-3">
         {error ? (
-          <p className="mr-auto min-w-0 truncate text-xs text-terracotta" title={error}>
+          <p className="mr-auto min-w-0 truncate text-xs text-terracotta-strong" title={error}>
             {error}
           </p>
         ) : null}
@@ -923,9 +974,31 @@ export function EngineCustomCard({ d, logins, onChange }: { d: HarnessDescriptor
   )
 }
 
+// which engines can run on it, and what does (GET /api/apps: the apps it was
+// given to and the agents that run on it by default)
+function Uses({ engines, held }: { engines: string[]; held: AppsGiven['accounts'][number] | undefined }) {
+  const who = held
+    ? [...new Set(held.apps), ...(held.agents.length > 0 ? [`${held.agents.length} ${held.agents.length === 1 ? 'agent' : 'agents'}`] : [])]
+    : null
+  const said = [
+    engines.length > 0 ? `Runs ${engines.join(', ')}` : null,
+    who === null ? null : who.length > 0 ? `used by ${who.join(', ')}` : 'used by nothing yet',
+  ]
+    .filter(Boolean)
+    .join('; ')
+  return said === '' ? null : (
+    <p data-testid="provider-uses" className="w-full text-[12px] leading-snug text-ink-3">
+      {said}
+    </p>
+  )
+}
+
 export function ProvidersTab() {
   const [providers, setProviders] = useState<ProviderView[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // a provider just saved that could not be reached, by id
+  const [unreached, setUnreached] = useState<Record<string, string>>({})
+  const given = useAppsGiven().data
 
   const load = useCallback((): void => {
     // Promise.resolve(...) — the same defensive pattern as AccountFooter (Sidebar.tsx).
@@ -941,61 +1014,98 @@ export function ProvidersTab() {
     load()
   }, [load])
 
+  const descriptors = useHarnessDescriptors()
   // the engines that run their own providers, in registration order
-  const engines = useHarnessDescriptors().filter((d) => d.providerKinds.includes('harness-provider'))
+  const engines = descriptors.filter((d) => d.providerKinds.includes('harness-provider'))
+  const runs = (p: ProviderView): string[] =>
+    descriptors
+      .filter((d) => d.providerKinds.includes(p.kind) && ((p.kind !== 'harness-provider' && p.kind !== 'harness-native') || p.harness === d.id))
+      .map((d) => d.label)
+  const uses = (p: ProviderView): ReactNode => <Uses engines={runs(p)} held={given?.accounts.find((a) => a.id === p.id)} />
 
-  const accounts = (providers ?? []).filter((p): p is Extract<ProviderView, { kind: 'claude-account' }> => p.kind === 'claude-account')
-  const byKey = (providers ?? []).filter((p): p is Extract<ProviderView, { kind: 'anthropic-compatible' }> => p.kind === 'anthropic-compatible')
+  const list = providers ?? []
+  const byKey = list.filter((p): p is KeyProvider => p.kind === 'anthropic-compatible')
   const cheapest = byKey.filter(isCheapestProvider)
-  const rest = byKey.filter((p) => !isCheapestProvider(p))
 
   return (
-    <div className="flex flex-col divide-y divide-line">
-      {error ? <p className="pt-8 text-sm text-terracotta">{error}</p> : null}
-      {providers !== null ? <UnattendedSwitch providers={providers} /> : null}
-      <section className="py-8 first:pt-8">
-        <h2 className="font-display text-[19px] leading-tight text-ink">Claude accounts</h2>
-        <p className="mb-4 mt-1 max-w-prose text-[13px] leading-relaxed text-ink-2">
-          Each account is its own claude login with its own usage window. Signing in is Claude’s own sign-in — here, or in your terminal.
-        </p>
-        {providers === null ? (
-          <p className="text-sm text-ink-2">Loading…</p>
-        ) : (
-          <div className="flex flex-wrap items-start gap-3">
-            {accounts.map((c) => (
-              <AccountCard key={c.id} account={c.account} onRefresh={load} />
-            ))}
-            <ConnectAccount onCreated={load} />
-          </div>
-        )}
-      </section>
-      <StartingSetSections />
-      <section className="py-8">
-        <h2 className="font-display text-[19px] leading-tight text-ink">Inference providers</h2>
-        <p className="mb-4 mt-1 max-w-prose text-[13px] leading-relaxed text-ink-2">
-          Anthropic-compatible endpoints, selectable per agent — and usable as fallback when an account hits its limit.
-        </p>
-        <div className="flex flex-wrap items-start gap-3">
-          <CheapestCard providers={cheapest} onChange={load} />
-          <CustomCard onChange={load} />
-        </div>
-        {rest.length > 0 ? (
-          <ul className="mt-3 flex max-w-2xl flex-col gap-2">
-            {rest.map((p) => (
-              <ProviderRow key={p.id} p={p} onChange={load} />
-            ))}
-          </ul>
-        ) : null}
-      </section>
-      {engines.map((d) => (
-        <EngineProvidersSection
-          key={d.id}
-          d={d}
-          providers={(providers ?? []).filter((p): p is EngineProvider => (p.kind === 'harness-provider' || p.kind === 'harness-native') && p.harness === d.id)}
+    <section className="py-8">
+      {error ? <p className="mb-3 text-sm text-terracotta-strong">{error}</p> : null}
+      <h2 className="font-display text-[19px] leading-tight text-ink">Accounts &amp; providers</h2>
+      <p className="mb-4 mt-1 max-w-prose text-[13px] leading-relaxed text-ink-2">
+        Your Claude accounts and model providers, all in one list. An app runs on one when you give it to it, on the app’s page.
+      </p>
+      {providers === null ? (
+        <p className="text-sm text-ink-2">Loading…</p>
+      ) : (
+        <ul data-testid="accounts-list" className="flex max-w-2xl flex-col gap-2">
+          {list.map((p) => {
+            if (p.kind === 'claude-account')
+              return (
+                <li key={p.id}>
+                  <AccountCard account={p.account} onRefresh={load} foot={uses(p)} />
+                </li>
+              )
+            if (p.kind === 'anthropic-compatible') {
+              return isCheapestProvider(p) ? (
+                <CheapestRow key={p.id} p={p} onChange={load} foot={uses(p)} />
+              ) : (
+                <ProviderRow key={p.id} p={p} onChange={load} foot={uses(p)} {...(unreached[p.id] ? { note: unreached[p.id] } : {})} />
+              )
+            }
+            return (
+              <EngineProviderRow key={p.id} p={p} engine={descriptors.find((d) => d.id === p.harness)?.label ?? p.harness} onChange={load} foot={uses(p)} />
+            )
+          })}
+        </ul>
+      )}
+      <h3 className="mb-3 mt-8 font-display text-[17px] leading-tight text-ink">Add one</h3>
+      <div className="flex flex-wrap items-start gap-3">
+        <ConnectAccount onCreated={load} />
+        <CheapestCard providers={cheapest} onChange={load} rows={false} />
+        <CustomCard
           onChange={load}
+          onSaved={(id, why) =>
+            setUnreached((v) => {
+              const { [id]: _had, ...rest } = v
+              return why === null ? rest : { ...rest, [id]: why }
+            })
+          }
         />
-      ))}
-    </div>
+        {engines.map((d) => (
+          <EngineAdd
+            key={d.id}
+            d={d}
+            providers={list.filter((p): p is EngineProvider => (p.kind === 'harness-provider' || p.kind === 'harness-native') && p.harness === d.id)}
+            onChange={load}
+          />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+// the Console's defaults of who pays: what turns with nobody in front run on,
+// and what a new project starts with (Settings › Engines, under the Console)
+export function ConsoleDefaults() {
+  const [providers, setProviders] = useState<ProviderView[] | null>(null)
+  useEffect(() => {
+    let live = true
+    Promise.resolve(api.providers.list())
+      .then((p) => {
+        if (live) setProviders(p ?? [])
+      })
+      .catch(() => {
+        if (live) setProviders([])
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  return (
+    <>
+      {providers !== null ? <UnattendedSwitch providers={providers} /> : null}
+      <StartingSetSections />
+    </>
   )
 }
 
@@ -1028,10 +1138,10 @@ function UnattendedSwitch({ providers }: { providers: ProviderView[] }) {
   const limits = <GlobalLimits />
   if (view === null) {
     return (
-      <section className="py-8 first:pt-8" data-testid="unattended-switch">
+      <SubSection title="Unattended turns" testId="unattended-switch">
         <h2 className="font-display text-[19px] leading-tight text-ink">Unattended turns</h2>
         {limits}
-      </section>
+      </SubSection>
     )
   }
   const current = view.unattendedProvider
@@ -1048,7 +1158,7 @@ function UnattendedSwitch({ providers }: { providers: ProviderView[] }) {
       .finally(() => setSaving(false))
   }
   return (
-    <section className="py-8 first:pt-8" data-testid="unattended-switch">
+    <SubSection title="Unattended turns" testId="unattended-switch">
       <h2 className="font-display text-[19px] leading-tight text-ink">Unattended turns</h2>
       <p className="mb-4 mt-1 max-w-prose text-[13px] leading-relaxed text-ink-2">
         Heartbeats, task wakes and automations use this. A Claude subscription is for your own use — if this install works for someone else’s business, use an
@@ -1085,12 +1195,12 @@ function UnattendedSwitch({ providers }: { providers: ProviderView[] }) {
         <p className="mt-2 text-xs text-ink-2">Agents on {view.keepOwnAccount.join(' and ')} keep their own account.</p>
       ) : null}
       {error ? (
-        <p className="mt-2 text-xs text-terracotta" role="alert">
+        <p className="mt-2 text-xs text-terracotta-strong" role="alert">
           {error}
         </p>
       ) : null}
       {limits}
-    </section>
+    </SubSection>
   )
 }
 
@@ -1173,7 +1283,7 @@ function StartingSetSections() {
   return (
     <>
       {engines.map(([engine, classes]) => (
-        <section key={engine} className="py-8" data-testid="starting-set">
+        <SubSection key={engine} title={engines.length > 1 ? `New projects · ${engine}` : 'New projects'} className="py-8" testId="starting-set">
           {/* one origin: whose it is; several (this machine + the account, D6): what they start with */}
           <h2 className="font-display text-[19px] leading-tight text-ink">
             {new Set(classes.map((c) => c.from)).size > 1 ? 'New projects — what they start with' : `New projects — what ${classes[0]!.from} sends`}
@@ -1197,12 +1307,12 @@ function StartingSetSections() {
                           type="button"
                           disabled={busy === key}
                           onClick={() => set(engine, c.id, null)}
-                          className="text-[11.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta disabled:opacity-50"
+                          className="text-[11.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong disabled:opacity-50"
                         >
                           Back to recommended
                         </button>
                       ) : (
-                        <span className="text-[11.5px] text-terracotta">Recommended</span>
+                        <span className="text-[11.5px] text-terracotta-strong">Recommended</span>
                       )}
                     </p>
                     <p className="text-[12.5px] leading-5 text-ink-2">{on ? classOnWords(c) : classOffWords(c)}</p>
@@ -1219,7 +1329,7 @@ function StartingSetSections() {
                                 type="button"
                                 aria-expanded={opened === key}
                                 onClick={() => setOpened(opened === key ? null : key)}
-                                className="text-ink-2 hover:text-terracotta"
+                                className="text-ink-2 hover:text-terracotta-strong"
                               >
                                 change ›
                               </button>
@@ -1260,19 +1370,20 @@ function StartingSetSections() {
             })}
           </ul>
           {error ? (
-            <p className="mt-2 text-xs text-terracotta" role="alert">
+            <p className="mt-2 text-xs text-terracotta-strong" role="alert">
               {error}
             </p>
           ) : null}
-        </section>
+        </SubSection>
       ))}
     </>
   )
 }
 
-// One engine's providers (`${label} providers`): import its logins (when the
-// descriptor names a login import), add one by hand, and the rows.
-function EngineProvidersSection({ d, providers, onChange }: { d: HarnessDescriptor; providers: EngineProvider[]; onChange: () => void }) {
+// One engine's ways to add a provider: its own sign-in by link (a ChatGPT
+// subscription on OpenCode), its logins to import (when the descriptor names
+// a login import) and one by hand.
+function EngineAdd({ d, providers, onChange }: { d: HarnessDescriptor; providers: EngineProvider[]; onChange: () => void }) {
   // the engine's logins (ids only) — for the import list and the id field,
   // fetched from the route its descriptor names (ui.loginImport.list)
   const [logins, setLogins] = useState<string[] | null>(d.ui.loginImport ? null : [])
@@ -1296,26 +1407,14 @@ function EngineProvidersSection({ d, providers, onChange }: { d: HarnessDescript
   const imported = new Set(providers.map((p) => p.providerId))
 
   return (
-    <section className="py-8">
-      <h2 className="font-display text-[19px] leading-tight text-ink">{`${d.label} providers`}</h2>
-      <p className="mb-4 mt-1 max-w-prose text-[13px] leading-relaxed text-ink-2">{d.ui.providersAbout ?? `For agents that run on ${d.label}.`}</p>
-      {/* its own sign-in by link (a ChatGPT subscription on OpenCode) */}
+    <>
       {d.ui.signIn ? (
-        <div className="mb-3 max-w-sm">
+        <div className="w-full max-w-sm">
           <EngineSignIn d={d} onSignedIn={() => onChange()} />
         </div>
       ) : null}
-      <div className="flex flex-wrap items-start gap-3">
-        {importable ? <ImportFromEngine d={d} logins={logins} imported={imported} onChange={onChange} /> : null}
-        <EngineCustomCard d={d} logins={logins ?? []} onChange={onChange} />
-      </div>
-      {providers.length > 0 ? (
-        <ul className="mt-3 flex max-w-2xl flex-col gap-2">
-          {providers.map((p) => (
-            <EngineProviderRow key={p.id} p={p} engine={d.label} onChange={onChange} />
-          ))}
-        </ul>
-      ) : null}
-    </section>
+      {importable ? <ImportFromEngine d={d} logins={logins} imported={imported} onChange={onChange} /> : null}
+      <EngineCustomCard d={d} logins={logins ?? []} onChange={onChange} />
+    </>
   )
 }

@@ -312,6 +312,57 @@ describe('POST /api/tasks/assign — the gesture', () => {
     expect((await w.post('/api/tasks/assign', { plan: 'p', task: 'zz' })).json().error).toBe('no such task in the plans Silos reads')
   })
 
+  it("an id on two tasks: every verb answers 409 with the file and the id, however it is named — never «send folder», never another project's task of that name", async () => {
+    const w = await world(
+      [
+        { slug: 'tasks', tasks: [t('t84', { status: 'done' }), t('t84', { title: 'another' })] },
+        { slug: 'tasks', project: 'b', tasks: [t('t84', { title: 'the other project' })] },
+      ],
+      { bound: ['writer'] },
+    )
+    const s = await w.session('writer', 60 * 60_000)
+    const before = [JSON.stringify(w.read('tasks')), JSON.stringify(w.read('tasks', 'b'))]
+    const key = w.key('t84', 'tasks')
+    const why = /^plans\/tasks\.plan\.json: id "t84" is on 2 entries/
+    for (const name of [{ key }, { plan: 'tasks', task: 't84', folder: w.proj.a }, { plan: basename(w.proj.a), task: 't84' }]) {
+      for (const [url, more] of [
+        ['claim', { session: s }],
+        ['release', { session: s }],
+        ['assign', {}],
+      ] as const) {
+        const r = await w.post(`/api/tasks/${url}`, { ...name, ...more })
+        expect([url, r.statusCode, r.json().error]).toEqual([url, 409, expect.stringMatching(why)])
+      }
+    }
+    // no folder: the conversation's project decides — it never falls to the readable one
+    expect((await w.post('/api/tasks/claim', { plan: 'tasks', task: 't84', session: s })).json().error).toMatch(why)
+    // …and with nobody's place known it is still two projects
+    expect((await w.post('/api/tasks/assign', { plan: 'tasks', task: 't84' })).json().keys).toHaveLength(2)
+    // the owner's gestures and doors
+    for (const [url, body] of [
+      ['act', { key, verb: 'done', state: 'pending' }],
+      ['act', { key, verb: 'drop', state: 'pending' }],
+      ['act', { key, verb: 'reopen' }],
+      ['link', { key, session: s }],
+      ['work', { key }],
+      ['talk', { key }],
+    ] as const) {
+      const r = await w.post(`/api/tasks/${url}`, body)
+      expect([url, r.statusCode, r.json().error]).toEqual([url, 409, expect.stringMatching(why)])
+    }
+    expect((await w.get(`/api/silos/plans/record?key=${encodeURIComponent(key)}`)).json().error).toMatch(why)
+    expect([JSON.stringify(w.read('tasks')), JSON.stringify(w.read('tasks', 'b'))]).toEqual(before)
+  })
+
+  it('an id on two tasks of a closed plan: its old key answers 409 with the file, not «no record»', async () => {
+    const w = await world([
+      { slug: 'tasks', tasks: [t('t1')] },
+      { slug: 'closed/ship', tasks: [t('t4', { status: 'done' }), t('t4', { title: 'another', status: 'done' })] },
+    ])
+    const r = await w.get(`/api/silos/plans/record?key=${encodeURIComponent(w.key('t4', 'ship'))}`)
+    expect([r.statusCode, r.json().error]).toEqual([409, expect.stringMatching(/plans\/closed\/ship\.plan\.json: id "t4"/)])
+  })
+
   it('2 · an agent Only when told: nothing queued, and why — the owner opens it', async () => {
     const w = await world([{ slug: 'p', tasks: [t('a', { owner: 'builder' }), t('c'), t('d', { owner: 'sam' })] }])
     expect((await w.post('/api/tasks/assign', { key: w.key('a') })).json()).toEqual({

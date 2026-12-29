@@ -69,11 +69,11 @@ export function SiloDoor({ silo, says, className = '' }: { silo: string; says: s
   return (
     <p data-testid={`silo-door-${silo}`} className={`text-[12.5px] leading-relaxed text-ink-2 ${className}`}>
       {says} —{' '}
-      <button type="button" disabled={busy} onClick={() => void go()} className="font-medium text-terracotta hover:underline disabled:opacity-60">
+      <button type="button" disabled={busy} onClick={() => void go()} className="font-medium text-terracotta-strong hover:underline disabled:opacity-60">
         {busy ? 'Opening…' : `${word} ›`}
       </button>
       {error ? (
-        <span role="alert" className="mt-0.5 block text-terracotta">
+        <span role="alert" className="mt-0.5 block text-terracotta-strong">
           {error}{' '}
           <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'silos' })} className="underline-offset-2 hover:underline">
             Open Settings › Silos

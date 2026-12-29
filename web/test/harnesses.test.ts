@@ -72,6 +72,18 @@ describe('descriptors', () => {
     expect(harnessDescriptors()).toBe(before)
   })
 
+  it('a list from a server that predates `console` is accepted and reads every engine as having one; false is kept', () => {
+    const old = SEED.map((d) => {
+      const { console: _c, ...rest } = d
+      return rest
+    })
+    expect(setHarnessDescriptors(old)).toBe(true)
+    expect(harnessDescriptors().every((d) => d.console === true)).toBe(true)
+    expect(setHarnessDescriptors([...SEED, { ...fake, console: false }])).toBe(true)
+    expect(descriptorOf('fake').console).toBe(false)
+    expect(setHarnessDescriptors([...SEED, { ...fake, console: 'no' }])).toBe(false)
+  })
+
   it('useHarness re-renders when the list changes', () => {
     const { result } = renderHook(() => useHarness('fake'))
     expect(result.current.label).toBe('fake')

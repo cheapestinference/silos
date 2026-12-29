@@ -37,7 +37,7 @@ export function FileRefLink({
         e.preventDefault()
         openFileViewer(file.path)
       }}
-      className={`inline rounded-sm text-left underline decoration-ink-3/60 decoration-1 underline-offset-[3px] hover:text-terracotta hover:decoration-terracotta focus-visible:outline-2 focus-visible:outline-terracotta ${code ? CODE : 'text-ink'}`}
+      className={`inline rounded-sm text-left underline decoration-ink-3/60 decoration-1 underline-offset-[3px] hover:text-terracotta-strong hover:decoration-terracotta focus-visible:outline-2 focus-visible:outline-terracotta ${code ? CODE : 'text-ink'}`}
     >
       {label}
     </button>

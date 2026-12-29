@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, cleanupTempDirs, TASKS_PLAN_SLUG, type E2EServer } from './helpers'
+import { startServer, openConsole, cleanupTempDirs, TASKS_PLAN_SLUG, type E2EServer } from './helpers'
 
 const SHOTS = process.env.TASK_FIT_SHOTS ?? null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -165,8 +165,10 @@ test.describe('with tasks', () => {
 
   test("Home: the quiet task lines and the sidebar's marks", async ({ page }) => {
     await inject(page)
-    await page.goto(`${srv.url}/?token=${srv.token}`)
+    await page.goto(`${srv.url}/console?token=${srv.token}`)
+    await openConsole(page)
     await expect(page.getByTestId('agent-moves').first()).toBeVisible()
+    await page.getByTestId('rail-needs-you').click()
     await shot(page, 'home-lines.png')
     // the tasks nobody is on: a line of the Working now sheet, opened from the pulse
     await page.getByTestId('pulse-working').or(page.getByTestId('working-now-door')).click()

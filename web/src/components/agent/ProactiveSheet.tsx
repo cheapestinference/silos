@@ -144,7 +144,7 @@ export function ProactiveSheet({
               <span className="text-ink-2">tasks a day from its mission</span>
             </div>
             {count === null ? (
-              <p id={perDayHint} role="alert" data-testid="proactive-sheet-perday-problem" className="text-[12.5px] text-terracotta">
+              <p id={perDayHint} role="alert" data-testid="proactive-sheet-perday-problem" className="text-[12.5px] text-terracotta-strong">
                 {PER_DAY_RANGE_WORDS}
               </p>
             ) : null}
@@ -204,7 +204,7 @@ export function ProactiveSheet({
         </div>
 
         {error ? (
-          <p role="alert" data-testid="proactive-sheet-error" className="mt-3 text-[12.5px] text-terracotta">
+          <p role="alert" data-testid="proactive-sheet-error" className="mt-3 text-[12.5px] text-terracotta-strong">
             {error.text.replace(/ ›$/, '')}
             {error.door === 'mission' ? (
               <>
@@ -233,11 +233,11 @@ export function ProactiveSheet({
             data-testid="proactive-sheet-make"
             disabled={busy || problem !== null || count === null}
             onClick={() => void make()}
-            className="rounded-full bg-terracotta px-4 py-1.5 text-[13.5px] font-medium text-canvas transition-opacity enabled:hover:opacity-90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+            className="rounded-full bg-terracotta-strong px-4 py-1.5 text-[13.5px] font-medium text-canvas transition-opacity enabled:hover:opacity-90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
             {button}
           </button>
-          <button type="button" onClick={onClose} className="text-[13.5px] text-ink-2 hover:text-terracotta">
+          <button type="button" onClick={onClose} className="text-[13.5px] text-ink-2 hover:text-terracotta-strong">
             Cancel
           </button>
         </div>

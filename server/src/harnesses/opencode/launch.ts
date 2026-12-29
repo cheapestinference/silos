@@ -6,12 +6,12 @@
 // written. Pure builders; the only file written is the agent's context file,
 // inside its own agent-state dir.
 
+import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { subdirContained, writeContained } from '../../safe-file.js'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EXPORT_KEY_PLACEHOLDER, type ResolvedProvider } from '../../providers-store.js'
-import { gatewayModelFor } from '../../provider-models.js'
+import { EXPORT_KEY_PLACEHOLDER, assertProviderKey, type ResolvedProvider } from '../../providers-store.js'
 import { assertNoBrace, type PermissionConfig } from './fence.js'
 import { withOpencodeEntries } from './launch-entries.js'
 
@@ -39,18 +39,19 @@ const SUBSTITUTION_RE = /^\{(env|file):[^}]+\}$/
  *  no Silos provider (a Claude account never runs here — providers-validate)
  *  → nothing: OpenCode's own login and defaults stand. The key itself is
  *  never here — only its {env:…} reference. */
-export function providerInjection(p: ResolvedProvider | null): ProviderInjection | null {
+export function providerInjection(p: ResolvedProvider | null, keyRef: string = PROVIDER_KEY_REF): ProviderInjection | null {
   if (p?.kind === 'anthropic-compatible') {
     // the models the key reaches (provider.models, learned at connect) are
     // DECLARED on the provider: OpenCode lists a custom provider's models
     // only from its config, so without this `/models` in the TUI shows none
     // of them. No `limit` — unknown here; OpenCode treats a
     // missing context limit as "never compact".
+    const listed = plainModels(p.models)
     const models =
-      p.models && p.models.length > 0
+      listed.length > 0
         ? {
             models: Object.fromEntries(
-              p.models.map((m) => {
+              listed.map((m) => {
                 const lim = p.modelLimits?.[m]
                 // the limits the gateway publishes: OpenCode compacts a long
                 // session only when it knows the context size — but its config
@@ -64,16 +65,48 @@ export function providerInjection(p: ResolvedProvider | null): ProviderInjection
           }
         : {}
     return {
-      [silosProviderId(p.id)]: {
-        npm: '@ai-sdk/anthropic',
-        name: p.label,
-        options: { baseURL: sdkAnthropicBaseUrl(p.baseUrl), apiKey: PROVIDER_KEY_REF },
-        ...models,
-      },
+      [silosProviderId(p.id)]: { npm: '@ai-sdk/anthropic', name: p.label, options: { baseURL: sdkAnthropicBaseUrl(p.baseUrl), apiKey: keyRef }, ...models },
     }
   }
-  if (p?.kind === 'harness-provider') return { [p.providerId]: { options: { apiKey: PROVIDER_KEY_REF } } }
+  if (p?.kind === 'harness-provider') return { [p.providerId]: { options: { apiKey: keyRef } } }
   return null
+}
+
+/** The models a config may name: a gateway's list is the gateway's own text,
+ *  and OpenCode substitutes `{env:…}`/`{file:…}` anywhere in a config — an id
+ *  that holds a brace would put a file of this machine in it. */
+const plainModels = (models: readonly string[] | undefined): string[] => (models ?? []).filter((m) => !/[{}]/.test(m))
+
+/** What an app the operator gives `p` to starts OpenCode with (contract.ts
+ *  accountEnv): a config file OPENCODE_CONFIG names — never
+ *  OPENCODE_CONFIG_CONTENT, which an app may set for its own instructions —
+ *  with the ONE provider entry Silos' own conversations get and the main
+ *  model; the key alone in a file of its own, which OpenCode reads at each
+ *  start (`{file:…}`, relative to the config's folder). null: the operator's
+ *  own OpenCode login (it lives in their data folder, which an app is never
+ *  pointed at), another engine's provider, a provider with no key. */
+export function appAccount(
+  p: ResolvedProvider,
+  model?: string,
+): { env: Record<string, string>; files: Record<string, string>; key: string; models?: string[] } | null {
+  if (!(p.kind === 'anthropic-compatible' || (p.kind === 'harness-provider' && p.harness === 'opencode')) || p.apiKey === '') return null
+  const models = p.kind === 'anthropic-compatible' ? plainModels(p.models) : []
+  const keyFile = `key-${createHash('sha256').update(p.id).digest('hex').slice(0, 16)}`
+  // no brace of the operator's own text either: a label is only shown
+  const provider = providerInjection({ ...p, label: p.label.replace(/[{}]/g, '') }, `{file:${keyFile}}`)
+  try {
+    assertProviderPlain(provider)
+  } catch {
+    return null
+  }
+  const main = providerLaunch(p, model !== undefined && models.includes(model) ? model : (models[0] ?? null)).model
+  const config = { $schema: 'https://opencode.ai/config.json', provider, ...(main !== null ? { model: main } : {}) }
+  return {
+    env: { OPENCODE_CONFIG: '{dir}/opencode.json' },
+    files: { [keyFile]: p.apiKey, 'opencode.json': `${JSON.stringify(config, null, 2)}\n` },
+    key: p.apiKey,
+    ...(models.length > 0 ? { models } : {}),
+  }
 }
 
 /** What "Copy config" hands the operator for an OpenCode agent (the
@@ -108,7 +141,7 @@ function silosProviderId(id: string): string {
 /** Everything a provider puts on an OpenCode launch: the config's provider
  *  entries and model (`provider/model`), and the key for SILOS_PROVIDER_KEY
  *  (kinds that carry one; an invalidated '' key is left out). The model is
- *  the cockpit's, always under the provider's id (models.dev ids may hold a
+ *  the one resolved WITH the provider (runs-on.ts), always under the provider's id (models.dev ids may hold a
  *  `/` themselves: openrouter/anthropic/…); with no provider of
  *  Silos's, only a `provider/model` id passes (a Claude alias left on the
  *  agent, like `opus`, would name nothing) and the operator's default stands. */
@@ -119,20 +152,14 @@ export function providerLaunch(
   const prefix =
     p?.kind === 'anthropic-compatible' ? silosProviderId(p.id) : p?.kind === 'harness-provider' || p?.kind === 'harness-native' ? p.providerId : null
   let m: string | null = null
-  // a gateway: the pinned model when the key lists it (or nothing is known),
-  // else the key's FIRST model (gatewayModelFor) — never no model, which
-  // would send OpenCode to its own default provider's model (a silent swap
-  // of accounts), never a model the pool dropped (every run would 404)
-  const bare = p?.kind === 'anthropic-compatible' && prefix !== null && model && model.startsWith(`${prefix}/`) ? model.slice(prefix.length + 1) : model
-  const effective = p?.kind === 'anthropic-compatible' ? gatewayModelFor(p.models, bare) : model
-  if (effective) {
-    if (prefix === null) m = effective.includes('/') ? effective : null
-    else m = effective.startsWith(`${prefix}/`) ? effective : `${prefix}/${effective}`
+  if (model) {
+    if (prefix === null) m = model.includes('/') ? model : null
+    else m = model.startsWith(`${prefix}/`) ? model : `${prefix}/${model}`
   }
   // an invalidated key ('' — its endpoint or providerId changed without a
   // re-paste) fails CLOSED: an empty {env:…} could leave OpenCode to fill
   // the provider from the operator's own login, a silent swap of accounts
-  if (p && 'apiKey' in p && p.apiKey === '') throw new Error(`provider ${p.label} has no key — paste it again in Settings › Accounts & providers`)
+  assertProviderKey(p)
   const key = p && 'apiKey' in p ? p.apiKey : undefined
   return { provider: providerInjection(p), model: m, ...(key !== undefined ? { providerKey: key } : {}) }
 }
@@ -155,6 +182,20 @@ export function defaultSkillsPath(): string {
 
 // the briefing lives in ../briefing.ts (shared with Claude's unattended runs)
 export { defaultBriefingDir, contextText } from '../briefing.js'
+
+// no plain value of a provider entry is a substitution, no option a literal key
+function assertProviderPlain(provider: ProviderInjection | null): void {
+  for (const [id, p] of Object.entries(provider ?? {})) {
+    assertNoBrace('provider id', id)
+    if (p.npm) assertNoBrace('provider npm', p.npm)
+    if (p.name) assertNoBrace('provider name', p.name)
+    for (const [k, v] of Object.entries(p.options)) {
+      if (k === 'baseURL') assertNoBrace('provider baseURL', v)
+      else if (!SUBSTITUTION_RE.test(v))
+        throw new Error(`opencode launch: provider ${id} option ${k} must be an {env:…}/{file:…} substitution (e.g. ${PROVIDER_KEY_REF}), never a literal`)
+    }
+  }
+}
 
 /** JSON for OPENCODE_CONFIG_CONTENT (merged by OpenCode over the operator's
  *  config). Null parts are left out so the operator's own value stands.
@@ -219,16 +260,7 @@ export function configContent(input: {
     if (rules && typeof rules === 'object') for (const pattern of Object.keys(rules)) assertNoBrace('permission pattern', pattern)
   }
   if (input.model) assertNoBrace('model', input.model)
-  for (const [id, p] of Object.entries(input.provider ?? {})) {
-    assertNoBrace('provider id', id)
-    if (p.npm) assertNoBrace('provider npm', p.npm)
-    if (p.name) assertNoBrace('provider name', p.name)
-    for (const [k, v] of Object.entries(p.options)) {
-      if (k === 'baseURL') assertNoBrace('provider baseURL', v)
-      else if (!SUBSTITUTION_RE.test(v))
-        throw new Error(`opencode launch: provider ${id} option ${k} must be an {env:…}/{file:…} substitution (e.g. ${PROVIDER_KEY_REF}), never a literal`)
-    }
-  }
+  assertProviderPlain(input.provider)
   const cfg: Record<string, unknown> = { plugin: [input.pluginPath], instructions: input.instructions }
   if (input.skillsPaths && input.skillsPaths.length > 0) cfg.skills = { paths: input.skillsPaths }
   if (input.permission) cfg.permission = input.permission

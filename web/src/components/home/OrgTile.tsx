@@ -14,6 +14,7 @@ import { sameProject } from '../../../../server/src/project-scope'
 import { basename } from '../../lib/routes'
 import type { SiloRelationEdge } from '../../lib/types'
 import { Tile } from '../Tile'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function OrgTile({ folder }: { folder?: string } = {}) {
   const silos = useStore((s) => s.silos)
@@ -50,7 +51,7 @@ export function OrgTile({ folder }: { folder?: string } = {}) {
     [agents, edges, folder],
   )
   if (!source || facts === null || facts.length === 0) return null
-  const name = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const name = (id: string): string => agentNameIn(agents, id)
   const emoji = (id: string): string | undefined => agents.find((a) => a.id === id)?.emoji
   const withTeams = facts.filter((f) => f.teams.length > 0)
   const one = (f: (typeof facts)[number]): string => {

@@ -253,7 +253,8 @@ describe('PUT /api/file (save)', () => {
   it('writes markdown, makes a backup and reflects it', async () => {
     const p = join(proj, 'doc.md')
     writeFileSync(p, '# v1\n')
-    const res = await put('/api/file', { path: p, content: '# v2\n' })
+    const version = (await get(`/api/file/raw?path=${q(p)}`)).headers['x-file-version']
+    const res = await put('/api/file', { path: p, content: '# v2\n', version })
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.ok).toBe(true)
@@ -283,5 +284,34 @@ describe('PUT /api/file (save)', () => {
     const res = await app.inject({ method: 'PUT', url: '/api/file', headers: REMOTE, payload: { path: p, content: '# hacked\n' } })
     expect(res.statusCode).toBe(401)
     expect(readFileSync(p, 'utf8')).toBe('# v1\n')
+  })
+
+  // an agent writes the file the owner has open (server file-version.ts)
+  it('a file that changed since it was opened -> 409 with its version, nothing written; that version overwrites it', async () => {
+    const p = join(proj, 'doc.md')
+    writeFileSync(p, 'one\n')
+    const opened = (await get(`/api/file/raw?path=${q(p)}`)).headers['x-file-version']
+    writeFileSync(p, 'one\ntwo\n')
+    const refused = await put('/api/file', { path: p, content: 'mine\n', version: opened })
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().code).toBe('file-changed')
+    expect(readFileSync(p, 'utf8')).toBe('one\ntwo\n')
+    expect(existsSync(join(dataDir, 'file-backups'))).toBe(false)
+    const saved = await put('/api/file', { path: p, content: 'mine\n', version: refused.json().version })
+    expect(saved.statusCode).toBe(200)
+    expect(readFileSync(p, 'utf8')).toBe('mine\n')
+    // the answer's version is what the next save starts from
+    expect((await put('/api/file', { path: p, content: 'mine too\n', version: saved.json().version })).statusCode).toBe(200)
+  })
+
+  it('a save that names no version (an older tab) or a wrong shape never replaces the file', async () => {
+    const p = join(proj, 'doc.md')
+    writeFileSync(p, 'one\n')
+    expect((await put('/api/file', { path: p, content: 'mine\n' })).statusCode).toBe(409)
+    expect((await put('/api/file', { path: p, content: 'mine\n', version: null })).statusCode).toBe(409)
+    expect((await put('/api/file', { path: p, content: 'mine\n', version: 7 })).statusCode).toBe(400)
+    expect(readFileSync(p, 'utf8')).toBe('one\n')
+    // nothing would be lost: the same bytes are accepted (a save sent twice)
+    expect((await put('/api/file', { path: p, content: 'one\n' })).statusCode).toBe(200)
   })
 })

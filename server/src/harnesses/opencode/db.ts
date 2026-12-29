@@ -53,6 +53,8 @@ export type MessageData =
       tokens: Tokens
       time: { created: number; completed?: number }
       finish?: 'stop' | 'tool-calls' | string
+      // the message a compaction wrote: a summary, never a reply
+      summary?: boolean
       // The provider refused the turn (APIError 429/401…, or OpenCode's own
       // failure): the message ends with `error` and no `finish`.
       error?: { name?: string; data?: { message?: string; statusCode?: number } }
@@ -139,6 +141,24 @@ export class OpenCodeDb {
       )
       .all(sessionId) as unknown as (Raw & { message_id: string })[]
     return parsed<PartData, Raw & { message_id: string }>(rows)
+  }
+
+  /** What a session's messages and parts are now, without reading their
+   *  bodies: how many, the newest change, the bytes they hold. Two reads
+   *  with the same stamp hold the same rows. Null when this SQLite cannot
+   *  say (no `octet_length`): the caller reads the rows. */
+  stamp(sessionId: string): string | null {
+    try {
+      const of = (table: 'message' | 'part'): string => {
+        const r = this.db
+          .prepare(`select count(*) as n, max(time_updated) as at, sum(octet_length(data)) as bytes from ${table} where session_id = ?`)
+          .get(sessionId) as { n: number; at: number | null; bytes: number | null }
+        return `${r.n}:${r.at ?? 0}:${r.bytes ?? 0}`
+      }
+      return `${of('message')}|${of('part')}`
+    } catch {
+      return null
+    }
   }
 
   // The session's checklist (its `todowrite` tool keeps the WHOLE list in

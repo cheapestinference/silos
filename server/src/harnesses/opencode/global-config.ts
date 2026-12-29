@@ -21,7 +21,8 @@
 //   `~/.config/opencode/**`): the write is its own edit — beforeOwnEdit
 //   notices any foreign change first, afterOwnEdit re-seals the read hash —
 //   never a «changed» row of Needs you.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceFile } from '../../replace-file.js'
 import { dirname, join } from 'node:path'
 import { LoadsSwitchError } from '../contract.js'
 import { sealHooks } from '../../seal-hooks.js'
@@ -74,16 +75,7 @@ function parseRefusal(raw: string, shown: string): { cfg: Json | null; refusal: 
  *  file it can't read, that isn't strict JSON or an object, or an entry of
  *  another shape. */
 export function switchGlobalMcp(home: string, name: string, to: 'on' | 'off'): boolean {
-  const { file, shown } = globalConfigFile(home)
-  sealHooks().beforeOwnEdit?.(file)
-  const read = (): string | null => {
-    try {
-      return readFileSync(file, 'utf8')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw new LoadsSwitchError(`${shown} could not be read — Silos won't write it`, 409)
-    }
-  }
+  const { shown } = globalConfigFile(home)
   const apply = (raw: string | null): string | null => {
     let cfg: Json = {}
     if (raw !== null) {
@@ -110,17 +102,28 @@ export function switchGlobalMcp(home: string, name: string, to: 'on' | 'off'): b
     if (!own(cfg, 'mcp')) put(cfg, 'mcp', mcp)
     return JSON.stringify(cfg, null, 2) + '\n'
   }
+  return editGlobal(home, apply)
+}
+
+// Reads the global file, applies `apply` to its text (null = nothing to
+// write), and writes it the way the engine's own edits survive: re-read
+// right before the rename (re-applied once if it moved), through a symlink,
+// keeping the file's mode. Returns whether it wrote.
+function editGlobal(home: string, apply: (raw: string | null) => string | null): boolean {
+  const { file, shown } = globalConfigFile(home)
+  sealHooks().beforeOwnEdit?.(file)
+  const read = (): string | null => {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw new LoadsSwitchError(`${shown} could not be read — Silos won't write it`, 409)
+    }
+  }
   const first = read()
   let text = apply(first)
   if (text === null) return false
-  // written through a symlinked file: the tmp goes beside the real one
-  let real = file
-  try {
-    real = realpathSync(file)
-  } catch {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  }
-  const tmp = `${real}.${process.pid}.tmp`
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   // the engine writes this file too: re-read right before the rename, and
   // re-apply once if it moved
   const again = read()
@@ -131,15 +134,42 @@ export function switchGlobalMcp(home: string, name: string, to: 'on' | 'off'): b
       return false
     }
   }
-  // an existing file keeps its mode; a new one is the owner's alone
-  let mode = 0o600
-  try {
-    mode = statSync(real).mode & 0o777
-  } catch {
-    /* new */
-  }
-  writeFileSync(tmp, text, { mode })
-  renameSync(tmp, real)
+  // through a symlinked file, its mode kept; a new one is the owner's alone
+  replaceFile(file, text)
   sealHooks().afterOwnEdit?.(file)
   return true
+}
+
+/** OpenCode's own update setting (documented: `update` in the global config
+ *  — "disable", "notify" (its default when absent) or "auto"). null: the
+ *  file can't be read as an object. */
+export function readGlobalUpdate(home: string): 'disable' | 'notify' | 'auto' | null {
+  const { file, shown } = globalConfigFile(home)
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'notify' : null
+  }
+  const p = parseRefusal(raw, shown)
+  if (!p.cfg) return null
+  const u = p.cfg.update
+  return u === 'disable' || u === 'auto' ? u : 'notify'
+}
+
+/** Writes `update` in the global file (LoadsSwitchError 409 for a file
+ *  Silos won't rewrite). Returns whether it wrote. */
+export function writeGlobalUpdate(home: string, to: 'disable' | 'notify' | 'auto'): boolean {
+  const { shown } = globalConfigFile(home)
+  return editGlobal(home, (raw) => {
+    let cfg: Json = {}
+    if (raw !== null) {
+      const p = parseRefusal(raw, shown)
+      if (p.refusal) throw new LoadsSwitchError(p.refusal, 409)
+      cfg = p.cfg!
+    }
+    if (cfg.update === to) return null
+    put(cfg, 'update', to)
+    return JSON.stringify(cfg, null, 2) + '\n'
+  })
 }

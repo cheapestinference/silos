@@ -43,7 +43,7 @@ export function ChoiceRow({
         <span className="min-w-0 flex-1">
           <span id={`${uid}-t`} className={`flex flex-wrap items-baseline gap-x-2 text-[14px] ${disabled ? 'text-ink-3' : 'text-ink'}`}>
             {title}
-            {recommended ? <span className="text-[11.5px] text-terracotta">Recommended</span> : null}
+            {recommended ? <span className="text-[11.5px] text-terracotta-strong">Recommended</span> : null}
           </span>
           {note ? (
             <span id={`${uid}-n`} className="mt-0.5 block text-xs leading-relaxed text-ink-2">

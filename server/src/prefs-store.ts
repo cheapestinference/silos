@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { join } from 'node:path'
 import { backupCorruptJson } from './json-store.js'
 import { USES_COLS, USES_ROWS } from './uses.js'
@@ -350,9 +351,7 @@ export class PrefsStore {
   }
 
   private write(next: Prefs): Prefs {
-    const tmp = this.file + '.tmp'
-    writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n')
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, JSON.stringify(next, null, 2) + '\n')
     return next
   }
 }

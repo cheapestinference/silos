@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/cheapestinference/silos/main/docs/standard/silo.schema.json",
   "title": "Silo Standard v0 — silo.json",
-  "description": "The manifest of a silo (silo-standard-v0.md). The schema freezes only vocabulary that a reference manifest exercises; designed pieces nothing exercises yet are proposed in proposed-extensions.md (party, proposal, mention/hand-off, automation templates, the Horizon strip, sensitive, more archetypes). Field classes: EVERY spec field in this schema is ADDITIVE (a kernel that does not understand one loads what it understands and lists the rest as wants); the RESTRICTIVE class (unknown ⇒ the install is refused) exists in the standard and is EMPTY in v0 — its first planned member is `sensitive` (annex). The `status` block is written only by the kernel and is not described here: it is not part of the file an author submits.",
+  "description": "The manifest of a silo (silo-standard-v0.md). The schema freezes only vocabulary that a reference manifest exercises; designed pieces nothing exercises yet are proposed in proposed-extensions.md (party, proposal, mention/hand-off, automation templates, the Horizon strip, sensitive, more archetypes, more app targets and steps). Field classes: every spec field in this schema is ADDITIVE (a kernel that does not understand one loads what it understands and lists the rest as wants) EXCEPT `spec.apps`, the first member of the RESTRICTIVE class (unknown ⇒ the install is refused with a reason): what a kernel would have to EXECUTE is never loaded halfway, and inside `spec.apps` nothing is additive — an unknown key, step, target or placeholder refuses the silo, whatever its name. The next planned member is `sensitive` (annex). The `status` block is written only by the kernel and is not described here: it is not part of the file an author submits.",
   "type": "object",
   "required": ["apiVersion", "metadata", "spec"],
   "additionalProperties": false,
@@ -25,9 +25,20 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "if": { "anyOf": [{ "required": ["relations"], "properties": { "relations": { "minItems": 1 } } }, { "required": ["theme"] }, { "required": ["conduct"], "properties": { "conduct": { "minItems": 1 } } }] },
+          "if": { "anyOf": [{ "required": ["relations"], "properties": { "relations": { "minItems": 1 } } }, { "required": ["theme"] }, { "required": ["conduct"], "properties": { "conduct": { "minItems": 1 } } }, { "$ref": "#/$defs/partSpec" }] },
           "then": { "dependentRequired": { "sources": ["kinds", "producer"], "kinds": ["sources", "producer"], "conduct": ["producer"] } },
           "else": { "required": ["producer", "sources", "kinds"] }
+        },
+        {
+          "if": { "required": ["apps"], "not": { "$ref": "#/$defs/partSpec" } },
+          "then": {
+            "required": ["producer", "sources", "kinds"],
+            "properties": { "sources": { "maxItems": 1, "contains": { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "instance" } } } } }
+          }
+        },
+        {
+          "if": { "$ref": "#/$defs/partSpec" },
+          "then": { "propertyNames": { "const": "apps" }, "properties": { "apps": { "maxItems": 1 } } }
         }
       ],
       "properties": {
@@ -46,6 +57,10 @@
         "views": { "type": "array", "items": { "$ref": "#/$defs/view" } },
         "surfaces": { "$ref": "#/$defs/surfaces" },
         "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+        "apps": {
+          "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/app" },
+          "description": "RESTRICTIVE — the first member of the class (25-12): the apps this silo has the KERNEL install and keep alive. A manifest still carries no free code: an app is STEPS from a closed catalog (catalogs.md «Steps»), declared per TARGET of a closed catalog (catalogs.md «Targets») in the form that target takes — a package and one command of it on a machine, a published image and its variables on a container platform — executed by the kernel alone and shown to the owner literally at approval. The producers run none of it: they are the app's keepers, asked for judgment in words when a step fails. A silo with apps reads the kernel kind `instance`, written by the kernel, as its only source — ONE record per app, where the kernel itself runs (this-machine), and one more per further target the OWNER places the app on, never one the kernel makes by itself — and declares at least the kernel-verbs stop-instance and retire-instance (conformance §14). Approving installs and starts nothing: an instance comes to life by the owner's start-instance. Whether an instance upgrades by itself is NOT a manifest field: it is the operator's switch per instance (silo-standard-v0.md «Versions and the upgrade switch»). A kernel that does not run apps REFUSES the silo — it never lists apps as a want."
+        },
         "conduct": {
           "type": "array", "items": { "$ref": "#/$defs/conductUnit" },
           "description": "Optional, additive: METHOD text the silo supplies for a conduct slot (catalogs.md «Conduct slots») — how an agent behaves at a place where the kernel already composes what it reads; never a fact of the API, a recipe, a frame or a line other code recognises (those are the kernel's floor). A unit replaces its slot WHOLE: no per-sentence overrides and no type field — the slot is the type. One unit is in force per slot and agent: the first silo in the operator's order for that slot that is active, has the slot on and counts the agent among its producers; on a clash the owner picks at approval. A silo with only producer.role and conduct is valid. Each text is capped and keeps to judgment — no URL, no $VARIABLE, no fenced command (conformance §13)."
@@ -63,6 +78,11 @@
     }
   },
   "$defs": {
+    "partSpec": {
+      "type": "object", "required": ["apps"],
+      "properties": { "apps": { "type": "array", "contains": { "type": "object", "required": ["part"] } } },
+      "description": "A silo whose app is part of Silos: it declares that one app and nothing else — no producer, source, kind, view, surface or action (conformance §14)."
+    },
     "themeColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "#rrggbb only — no alpha, no names, no functions: a manifest carries values, never CSS." },
     "themeMode": {
       "type": "object",
@@ -417,11 +437,240 @@
         }
       }
     },
+    "deliveredName": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$", "not": { "pattern": "^(PORT$|SILOS_|RAILWAY_)" }, "description": "The name of an environment variable an app receives: a declared secret's (the Vault entry of that name) or a variable of an image's `env`. Never a name the kernel or a target owns — PORT, SILOS_…, RAILWAY_… — so a target's credential is never one." },
+    "stepText": {
+      "type": "string", "minLength": 1, "maxLength": 200,
+      "allOf": [
+        { "pattern": "^([^{}\\r\\n]|\\{(version|port|data|url|host|release|origin)\\})*$" },
+        { "not": { "pattern": "(^|[=:,])(/|~|\\\\|[A-Za-z]:[\\\\/])" } },
+        { "not": { "pattern": "(^|[/\\\\=:,])\\.\\.($|[/\\\\])" } }
+      ],
+      "description": "One argument of the run step, literal: the kernel passes it as ONE argv element — no shell, no splitting, no expansion beyond the placeholders of the fixed set, which the kernel resolves: {version} the release being run, {port} the port the target assigns, {data} the instance's data directory, {url} the address the instance answers at, {host} that address's host name alone, {release} the folder of the installed release — and, in `signin.mint` alone, {origin} the address the owner asked from. Any other brace does not validate. A manifest names no place outside the instance's data: an argument that begins a path at /, ~, \\ or a drive letter (at its start or after =, : or ,), or that holds a .. segment, does not validate — so neither does a literal URL ({url} and {host} are how the instance's own address is said)."
+    },
+    "appHealth": {
+      "type": "object", "required": ["http"], "additionalProperties": false,
+      "properties": {
+        "http": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*$", "maxLength": 200, "not": { "pattern": "\\.\\." }, "description": "A path on the instance's OWN address ({url} + this path — never another host). Healthy = a GET there answers with a status below 400. The kernel asks after every start, upgrade and rollback, and keeps asking at its own cadence. On this-machine it asks the app's own loopback address; an app with a `door` is asked the way the door asks — under its own loopback name, with the forwarded headers of a request that came to the kernel's own loopback address — so an app that refuses the door fails its start, not its first visitor." },
+        "within": { "type": "string", "pattern": "^[1-9]\\d{0,3}(s|m)$", "description": "How long a start may take to answer healthy (90s, 2m). Past it the start has failed — and an upgrade rolls back. Absent: the kernel's default (60s)." }
+      }
+    },
+    "dotted": { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,7}$", "description": "A place in a JSON document: the names of its members joined by dots (result.hosts) — no index, no pattern, no expression." },
+    "appSignin": {
+      "type": "object", "required": ["from", "match"], "additionalProperties": false,
+      "description": "Optional: the app prints a ONE-USE sign-in link when it starts, and the owner needs it to get in. The kernel reads the app's output after every start (its process's output on a machine, the deployment's log on a platform), keeps the FIRST match in memory alone and hands it to the owner once, through the door signin-instance: the instance's own address followed by the match — never another origin. The match is never written to a record, an event, the journal or a log (the kernel's copy of the output masks it like a secret), and it is dropped when used, after 10 minutes, or when the instance stops. A target with this step needs that door declared (conformance §14).",
+      "properties": {
+        "from": { "const": "output", "description": "Where the link appears. A const: v0 reads the app's output and nothing else." },
+        "mint": {
+          "type": "object", "required": ["command"], "additionalProperties": false,
+          "description": "Optional (25-12, Roam 0.3.0), in the package form only: how a FRESH link is made when the owner asks to sign in and none waits — without it, the instance has to be started again. A second command of the SAME installed release, run beside the live app as `run` is — same runtime, same environment, same data directory, same placeholders, no shell — to its end, within the kernel's time budget (20 seconds). The first match of its output is handed to the owner at once and kept nowhere; the output itself is never logged or repeated. Never run by itself, for an agent, or while the app does not answer.",
+          "properties": {
+            "command": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64, "description": "The name of a bin the installed package ITSELF provides, as in `run`." },
+            "args": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/stepText" }, "description": "Passed in order, each as one argv element." }
+          }
+        },
+        "match": { "type": "string", "minLength": 2, "maxLength": 200, "pattern": "^/", "not": { "pattern": "\\\\[1-9]|\\\\k<|\\(\\?<?[=!]" }, "description": "A regular expression, in this schema's own dialect, for the link's PATH on the instance's own address: it begins with a literal / and holds no backreference and no lookaround. The kernel applies it line by line to the output read as plain text (control sequences removed, long lines cut), within a bounded time; a match that does not begin with / or that holds whitespace is dropped." }
+      }
+    },
+    "appAdd": {
+      "type": "object", "required": ["into"], "additionalProperties": false,
+      "oneOf": [{ "required": ["npm"] }, { "required": ["bundled"] }],
+      "description": "One further package laid in the instance's data, from ONE of two closed sources: `bundled` — a package the kernel itself ships, reviewed as the kernel's own code — or `npm` — a package of the public registry, for a silo whose author is not the kernel's. Before `run` the kernel makes the named folder hold exactly the files of that package at exactly that release — the package ALONE: no dependency installed, no lifecycle script run, no bin of it started (the one process is still the run step's) — and puts them back at any start that finds the folder changed. It lays only where nothing is, or over what it laid itself: a folder it did not lay is never replaced, and that start fails saying which. The reference moves only with a new version of the silo, which goes to approval (the floor); a bundled package moves with the kernel's own release. Never fetched from anywhere else.",
+      "properties": {
+        "npm": { "type": "string", "maxLength": 240, "pattern": "^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@\\d+\\.\\d+\\.\\d+$", "description": "A package of the public npm registry at an EXACT stable release (example-plugin@1.2.0) — never a range, a tag or another registry." },
+        "bundled": { "type": "string", "maxLength": 120, "pattern": "^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*$", "description": "The name of a package THIS kernel ships with itself (roam/door): read from the kernel's own install, never fetched. A name this kernel does not ship refuses the silo (conformance §14)." },
+        "into": { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$", "description": "Where its files go: a relative path of plain segments inside the instance's data ({data}) — never absolute, never a .. or a hidden segment. The kernel makes the folders above it." }
+      }
+    },
+    "releaseFile": {
+      "type": "object", "required": ["asset", "into"], "additionalProperties": false,
+      "properties": {
+        "asset": { "type": "string", "maxLength": 200, "pattern": "^([A-Za-z0-9._-]|\\{version\\})+\\.(tar\\.gz|tgz|deb)$", "description": "The name of one archive of the release; {version} is the release." },
+        "take": { "type": "string", "maxLength": 300, "pattern": "^([A-Za-z0-9._/-]|\\{version\\})+$", "not": { "pattern": "^/|(^|/)\\.\\.?(/|$)|(^|/)-" }, "description": "One folder of the archive: its content alone is laid. Absent: all of it. No segment begins with a dash." },
+        "into": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The folder of the installed release it is laid in ({release}/<into>)." }
+      }
+    },
+    "doorPrefix": { "type": "string", "maxLength": 200, "pattern": "^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+/$", "description": "One prefix an app holds on the kernel's own address: it begins and ends with a slash and names at least one segment (/app/, /app/static/). Segments are plain — letters, digits, . _ ~ - — and none begins with a dot; no pattern, no query, no encoded character. Never the root." },
+    "doorPath": { "type": "string", "maxLength": 200, "pattern": "^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$", "description": "One exact address an app holds on the kernel's own address: it begins with a slash and does not end with one (/app.css, /socket). The same plain segments as a prefix. Never the root." },
+    "appDoor": {
+      "type": "object", "required": ["page"], "additionalProperties": false,
+      "anyOf": [{ "required": ["prefixes"] }, { "required": ["paths"] }, { "required": ["mount"], "not": { "anyOf": [{ "required": ["prefixes"] }, { "required": ["paths"] }] } }],
+      "description": "Optional (25-12, Roam 0.2.0): the app answers on the KERNEL'S OWN ADDRESS — the same origin for a browser — and its page is shown inside a page of the kernel's (catalogs.md «Targets», the door). Nothing is set up for it: no host name, no port, no certificate, no route — the app opens wherever its kernel does. The kernel forwards what arrives at the app's addresses to its loopback port, HTTP and WebSocket alike — under the app's own loopback name, with X-Forwarded-Host and X-Forwarded-Proto saying the address the request came to — and makes its own origin the only one that may frame what the app answers. From outside the kernel's machine those addresses open only in a browser the owner signed in to the kernel, unless the operator opens the instance to anyone (catalogs.md); and one origin is one trust: in the browser the app's pages can do whatever the kernel's own can. The approval dialog says both. Without this step an instance opens from the kernel's own machine only.",
+      "properties": {
+        "prefixes": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/doorPrefix" }, "description": "Every address that BEGINS with one of these is the app's, whoever asks — a page, a script, a program, a WebSocket upgrade. Each is written whole and shown as written at approval. One under a first segment the kernel uses for itself, one that overlaps what another installed app holds, or one that lies inside another of this list does not validate (conformance §14)." },
+        "paths": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/doorPath" }, "description": "EXACT addresses that are the app's — what it serves outside its prefixes (a stylesheet at the top, the address of its socket). The same limits as `prefixes`; none lies under one of the app's own prefixes. A worker's script is never served from one (catalogs.md «Targets», the door)." },
+        "mount": { "$ref": "#/$defs/doorPrefix", "description": "Instead of `prefixes` and `paths` (27-12, Orca 0.1.0): ONE prefix the app is mounted at. Everything under it is the app's, and the app is asked WITHOUT it — /app/x reaches it as /x — with X-Forwarded-Prefix saying where it is mounted. For an app written to own its origin whose pages name their files relatively; its own root is never the kernel's." },
+        "page": { "type": "string", "maxLength": 200, "pattern": "^/$|^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+/?$", "description": "Where the app's page is — what the kernel shows in its frame: one of the app's own addresses (under one of its prefixes, or one of its paths), or the root, `/`, for an app written to own its whole origin. The root stays the kernel's: the kernel answers it with the app's page ONLY for a request the browser marks as a frame's navigation (Sec-Fetch-Dest: iframe), and with its own home in every other case. So an app whose page is the root has no page outside the kernel's frame, and only ONE installed app can have its page there (catalogs.md «Targets», the frame rule and its limits)." }
+      }
+    },
+    "packageSteps": {
+      "type": "object", "required": ["install", "run", "port", "health", "data"], "additionalProperties": false,
+      "description": "The PACKAGE form — the steps of a target that runs a process on a machine (catalogs.md «Targets»: this-machine): the kernel installs the app's own upstream package and starts one command of it; optionally it lays further named packages in the app's data (`add`) and makes the app answer on the kernel's own address, shown inside a page of the kernel's (`door`). With the app's `secrets`, the whole of what a manifest can make the kernel run there (catalogs.md «Steps»). A step, a key or a placeholder outside the catalog refuses the silo (conformance §14).",
+      "properties": {
+        "install": {
+          "type": "object", "required": ["node"], "additionalProperties": false,
+          "oneOf": [{ "required": ["npm"] }, { "required": ["release", "bins"] }],
+          "properties": {
+            "release": {
+              "type": "object", "minProperties": 1, "propertyNames": { "enum": ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"] },
+              "additionalProperties": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/releaseFile" } },
+              "description": "For an upstream on GitHub (27-12, Orca 0.1.0): per platform, the files of the release the kernel lays, each checked against the sha256 GitHub publishes for it. A platform that is not named does not run the app. Nothing of an archive is run by laying it: a .deb is opened, never installed."
+            },
+            "bins": {
+              "type": "object", "minProperties": 1, "maxProperties": 8, "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64 },
+              "additionalProperties": { "type": "string", "maxLength": 300, "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*\\.(js|cjs|mjs)$" },
+              "description": "With `release`: the scripts of it that `run`, `signin.mint` and `machines` may name, each a path inside the release. The kernel runs them with its Node and nothing else of the release."
+            },
+            "npm": { "const": "{upstream}@{version}", "description": "The one install of v0, a const: the app's own upstream package at the exact release the kernel resolved — never another package, a range or a tag. The kernel installs it and its dependencies with the package manager's lifecycle scripts OFF: the only code of the app that runs is the run step's." },
+            "node": { "type": "string", "pattern": "^\\d+(\\.\\d+){0,2}$", "description": "The lowest Node release the app runs on (26, 26.15 or 26.15.1). The kernel runs the instance on that major, at this release or newer — a runtime it provides for the instance (the machine's own is never replaced) — or starts nothing and says what is missing." }
+          }
+        },
+        "add": {
+          "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/appAdd" },
+          "description": "Optional (25-12, Roam 0.2.0): further packages whose FILES the kernel lays in the instance's data before `run` — what an app loads from its own folder (a plugin, a theme). Each is named whole and shown as written at approval: code its publisher wrote, which the manifest names and never carries. No two entries share a place or lay one inside another (conformance §14)."
+        },
+        "run": {
+          "type": "object", "required": ["command"], "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64, "description": "The name of a bin the installed package ITSELF provides — never a path, a shell or another package's bin. The kernel resolves it inside the install it just made and starts ONE process with it." },
+            "args": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/stepText" }, "description": "Passed in order, each as one argv element." },
+            "env": {
+              "type": "object", "minProperties": 1, "maxProperties": 32,
+              "propertyNames": { "$ref": "#/$defs/deliveredName" },
+              "additionalProperties": { "anyOf": [{ "enum": ["{version}", "{host}", "{port}", "{data}"] }, { "type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,64}$" }] },
+              "description": "Optional (27-12, Orca 0.1.0): variables set on the process, and on `signin.mint`'s and `machines`'. Each value is EXACTLY one placeholder or a short literal, shown as written at approval. Never a name the kernel sets itself (PATH, HOME, the locale…) or that changes how a program is started (NODE_…, LD_…)."
+            }
+          }
+        },
+        "engines": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }, "description": "Optional (27-12, Orca 0.1.0): the coding engines of the kernel the app may start, by id. Each is found at the head of the app's PATH — the engine installed on the machine, unmodified — signed in to the account the OPERATOR picks on the instance's page, and to none until they do. The manifest never names an account, and no account's credential is copied or handed: the engine is pointed at the account's own place. A keyed provider the operator picks hands its key, in a private file of the kernel's in {data}. One this kernel does not run, or that is not installed, is left out." },
+        "port": { "const": "http", "description": "The app listens on ONE TCP port speaking HTTP — the one the kernel hands it as {port} — and the instance's address points at it. A const: on a machine the port is the kernel's to choose, never the manifest's. On this-machine the kernel verifies after every start that the process listens on loopback alone." },
+        "health": { "$ref": "#/$defs/appHealth" },
+        "data": { "const": "keep", "description": "The instance has ONE data directory, the kernel's to place ({data}); it is the process's working directory and its HOME (`home`: a folder of it is), and it survives restart, upgrade, rollback, stop and retire. A const: there is no mode that deletes it — no step and no verb of v0 deletes an instance's data." },
+        "signin": { "$ref": "#/$defs/appSignin" },
+        "providers": {
+          "type": "object", "required": ["format", "into"], "additionalProperties": false,
+          "description": "Optional (25-12, Roam 0.4.0): the app is given the KEYED providers the operator holds in the kernel — their addresses, their models and their keys — in a file it reads. The kernel writes it before every start, so a change of theirs reaches the app at its next start. Which providers they are is the operator's and never named here; an engine's own login or subscription is never given. No key is in the file: each goes alone to a private file of the kernel's inside {data}, and the file says where. A file at that place the kernel did not write, or that was changed since, is left as it is and the instance's page says so. The approval dialog says what is given and that what the app spends there is not in the kernel's usage.",
+          "properties": {
+            "format": { "enum": ["pi-models"], "description": "The file's format, from a closed list the kernel writes. pi-models: the models.json of the Pi family of agents." },
+            "into": { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)|^\\.silos(/|$)" }, "description": "The file, as a relative path inside {data}: never absolute, never a . or .. segment, never in .silos (the kernel's own), never inside a folder of `add`." }
+          }
+        },
+        "home": { "const": "apart", "description": "Optional (28-12, Orca 0.5.0): the process's HOME is a folder of its own inside its data, {data}/home, which the kernel makes — instead of the data itself — for an app that shows its home to a person: its own files, wherever `run` puts them in {data}, are not what they find there. The working directory stays {data}. Not declared: HOME = {data}." },
+        "projects": {
+          "type": "object", "required": ["into"], "additionalProperties": false,
+          "description": "Optional (28-12, Orca 0.5.0), with `home`: the operator's project folders, shown to the app as symbolic links in a folder of its home — one per project, named after it, before every start and as they change while it runs. The kernel lays links and nothing else, only where nothing is, and takes away only the ones it laid. Which projects is the operator's, never named here. The approval dialog says it, and that what the app does in them is its own doing.",
+          "properties": {
+            "into": { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$", "description": "The folder, as a relative path inside the app's home: plain segments, none hidden. It shares no place with `add` or `providers`." }
+          }
+        },
+        "machines": {
+          "type": "object", "required": ["command", "name"], "additionalProperties": false,
+          "description": "Optional (28-12, Orca 0.5.0), for an app that works on more machines than the one it runs on: ONE command of the installed release that prints, as JSON on its standard output, the machines the app has — and where in that JSON each thing is, by names of members joined by dots. The kernel runs it beside the running app as it runs `signin.mint` (no shell, the environment of `run`), 10 seconds at most and once a minute at most, and shows the operator the names as text: it is a reading, nothing is added or removed. A reading that fails keeps the last good one. The approval dialog shows the command and the places as written.",
+          "properties": {
+            "command": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64, "description": "The name of a bin of the installed release, as in `run`." },
+            "args": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/stepText" }, "description": "Passed in order, each as one argv element. Literal: no placeholder." },
+            "list": { "$ref": "#/$defs/dotted", "description": "Where the list is in what it prints. Absent: what it prints is the list." },
+            "name": { "$ref": "#/$defs/dotted", "description": "In each entry: its name. An entry without one is left out." },
+            "kind": { "$ref": "#/$defs/dotted", "description": "In each entry: what kind of machine it is, shown as the app says it." },
+            "state": { "$ref": "#/$defs/dotted", "description": "In each entry: how it stands, shown as the app says it while the app runs." },
+            "here": {
+              "type": "object", "required": ["at", "is"], "additionalProperties": false,
+              "description": "How to tell the entry that is the machine the app itself runs on, which the kernel already names: the member `at` holds exactly the text `is`. It is left out of the list.",
+              "properties": {
+                "at": { "$ref": "#/$defs/dotted" },
+                "is": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          }
+        },
+        "door": { "$ref": "#/$defs/appDoor" }
+      },
+      "dependentRequired": { "projects": ["home"] }
+    },
+    "imageSteps": {
+      "type": "object", "required": ["image", "env", "port", "health", "data"], "additionalProperties": false,
+      "description": "The IMAGE form — the steps of a target that runs a container (catalogs.md «Targets»: railway): the kernel has the target run a published image with declared variables, a port, a health check and one mounted volume. The app's release reaches the image as {version} in `env`, so an upgrade or a rollback is the same image started with another value; the image itself moves only with a new version of the silo, which goes to approval. The image is code its publisher wrote: the manifest names it, whole and literally, and carries none of it.",
+      "properties": {
+        "image": { "type": "string", "maxLength": 255, "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)+(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", "not": { "pattern": ":latest$" }, "description": "A public container image named WHOLE: registry host, path and tag (ghcr.io/example/app:1.2.0). Never a bare name, never the tag `latest` — a tag that moves by design. The target pulls it anonymously: the kernel hands no registry credential. The dialog shows the reference as written." },
+        "env": {
+          "type": "object", "minProperties": 1, "maxProperties": 32,
+          "propertyNames": { "$ref": "#/$defs/deliveredName" },
+          "additionalProperties": { "anyOf": [{ "enum": ["{version}", "{host}", "{port}", "{data}"] }, { "type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,64}$" }] },
+          "not": { "additionalProperties": { "not": { "const": "{version}" } } },
+          "description": "The variables the kernel sets on the container, beside the secrets it delivers. Each value is EXACTLY one placeholder of the fixed set — {version} the release to run, {host} the instance's public host name, {port} the declared port, {data} the mount — or a short literal of [A-Za-z0-9._:/-], at most 64 characters; never a mix, and every one is shown literally at approval. One value MUST be {version}: it is how the image is told which release to run. A name is never a declared secret's, nor one the kernel or the target owns (PORT, SILOS_…, RAILWAY_…)."
+        },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The port of the CONTAINER where the app serves HTTP; the target routes the instance's address to it, and the kernel sets the variable PORT to it. A number the manifest states: inside a container the port is the image's own." },
+        "health": { "$ref": "#/$defs/appHealth" },
+        "data": {
+          "type": "object", "required": ["mount"], "additionalProperties": false,
+          "properties": {
+            "mount": { "type": "string", "maxLength": 200, "pattern": "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" }, "description": "The absolute path inside the container where the instance's ONE volume is mounted — {data} in `env`." }
+          },
+          "description": "The instance has ONE volume, the target's to keep, mounted where the image expects its data. It survives restart, upgrade, rollback, stop and retire: no step and no verb of v0 deletes it."
+        },
+        "signin": { "allOf": [{ "$ref": "#/$defs/appSignin" }, { "not": { "required": ["mint"] } }], "description": "As in the package form, without `mint`: there is no installed package here to run a command of." }
+      }
+    },
+    "app": {
+      "type": "object", "required": ["id", "name"], "additionalProperties": false,
+      "description": "One app. Either one the kernel installs and keeps alive — where its releases come from, the targets it may run on with the steps for each, and the secrets the kernel may read for it — or one that is part of Silos (`part`), which has none of those. Nothing here is additive (conformance §14).",
+      "allOf": [
+        {
+          "if": { "required": ["part"] },
+          "then": { "not": { "anyOf": [{ "required": ["upstream"] }, { "required": ["targets"] }, { "required": ["secrets"] }] } },
+          "else": { "required": ["upstream", "targets"] }
+        },
+        {
+          "if": { "required": ["targets"], "properties": { "targets": { "required": ["railway"] } } },
+          "then": { "required": ["secrets"], "properties": { "secrets": { "contains": { "const": "RAILWAY_TOKEN" } } } },
+          "else": { "properties": { "secrets": { "not": { "contains": { "const": "RAILWAY_TOKEN" } } } } }
+        }
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "The app's id inside the silo — unique among its apps, part of its instances' ids." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[^\\r\\n]*$", "description": "How the app is named on its instances («Roam»)." },
+        "part": {
+          "type": "object", "required": ["path"], "additionalProperties": false,
+          "description": "The app is PART of Silos: the kernel serves it itself, with no install, process, port or instance; its door is `path`, a page of Silos' own, and the operator turns it off and on (the silo's own switch) but never uninstalls it. ONLY a manifest Silos ships may declare it: a kernel MUST refuse any other silo that does, and any other manifest under the id of one that does (conformance §14).",
+          "properties": {
+            "path": { "type": "string", "pattern": "^/[a-z][a-z0-9-]*$", "description": "The page of Silos' own where the app starts («/console»)." },
+            "holds": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\r\\n]*$", "description": "What is inside it, in a few words, as its row says it." }
+          }
+        },
+        "upstream": {
+          "type": "object", "additionalProperties": false,
+          "oneOf": [{ "required": ["npm"] }, { "required": ["github"] }],
+          "properties": {
+            "github": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$", "description": "Instead of `npm` (27-12, Orca 0.1.0): the GitHub repository (owner/repo) whose published stable releases — tags v1.2.3 or 1.2.3, never a draft or a pre-release — are the app's versions. Asked anonymously. Its `install` takes `release`." },
+            "npm": { "type": "string", "maxLength": 214, "pattern": "^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$", "description": "The package on the public npm registry whose stable releases are the app's versions. The kernel asks it for new ones — an anonymous read, at its own cadence, silent on failure." },
+            "line": { "type": "string", "pattern": "^\\d+(\\.\\d+)?$", "description": "Optional: the release line these steps were written for — a major («1») or a major.minor («1.11»). The kernel installs and upgrades only inside it; a release outside it reaches an instance only through a new version of the silo, which goes to approval (the floor). Absent: any stable release." }
+          }
+        },
+        "targets": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "this-machine": { "$ref": "#/$defs/packageSteps" },
+            "railway": { "$ref": "#/$defs/imageSteps" }
+          },
+          "description": "Where the app may run: names of the closed targets catalog (catalogs.md «Targets»; v0: this-machine, railway), each with its steps in the FORM its target takes — the package form on a machine (this-machine), the image form on a container platform (railway). An app is born with ONE instance: on this-machine — where the kernel itself runs, whatever that machine is — when it declares it, otherwise on the one target it declares. Any further target is an offer the owner takes on the instance's page, never an instance the kernel makes by itself, and the manifest does not choose which comes first. A target this kernel does not implement refuses the silo. An update that drops one retires its instance — the data stays."
+        },
+        "secrets": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "anyOf": [
+              { "const": "RAILWAY_TOKEN" },
+              { "$ref": "#/$defs/deliveredName" },
+              { "type": "object", "required": ["name", "optional"], "additionalProperties": false, "properties": { "name": { "$ref": "#/$defs/deliveredName" }, "optional": { "const": true } } }
+            ]
+          },
+          "description": "Every Vault name the kernel may read for this app, on any target — the complete list, by name, each listed once. A bare NAME is required: the instance does not start without it, and says which is missing. {name, optional: true} is delivered when the Vault holds it and left out when it does not — the instance starts without it and its page says so. A name the targets catalog reserves as a target's credential (railway: RAILWAY_TOKEN) MUST be listed, bare, when that target is declared; the kernel uses it against the target alone and NEVER hands it to the app, and it does not validate on an app that does not declare that target. Every other name reaches the app as the environment variable of the same name, on every target, when the instance starts."
+        }
+      }
+    },
     "action": {
       "type": "object", "required": ["verb"], "additionalProperties": false,
       "properties": {
-        "verb": { "enum": ["set-field", "append-item", "move-item", "ensure-record", "agent-record-write", "ack", "open", "message-agent", "claim", "release", "kernel-verb"], "description": "v0 = the verbs the reference manifests use. re-anchor, hand-off and create-automation enter with the annex piece that first uses them. kernel-verb (21-11, System 0.2.0, additive within v0): a mutation by the KERNEL of its own records, declared and visible as such — only over a kernel source, `name` from an ENUMERATED, closed catalog (catalogs.md «Kernel-verbs»; v0: stop-process) that the kernel kind admits, `kind` the kind that presents it, `when` optional; always an owner gesture. move-item: destination-before-source and idempotent retry are fixed semantics of the verb. ensure-record: ensures ONE reserved record (id) of a top-level kind in a known location — born from its seed when missing, never overwrites one that exists — and, with rotate, moves its old finished children to a file that is not read as live. claim and release (additive within v0): claim adds an id to the identity collection `link` of the subKind (idempotent) and applies `set` in the SAME write; release appends a mark to the releases collection (`link` = roles.task.releases) and never rewrites one; with `dispose` the same write disposes the task's state." },
-        "name": { "type": "string", "description": "kernel-verb: the name of the kernel verb it declares (a closed catalog: stop-process). A name the kernel does not know rejects the manifest." },
+        "verb": { "enum": ["set-field", "append-item", "move-item", "ensure-record", "agent-record-write", "ack", "open", "message-agent", "claim", "release", "kernel-verb"], "description": "v0 = the verbs the reference manifests use. re-anchor, hand-off and create-automation enter with the annex piece that first uses them. kernel-verb (21-11, System 0.2.0, additive within v0): a mutation by the KERNEL of its own records, declared and visible as such — only over a kernel source, `name` from an ENUMERATED, closed catalog (catalogs.md «Kernel-verbs»: stop-process over process, remove-worktree over worktree, and — 25-12 — open-instance, start-instance, stop-instance, upgrade-instance, rollback-instance, retire-instance and signin-instance over instance) that the kernel kind admits, `kind` the kind that presents it, `when` optional; always an owner gesture. move-item: destination-before-source and idempotent retry are fixed semantics of the verb. ensure-record: ensures ONE reserved record (id) of a top-level kind in a known location — born from its seed when missing, never overwrites one that exists — and, with rotate, moves its old finished children to a file that is not read as live. claim and release (additive within v0): claim adds an id to the identity collection `link` of the subKind (idempotent) and applies `set` in the SAME write; release appends a mark to the releases collection (`link` = roles.task.releases) and never rewrites one; with `dispose` the same write disposes the task's state." },
+        "name": { "type": "string", "description": "kernel-verb: the name of the kernel verb it declares (a closed catalog — catalogs.md «Kernel-verbs»). A name the kernel does not know rejects the manifest." },
         "when": { "type": "string", "description": "kernel-verb: a predicate (expressions.md) over the record — when the page offers the door. The kernel's own guard (the boolean field the catalog names, e.g. stoppable) is checked at the gesture all the same." },
         "link": { "type": "string", "description": "claim/release: the subKind collection the verb acts on (claim: an identity collection — a task's conversations[]; release: the collection of roles.task.releases)." },
         "set": { "type": "object", "additionalProperties": { "type": "string" }, "description": "claim: the fields (with declared states) the verb sets in the same write — plans: {status: in_progress}." },

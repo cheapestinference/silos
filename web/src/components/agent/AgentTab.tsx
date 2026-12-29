@@ -286,7 +286,7 @@ export function AgentTab({ agent, focus = null }: { agent: AgentView; focus?: Ag
         {src.ready && src.failed ? (
           <p className="mt-2 text-xs text-ink-3">
             Some of this couldn’t be read — these counts may be short.{' '}
-            <button type="button" className="underline hover:text-terracotta" onClick={src.reload}>
+            <button type="button" className="underline hover:text-terracotta-strong" onClick={src.reload}>
               Reload
             </button>
           </p>
@@ -313,7 +313,7 @@ export function AgentTab({ agent, focus = null }: { agent: AgentView; focus?: Ag
             filter in the list); its own memory file is the only part that is
             the agent's — offered when it has none */}
         {!ownMemory?.exists && !writingOwn ? (
-          <button type="button" onClick={() => setWritingOwn(true)} className="self-end text-[12px] text-ink-2 hover:text-terracotta">
+          <button type="button" onClick={() => setWritingOwn(true)} className="self-end text-[12px] text-ink-2 hover:text-terracotta-strong">
             + Write {agent.name}’s own memory
           </button>
         ) : null}

@@ -30,6 +30,7 @@ import { FilterIcon, NewIcon, SearchIcon } from '../lib/icons'
 import { useStore } from '../store'
 import { MASTER_ID, ANYWHERE_LABEL } from '../lib/constants'
 import { useModalBehavior } from './Modal'
+import { touchFirst } from '../lib/focus-return'
 import { basename } from '../lib/routes'
 import { relTime } from '../lib/rel-time'
 import { api } from '../lib/api'
@@ -51,6 +52,7 @@ import type { ReleaseState } from '../lib/api'
 import { TasksIcon, UnlinkIcon } from '../lib/icons'
 import type { TasksQuery } from '../lib/routes'
 import { OwnerMark, TaskGlyph } from './tasks/TaskBits'
+import { agentNameIn } from '../lib/agent-name'
 
 // the search's unsearched count by engine id; a server that sends only the
 // total names no engine
@@ -100,6 +102,8 @@ function navEntries(): NavEntry[] {
     // Home — the Board retired into it:
     // no «Board» row any more, Home's tiles are where its views live
     { label: 'Home', onSelect: () => changePage(null) },
+    // the Console's start page: what waits on the owner
+    { label: 'Needs you', onSelect: () => changePage({ kind: 'console' }) },
     // every plan task, by preset (task-view phase 2) — «Tasks» names plan
     // tasks and nothing else
     { label: 'Tasks', onSelect: () => changePage({ kind: 'tasks' }) },
@@ -130,9 +134,15 @@ function navEntries(): NavEntry[] {
     { label: 'Settings › Memories', onSelect: () => changePage({ kind: 'settings', tab: 'memories' }) },
     { label: 'Settings › Skills', onSelect: () => changePage({ kind: 'settings', tab: 'skills' }) },
     // what a new project starts with — its one house (spec tools-origin §8)
-    { label: 'Settings › New projects — what your Claude account sends', onSelect: () => changePage({ kind: 'settings', tab: 'accounts' }) },
+    {
+      label: 'Settings › New projects — what your Claude account sends',
+      onSelect: () => changePage({ kind: 'settings', tab: 'engines', section: 'new-projects' }),
+    },
     // your defaults of the limits on what happens without you (Limits)
-    { label: 'Settings › Unattended turns — your limits without you', onSelect: () => changePage({ kind: 'settings', tab: 'accounts' }) },
+    {
+      label: 'Settings › Unattended turns — your limits without you',
+      onSelect: () => changePage({ kind: 'settings', tab: 'engines', section: 'unattended-turns' }),
+    },
     // every ACTIVE silo's list page — a derived surface (the standard: ⌘K is
     // the law of the house, nothing active hides from it). With zero active
     // silos nothing is added. Records are one hop away on the page itself;
@@ -483,7 +493,7 @@ export function CommandPalette() {
 
   function openConversation(item: ConversationItem): void {
     selectAgent(item.agentId)
-    void openSession(item.folder, item.id)
+    void openSession(item.folder, item.id, { focus: !touchFirst() })
     setModal(null)
   }
 
@@ -609,7 +619,7 @@ export function CommandPalette() {
       else {
         // a session the overview doesn't carry (e.g. an agent's older
         // thread) — openSession resolves the owning agent server-side.
-        void openSession(row.hit.folder, row.hit.id)
+        void openSession(row.hit.folder, row.hit.id, { focus: !touchFirst() })
         setModal(null)
       }
     } else {
@@ -700,7 +710,7 @@ export function CommandPalette() {
             className="flex shrink-0 items-center gap-2 border-b border-line/70 bg-panel/50 px-3.5 py-2 text-[12px] text-ink-2"
           >
             <span className="min-w-0 flex-1 truncate">
-              {agents.find((a) => a.id === answering.task.owner)?.name ?? answering.task.owner} asks <span className="text-ink">«{answering.asked}»</span>
+              {agentNameIn(agents, answering.task.owner)} asks <span className="text-ink">«{answering.asked}»</span>
               <span className="text-ink-3"> — {answering.task.title}</span>
             </span>
             <button
@@ -732,7 +742,7 @@ export function CommandPalette() {
                     setModal(null)
                     if (p) changePage(p)
                   }}
-                  className="text-terracotta underline decoration-terracotta/40 underline-offset-2"
+                  className="text-terracotta-strong underline decoration-terracotta/40 underline-offset-2"
                 >
                   Open the task ›
                 </button>
@@ -795,14 +805,14 @@ export function CommandPalette() {
               <button
                 type="button"
                 onClick={() => activate({ kind: 'conv-verb', verb: 'make', label: '' })}
-                className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+                className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
               >
                 Make this a task
               </button>
             </li>
           ) : answering && rows.length === 0 ? (
             <li data-testid="palette-answer-empty" className="px-3 py-3 text-[13px] text-ink-2">
-              Type your answer — it goes to {agents.find((a) => a.id === answering.task.owner)?.name ?? answering.task.owner} as your note, and the wait clears.
+              Type your answer — it goes to {agentNameIn(agents, answering.task.owner)} as your note, and the wait clears.
             </li>
           ) : !linking && rows.every((r) => r.kind === 'filter') ? (
             <li className="px-3 py-3 text-sm text-ink-2">No results.</li>
@@ -886,14 +896,14 @@ export function CommandPalette() {
                 >
                   <span
                     aria-hidden="true"
-                    className="flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-full border border-terracotta text-[9px] font-semibold leading-none text-terracotta"
+                    className="flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-full border border-terracotta text-[9px] font-semibold leading-none text-terracotta-strong"
                   >
                     ?
                   </span>
                   <span className="min-w-0 flex-1 truncate text-sm text-ink">Answer «{row.ask.asked}»</span>
                   <span className="max-w-[35%] shrink-0 truncate text-[11.5px] text-ink-3">
                     {row.ask.options.length > 0 ? `${row.ask.options.length} ${row.ask.options.length === 1 ? 'choice' : 'choices'} · ` : ''}
-                    {agents.find((a) => a.id === row.ask.task.owner)?.name ?? row.ask.task.owner}
+                    {agentNameIn(agents, row.ask.task.owner)}
                   </span>
                 </button>
               </li>
@@ -1015,8 +1025,7 @@ export function CommandPalette() {
                     )}
                   </span>
                   <span className="shrink-0 text-[12px] text-ink-2">
-                    for{' '}
-                    {row.draft.owner === null || row.draft.owner === 'owner' ? 'you' : (agents.find((a) => a.id === row.draft.owner)?.name ?? row.draft.owner)}
+                    for {row.draft.owner === null || row.draft.owner === 'owner' ? 'you' : agentNameIn(agents, row.draft.owner)}
                   </span>
                 </button>
               </li>
@@ -1146,7 +1155,7 @@ export function CommandPalette() {
           )}
         </ul>
         {linkError ? (
-          <p role="alert" className="border-t border-line px-3 py-1.5 text-[12px] text-terracotta">
+          <p role="alert" className="border-t border-line px-3 py-1.5 text-[12px] text-terracotta-strong">
             {linkError}
           </p>
         ) : null}

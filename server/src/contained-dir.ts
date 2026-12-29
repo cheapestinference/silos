@@ -15,26 +15,51 @@
 // already proven real and inside, so nothing is ever created through a link.
 // The returned path is real: the caller writes there, never through the
 // lexical path it started from.
+//
+// The ROOT is never made here: a project folder that is gone was renamed, or
+// its disk is not mounted, and a write into it would leave a new empty tree
+// at the old path. Only a birth makes a project's folder (birth-project.ts);
+// Silos' own state base is the one root made on demand (containedAgentDir).
 import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
 export class ContainmentError extends Error {}
+/** The folder to write into is itself gone. */
+export class FolderGoneError extends ContainmentError {
+  constructor(folder: string) {
+    super(
+      `${folder} is not there — it was moved or renamed, or its disk is not mounted. Bring it back, or change the agent's folder; Silos won't make it again`,
+    )
+  }
+}
+
+/** Refuses a write into a project folder that is gone. */
+export function assertFolderThere(folder: string): void {
+  let there = false
+  try {
+    there = statSync(folder).isDirectory()
+  } catch {
+    /* gone */
+  }
+  if (!there) throw new FolderGoneError(folder)
+}
 
 const inside = (root: string, p: string): boolean => p === root || p.startsWith(root + sep)
 
 /**
  * The real path of `root/<segments…>`, every existing component checked.
- * `create`: make the missing components (the root too, when it is missing);
- * otherwise a missing component answers null (nothing there to act on).
+ * `create`: make the missing components — never the root: one that is gone
+ * throws FolderGoneError. Otherwise anything missing answers null (nothing
+ * there to act on).
  */
 export function containedDir(root: string, segments: readonly string[], opts: { create: boolean; mode?: number }): string | null {
+  if (opts.create) assertFolderThere(root)
   let rootReal: string
   try {
     rootReal = realpathSync(root)
   } catch {
     if (!opts.create) return null
-    mkdirSync(root, { recursive: true, ...(opts.mode !== undefined ? { mode: opts.mode } : {}) })
-    rootReal = realpathSync(root)
+    throw new FolderGoneError(root)
   }
   return walkFrom(rootReal, root, segments, opts)
 }
@@ -98,6 +123,8 @@ function walkFrom(rootReal: string, root: string, segments: readonly string[], o
  * real directory, never a link.
  */
 export function containedAgentDir(base: string, agentId: string, segments: readonly string[], opts: { create: boolean; mode?: number }): string | null {
+  // the base is Silos' own (its data dir), never a project: made when missing
+  if (opts.create) mkdirSync(base, { recursive: true, ...(opts.mode !== undefined ? { mode: opts.mode } : {}) })
   const agentRoot = containedDir(base, [agentId], opts)
   if (agentRoot === null) return null
   let baseReal: string

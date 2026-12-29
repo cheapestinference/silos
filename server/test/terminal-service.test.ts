@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, realpathSync, existsSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, existsSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, execSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,12 @@ import { join } from 'node:path'
 import { AgentRegistry } from '../src/agent-registry.js'
 import type { SessionIndex } from '../src/session-index.js'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
-import { TerminalService, parseScrollInfo } from '../src/terminal-service.js'
+import { ConsoleMoves } from '../src/console-moves.js'
+import { registerHarness } from '../src/harnesses/registry.js'
+import { NativeStore } from '../src/native-store.js'
+import type { SessionMeta } from '../src/types.js'
+import { fakeMeta, makeFakeHarness } from './fixtures/fake-harness.js'
+import { TerminalService, parseScrollInfo, tmuxSocketFor } from '../src/terminal-service.js'
 import { defaultConsoleCommand, rotationHookCommand, contextNewsHookCommand } from '../src/harnesses/claude-code/console.js'
 
 let registry: AgentRegistry, index: SessionIndex, terminals: TerminalService, folder: string
@@ -379,6 +384,25 @@ describe('TerminalService — real console', () => {
   })
 })
 
+describe('tmuxSocketFor — one tmux server per data dir', () => {
+  it("the account's own data dir lives on `silos`; any other on a name of its own", () => {
+    const home = mkdtempSync(join(tmpdir(), 'socket-home-'))
+    mkdirSync(join(home, '.silos'))
+    const other = mkdtempSync(join(tmpdir(), 'socket-data-'))
+    const another = mkdtempSync(join(tmpdir(), 'socket-data-'))
+    expect(tmuxSocketFor(join(home, '.silos'), home)).toBe('silos')
+    // the same place by another spelling is the same instance
+    symlinkSync(join(home, '.silos'), join(other, 'link'))
+    expect(tmuxSocketFor(join(other, 'link'), home)).toBe('silos')
+    const name = tmuxSocketFor(other, home)
+    expect(name).not.toBe('silos')
+    expect(tmuxSocketFor(other, home)).toBe(name)
+    expect(tmuxSocketFor(another, home)).not.toBe(name)
+    // a throwaway HOME's ~/.silos is not the account's
+    expect(tmuxSocketFor(join(another, '.silos'), home)).not.toBe('silos')
+  })
+})
+
 describe('parseScrollInfo', () => {
   it('reads tmux\'s "scroll_position history_size pane_height pane_in_mode"', async () => {
     expect(parseScrollInfo('40 250 50 1\n')).toEqual({ position: 40, history: 250, rows: 50, inMode: true })
@@ -576,6 +600,20 @@ describe('contextNews: a UserPromptSubmit hook that tells the console about file
     expect(settings.hooks.UserPromptSubmit[0].hooks[0].command).toContain('/home/u/proj')
     expect(() => contextNewsHookCommand('/tmp/rot', 'abc', '/home/u/proj', 'c;fo')).toThrow()
   })
+  it('an agent console given the inbox script runs it as a second prompt hook: one shell word, its own timeout', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const dir = mkdtempSync(join(tmpdir(), "it's a plugin "))
+    const script = join(dir, 'prompt-inbox.sh')
+    writeFileSync(script, '#!/bin/sh\necho ran\n', { mode: 0o755 })
+    const cmd = defaultConsoleCommand({ contextNews: { dir: '/tmp/rot', key: 'abc', cwd: '/home/u/proj', agentId: 'finance', inboxHook: script } })
+    const hooks = JSON.parse(cmd[cmd.indexOf('--settings') + 1]!).hooks.UserPromptSubmit[0].hooks
+    expect(hooks).toHaveLength(2)
+    expect(hooks[1].timeout).toBeGreaterThan(0)
+    expect(execFileSync('sh', ['-c', hooks[1].command], { encoding: 'utf8' })).toBe('ran\n')
+    // without the script: the files hook alone, as before
+    const bare = defaultConsoleCommand({ contextNews: { dir: '/tmp/rot', key: 'abc', cwd: '/home/u/proj', agentId: 'finance' } })
+    expect(JSON.parse(bare[bare.indexOf('--settings') + 1]!).hooks.UserPromptSubmit[0].hooks).toHaveLength(1)
+  })
   it('the hook really prints ONLY the files newer than its marker, primes silently on the first prompt, and stays quiet after', async () => {
     const { execFileSync } = await import('node:child_process')
     const { CONTEXT_NEWS_HEADING } = await import('../src/context-service.js')
@@ -713,5 +751,153 @@ describe('TerminalService — console key ↔ native id (OpenCode)', () => {
     terminals.bindNativeId('k2', 'ses_b')
     expect(terminals.nativeIdOf('k1')).toBeNull()
     expect(terminals.keyOfNativeId('ses_b')).toBe('k2')
+  })
+})
+
+describe('TerminalService — what a console was bound to is still known when its end is told', () => {
+  it('killed, or found gone at a listing by a process that only has its record', async () => {
+    const consolesDir = mkdtempSync(join(tmpdir(), 'deck-consoles-'))
+    const heard: Array<string | null> = []
+    const build = (): TerminalService => {
+      const t: TerminalService = new TerminalService(registry, index, IDLE, REAP, {
+        consolesDir,
+        tmuxRunner: () => {
+          throw Object.assign(new Error('exit 1'), { status: 1, stderr: 'no server running on /tmp/tmux-0/x\n' })
+        },
+        consoleLife: {
+          launched: () => {},
+          gone: (key) => {
+            heard.push(t.boundSessionOf(key))
+          },
+          alive: () => {
+            heard.push(t.boundSessionOf('k1'))
+          },
+        },
+      })
+      return t
+    }
+    for (const end of [(t: TerminalService) => t.killConsole('k1'), (t: TerminalService) => t.listConsoles()]) {
+      writeFileSync(join(consolesDir, 'k1.json'), JSON.stringify({ key: 'k1', agentId: 'writer', harness: 'opencode', createdMs: 1, nativeId: 'ses_a' }))
+      const t = build()
+      await end(t)
+      expect(heard.splice(0)).toEqual(['ses_a'])
+      expect(t.boundSessionOf('k1')).toBeNull()
+      t.stopReaper()
+    }
+  })
+})
+
+// a console moves on inside the engine: whatever the engine lets Silos observe
+// (HarnessConsole.sessionNow) becomes the one binding every engine has
+describe('ConsoleMoves — a console that moved on to another session, by what its engine lets Silos observe', () => {
+  const now = new Map<string, string>() // console key → the session it is on, as the engine says
+  const base = makeFakeHarness({ id: 'fake-moves', prefix: 'fakemv_' })
+  let unregister: () => void
+  let consolesDir: string
+  let native: NativeStore
+  let listed: Map<string, SessionMeta>
+  let live: string[]
+  const built: TerminalService[] = []
+
+  beforeEach(() => {
+    unregister = registerHarness({ ...base, console: { ...base.console, sessionNow: (rec) => now.get(rec.key) ?? null } })
+    now.clear()
+    consolesDir = mkdtempSync(join(tmpdir(), 'deck-moves-'))
+    native = new NativeStore(join(consolesDir, 'native-store', 'native.json'))
+    mkdirSync(join(consolesDir, 'native-store'))
+    listed = new Map()
+    live = []
+  })
+  afterEach(() => {
+    unregister()
+    for (const t of built.splice(0)) t.stopReaper()
+  })
+
+  const list = (id: string, startedAt: number): void => {
+    listed.set(id, { ...fakeMeta('fake-moves', id), startedAt })
+  }
+  const launch = (key: string, over: Record<string, unknown> = {}): void => {
+    live.push(key)
+    writeFileSync(join(consolesDir, `${key}.json`), JSON.stringify({ key, agentId: 'writer', harness: 'fake-moves', createdMs: 100, ...over }))
+  }
+  // one server process over the same records and the same tmux
+  const boot = () => {
+    const t = new TerminalService(registry, index, IDLE, REAP, { consolesDir, tmuxRunner: () => live.map((k) => `silos-${k}:0:1\n`).join('') })
+    built.push(t)
+    const left: string[][] = []
+    t.on('session-left', (...a: string[]) => left.push(a))
+    return { t, left, moves: new ConsoleMoves({ terminals: t, native, metaById: (id) => listed.get(id) ?? null }) }
+  }
+
+  it('says it left the session it was opened under, once its new one is listed; back again, it left that one', async () => {
+    launch('fakemv_a')
+    const { t, left, moves } = boot()
+    now.set('fakemv_a', 'fakemv_a')
+    await moves.sweep()
+    now.set('fakemv_a', 'fakemv_b')
+    await moves.sweep()
+    expect(left).toEqual([]) // nothing said in it yet: no conversation
+    list('fakemv_b', 200)
+    await moves.sweep()
+    await moves.sweep()
+    expect(left).toEqual([['fakemv_a', 'fakemv_a', 'fakemv_b']])
+    expect([t.consoleKeyOf('fakemv_a'), t.consoleKeyOf('fakemv_b')]).toEqual([null, 'fakemv_a'])
+    // the conversation it left stays itself wherever its id was written down
+    expect(t.aliasOf('fakemv_a')).toBeNull()
+    list('fakemv_a', 50)
+    now.set('fakemv_a', 'fakemv_a')
+    await moves.sweep()
+    expect(left.slice(1)).toEqual([['fakemv_b', 'fakemv_a', 'fakemv_a']])
+    expect(t.consoleKeyOf('fakemv_a')).toBe('fakemv_a')
+  })
+
+  it('a session born inside it belongs to its agent; one that existed before keeps its own owner', async () => {
+    launch('fakemv_a')
+    const { moves } = boot()
+    list('fakemv_old', 50)
+    list('fakemv_new', 200)
+    for (const id of ['fakemv_old', 'fakemv_new']) {
+      now.set('fakemv_a', id)
+      await moves.sweep()
+    }
+    const f = listed.get('fakemv_new')!.folder
+    expect([native.get(f, 'fakemv_old'), native.get(f, 'fakemv_new')?.agentId]).toEqual([null, 'writer'])
+  })
+
+  it('two consoles on one session do not take it from each other at every pass', async () => {
+    launch('fakemv_a')
+    launch('fakemv_b')
+    list('fakemv_c', 200)
+    const { t, left, moves } = boot()
+    now.set('fakemv_a', 'fakemv_c')
+    await moves.sweep()
+    now.set('fakemv_b', 'fakemv_c')
+    for (let i = 0; i < 3; i++) await moves.sweep()
+    expect(left.map((l) => l[0])).toEqual(['fakemv_a', 'fakemv_b'])
+    expect(t.keyOfNativeId('fakemv_c')).toBe('fakemv_b')
+  })
+
+  it('after a restart the binding and the agent are rebuilt from the record, saying nothing new; what moved meanwhile is said', async () => {
+    launch('fakemv_a', { nativeId: 'fakemv_b' })
+    launch('fakemv_c')
+    list('fakemv_b', 200)
+    list('fakemv_d', 200)
+    now.set('fakemv_a', 'fakemv_b')
+    now.set('fakemv_c', 'fakemv_d')
+    const { t, left, moves } = boot()
+    await moves.sweep()
+    expect([t.nativeIdOf('fakemv_a'), t.consoleAgent('fakemv_a')]).toEqual(['fakemv_b', 'writer'])
+    expect(left).toEqual([['fakemv_c', 'fakemv_c', 'fakemv_d']])
+  })
+
+  it('a console found gone takes its binding with it: reopened under the same key it is on its own session', async () => {
+    launch('fakemv_a')
+    list('fakemv_b', 200)
+    now.set('fakemv_a', 'fakemv_b')
+    const { t, moves } = boot()
+    await moves.sweep()
+    live = []
+    await t.listConsoles()
+    expect([t.consoleKeyOf('fakemv_a'), t.keyOfNativeId('fakemv_b')]).toEqual(['fakemv_a', null])
   })
 })

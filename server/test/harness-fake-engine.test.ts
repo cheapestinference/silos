@@ -9,6 +9,9 @@
 // A second fake whose console reports its id later ('reported-by-plugin')
 // and brings no hooks gets the honest 400. Terminals are a stub: nothing
 // is spawned.
+import { EventEmitter } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import WebSocket from 'ws'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,15 +38,21 @@ import type { TerminalService } from '../src/terminal-service.js'
 import { buildServer } from '../src/server.js'
 import { AccountsService } from '../src/harnesses/claude-code/accounts.js'
 import type { ChatEvent } from '../src/chat-types.js'
-import { fakeHarness, makeFakeHarness } from './fixtures/fake-harness.js'
+import { FakeReader, fakeHarness, fakeMeta, makeFakeHarness } from './fixtures/fake-harness.js'
 import { registeredIds } from './helpers/built-ins.js'
-import { handOverConsoleForChat } from '../src/console-handover.js'
+import { makeConsoleGate } from '../src/console-handover.js'
 import { TuiPinFollower } from '../src/pin-follower.js'
 import type { Harness } from '../src/harnesses/contract.js'
 import { asOwner } from './helpers/owner.js'
 import { fakeIdentity } from './helpers/fake-claude-auth.js'
 
 const fakePlugin = makeFakeHarness({ id: 'fake-plugin', label: 'Fake plugin', prefix: 'fakep_', idDiscovery: 'reported-by-plugin' })
+// one whose sessions carry ids it mints itself, and one whose ids Silos
+// chooses — each with a reader the test writes sessions into
+const mintedReader = new FakeReader('fake-minted', 'fakem_')
+const fakeMinted = makeFakeHarness({ id: 'fake-minted', label: 'Fake minted', prefix: 'fakem_', mintsIds: true, reader: mintedReader })
+const chosenReader = new FakeReader('fake-chosen', 'fakec_')
+const fakeChosen = makeFakeHarness({ id: 'fake-chosen', label: 'Fake chosen', prefix: 'fakec_', reader: chosenReader })
 // a third engine that owns engine providers (keys and its own login) and
 // hands a session between console and chat: neutral messages name IT
 const fakeKeysBase = makeFakeHarness({ id: 'fake-keys', label: 'Fake Keys', prefix: 'fakek_' })
@@ -70,12 +79,23 @@ describe('a fake third harness, registered through the seam', () => {
     live.add(o.key)
     return { key: o.key, theme: o.theme ?? 'dark' }
   })
+  // key ↔ id as TerminalService binds them, and its `native-bound`
+  const bus = new EventEmitter()
+  const keyById = new Map<string, string>()
+  const keyOfNativeId = (id: string): string | null => keyById.get(id) ?? null
+  // consoles that run under a session's id and are on another one
+  const movedOn = new Set<string>()
   // what buildServer and the generic open reach; nothing runs
   const terminals = {
+    bindNativeId: (key: string, id: string) => {
+      keyById.set(id, key)
+      bus.emit('native-bound', key, id)
+    },
+    consoleKeyOf: (id: string) => keyOfNativeId(id) ?? (movedOn.has(id) ? null : id),
     ensureConsole,
     reattachConsole: () => null,
     hasConsole: (key: string) => live.has(key),
-    keyOfNativeId: () => null,
+    keyOfNativeId,
     consoleRecord: () => null,
     listConsoles: () => [],
     consoleRecords: () => [],
@@ -84,14 +104,20 @@ describe('a fake third harness, registered through the seam', () => {
     killConsole: () => {},
     killConsoleAndWait: async () => {},
     killConsoles: async () => {},
-    on: () => {},
-    off: () => {},
+    on: bus.on.bind(bus),
+    off: bus.off.bind(bus),
   } as unknown as TerminalService
 
   beforeAll(async () => {
     // registered BEFORE anything reads the registry (the catalogue and the
     // chat engines are built over the harnesses registered at first use)
-    unregister.push(registerHarness(fakeHarness), registerHarness(fakePlugin), registerHarness(fakeKeys))
+    unregister.push(
+      registerHarness(fakeHarness),
+      registerHarness(fakePlugin),
+      registerHarness(fakeKeys),
+      registerHarness(fakeMinted),
+      registerHarness(fakeChosen),
+    )
     base = mkdtempSync(join(tmpdir(), 'fake-engine-'))
     const root = join(base, 'projects')
     const dataDir = join(base, 'data')
@@ -180,7 +206,7 @@ describe('a fake third harness, registered through the seam', () => {
     // the built-ins first (any engine the registration list adds), then the three fakes registered above
     const ids = registeredIds()
     expect(list.map((h) => h.id)).toEqual(ids)
-    expect(ids.slice(-3)).toEqual(['fake', 'fake-plugin', 'fake-keys'])
+    expect(ids.slice(-5)).toEqual(['fake', 'fake-plugin', 'fake-keys', 'fake-minted', 'fake-chosen'])
     expect(list.find((h) => h.id === 'fake')).toMatchObject({ label: 'Fake', default: false, providerKinds: ['anthropic-compatible'], modeSwitch: false })
   })
 
@@ -244,6 +270,9 @@ describe('a fake third harness, registered through the seam', () => {
       harness: 'fake',
       extraEnv: { FAKE_HOME: '/tmp/fake' },
     })
+    // the console is told what a chat turn is: Silos' briefing comes first
+    const told = (ensureConsole.mock.calls[0]![0] as unknown as { extraEnv: Record<string, string> }).extraEnv.FAKE_APPEND ?? ''
+    expect(told).toContain('SILOS_API')
   })
 
   it("a second 'New conversation' reuses the agent's idle console; a typed-into or dead one is never reused", async () => {
@@ -288,6 +317,21 @@ describe('a fake third harness, registered through the seam', () => {
     expect(ensureConsole.mock.calls[0]![0]).toMatchObject({ key: 'fake_1', cwd: '/p', agentId, command: ['fake-cli', '--session', 'fake_1'], harness: 'fake' })
   })
 
+  it('a conversation whose console moved on to another one is opened again under a key of its own, bound to it, serving it', async () => {
+    ensureConsole.mockClear()
+    movedOn.add('fake_1')
+    try {
+      const res = await app.inject({ method: 'POST', url: '/api/console', payload: { id: 'fake_1' } })
+      const { key } = res.json() as { key: string }
+      expect(key).not.toBe('fake_1')
+      expect(keyOfNativeId('fake_1')).toBe(key)
+      expect(ensureConsole.mock.calls[0]![0]).toMatchObject({ key, extraEnv: { FAKE_SERVES: 'fake_1' } })
+    } finally {
+      movedOn.clear()
+      keyById.delete('fake_1')
+    }
+  })
+
   it("a harness whose console reports its id, with no hooks of its own → 400 '<label> has no console in Silos yet'", async () => {
     ensureConsole.mockClear()
     const fresh = await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: pluginAgentId } })
@@ -297,6 +341,42 @@ describe('a fake third harness, registered through the seam', () => {
     expect(resume.statusCode).toBe(400)
     expect(resume.json()).toEqual({ error: 'Fake plugin has no console in Silos yet' })
     expect(ensureConsole).not.toHaveBeenCalled()
+  })
+
+  // the web's open new console becomes its conversation by this key alone:
+  // whoever names the session, its event says which console it was born in
+  it("a session born in a new console is announced with that console's key — an id Silos chose, or one the engine minted, bound before or after it is listed", async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    const ws = new WebSocket(`ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/ws?token=t0k`)
+    const heard: { id: string; consoleKey?: string }[] = []
+    ws.on('message', (raw) => {
+      const ev = JSON.parse(String(raw)) as { ev: string; meta: { id: string; consoleKey?: string } }
+      if (ev.ev === 'session') heard.push(ev.meta)
+    })
+    await new Promise((r) => ws.once('open', r))
+    const last = (id: string) => heard.filter((m) => m.id === id).at(-1)
+    const open = async (id: string, framework: string): Promise<string> => {
+      expect((await app.inject({ method: 'POST', url: '/api/agents', payload: { id, name: id, folder: `/${id}`, framework } })).statusCode).toBe(201)
+      return ((await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: id } })).json() as { key: string }).key
+    }
+    try {
+      const chosen = await open('chosen', 'fake-chosen')
+      chosenReader.put(fakeMeta('fake-chosen', chosen))
+      await vi.waitFor(() => expect(last(chosen)?.consoleKey).toBe(chosen))
+
+      const minted = await open('minted', 'fake-minted')
+      mintedReader.put(fakeMeta('fake-minted', 'fakem_a'))
+      await vi.waitFor(() => expect(last('fakem_a')).toBeDefined())
+      expect(last('fakem_a')?.consoleKey).toBeUndefined() // not reported yet: no guess
+      terminals.bindNativeId(minted, 'fakem_a')
+      await vi.waitFor(() => expect(last('fakem_a')?.consoleKey).toBe(minted))
+
+      terminals.bindNativeId('another-key', 'fakem_b')
+      mintedReader.put(fakeMeta('fake-minted', 'fakem_b'))
+      await vi.waitFor(() => expect(last('fakem_b')?.consoleKey).toBe('another-key'))
+    } finally {
+      ws.close()
+    }
   })
 
   it("chat.send yields the fake's events and emits a chat-event for each", async () => {
@@ -368,7 +448,7 @@ describe('a fake third harness, registered through the seam', () => {
       // no engine named: every engine that owns engine providers
       expect(
         await errorOf(create({ kind: 'anthropic-compatible', harness: 'opencode', label: 'x', baseUrl: 'https://x.example', apiKey: 'k-1234567890' })),
-      ).toBe('providerId/harness are only for OpenCode or Fake Keys providers')
+      ).toBe('providerId/harness are only for OpenCode, Pi, Codex or Fake Keys providers')
       expect(() =>
         new ProvidersStore(join(base, 'data')).create({
           kind: 'anthropic-compatible',
@@ -377,7 +457,7 @@ describe('a fake third harness, registered through the seam', () => {
           baseUrl: 'https://x.example',
           apiKey: 'k',
         }),
-      ).toThrow('providerId/harness are only for OpenCode or Fake Keys providers')
+      ).toThrow('providerId/harness are only for OpenCode, Pi, Codex or Fake Keys providers')
     })
 
     it('connect, verify and models refuse an engine provider in its engine’s words', async () => {
@@ -442,9 +522,10 @@ describe('a fake third harness, registered through the seam', () => {
     it('the console handover log names the engine of the session', async () => {
       const lines: string[] = []
       const terminals = { keyOfNativeId: () => 'k1', hasConsole: () => true, killConsoleAndWait: async () => {} }
-      expect(await handOverConsoleForChat(terminals, 'fakek_1', (l) => lines.push(l))).toBe('k1')
-      expect(await handOverConsoleForChat(terminals, 'ses_1', (l) => lines.push(l))).toBe('k1')
-      expect(await handOverConsoleForChat(terminals, 'fake_1', (l) => lines.push(l))).toBeNull() // no handover trait
+      const gate = makeConsoleGate({ terminals: terminals as never, writtenBy: (_k, id) => ({ id }), log: (l) => lines.push(l) })
+      expect(await gate.enter('fakek_1', { ownerTurn: true })).toBe('k1')
+      expect(await gate.enter('ses_1', { ownerTurn: true })).toBe('k1')
+      expect(await gate.enter('fake_1', { ownerTurn: true })).toBeNull() // no handover trait
       expect(lines).toEqual([
         'console k1 closed: the chat engine takes session fakek_1 (one Fake Keys process per session)',
         'console k1 closed: the chat engine takes session ses_1 (one OpenCode process per session)',

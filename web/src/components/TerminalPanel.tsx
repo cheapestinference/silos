@@ -20,8 +20,11 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import '@xterm/xterm/css/xterm.css'
 import { useStore, TERMINAL_HEIGHT_MIN } from '../store'
 import { api, getToken } from '../lib/api'
+import { landOnGate } from '../lib/auth'
+import { WS_SIGNED_OUT } from '../lib/ws'
 import { WheelAccumulator, thumbGeometry, positionFromThumbTop, type ScrollInfo } from '../lib/console-scroll'
 import { useDarkMode } from './Sidebar'
+import { useConversationFocus } from '../hooks/useConversationFocus'
 
 const TERMINAL_HEIGHT_MAX_VH = 0.6
 
@@ -172,6 +175,7 @@ export function TerminalView({
   theme,
   endpoint = 'terminal',
   paneDark,
+  conversation = null,
   onClosed,
 }: {
   id: string
@@ -179,6 +183,7 @@ export function TerminalView({
   theme?: Record<string, string | string[]>
   endpoint?: 'terminal' | 'console'
   paneDark?: boolean
+  /** the conversation («folder/id») a console shows */ conversation?: string | null
   onClosed?: () => void
 }) {
   const [dark] = useDarkMode()
@@ -300,6 +305,12 @@ export function TerminalView({
       if (closing || wsRef.current !== ws || retryTimer !== null) return
       stopLiveness()
       wsRef.current = null
+      // signed out: every retry would be refused — back to the entry gate
+      if (code === WS_SIGNED_OUT) {
+        closing = true
+        landOnGate()
+        return
+      }
       // 4404 = the server says this console is GONE (its claude exited via
       // /exit or crashed, so its tmux session died) — NOT a transient
       // server-restart drop. Stop reconnecting: otherwise the pane loops
@@ -508,6 +519,8 @@ export function TerminalView({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mounting/unmounting the tab: `dark` and `fontSize` are applied separately, below
   }, [id, endpoint])
 
+  useConversationFocus(conversation, () => termRef.current?.focus())
+
   // a live theme swap if light/dark changes while the terminal is already open.
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = theme ?? xtermTheme(dark)
@@ -577,7 +590,7 @@ export function TerminalView({
           <button
             type="button"
             onClick={onClosed}
-            className="absolute left-1/2 top-2 z-10 -translate-x-1/2 rounded-full border border-line bg-panel px-3 py-1 text-xs text-ink hover:text-terracotta shadow-sm"
+            className="absolute left-1/2 top-2 z-10 -translate-x-1/2 rounded-full border border-line bg-panel px-3 py-1 text-xs text-ink hover:text-terracotta-strong shadow-sm"
           >
             Console closed — Restart
           </button>

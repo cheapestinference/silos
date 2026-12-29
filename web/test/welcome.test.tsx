@@ -38,6 +38,11 @@ const agent = (o: Partial<AgentView> = {}): AgentView => ({
 const go = (step: string): void => {
   fireEvent.click(within(screen.getByRole('list', { name: 'Setup' })).getByRole('button', { name: new RegExp(step) }))
 }
+// the tour is one click behind the one question
+const tour = (): void => {
+  render(<Welcome />)
+  fireEvent.click(screen.getByRole('button', { name: 'Set it up yourself' }))
+}
 const named = (name: string): void => {
   go('Who')
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
@@ -52,9 +57,64 @@ beforeEach(() => {
 })
 
 describe('Welcome', () => {
+  // the first run asks one thing: the agent is born with every default
+  // and the sentence opens its first conversation
+  it('one sentence and Start: the agent is made with every default, the sentence is its first task and it goes in on it', async () => {
+    const made = agent({
+      id: 'assistant',
+      name: 'Assistant',
+      folder: '/home/u/Silos/assistant',
+      control: 'told',
+      mission: undefined,
+      open: { hasConsole: true, consoleBriefs: true },
+    })
+    mockedApi.agents.create.mockResolvedValue({ agent: made })
+    mockedApi.overview.mockImplementation(async () => ({ agents: [made], now: 0, warming: false }))
+    mockedApi.tasksNew.mockResolvedValue({ key: 'k1' } as never)
+    mockedApi.workOnTask.mockResolvedValue({ mode: 'resume', folder: 'f', sessionId: 's1', briefed: true } as never)
+    render(<Welcome />)
+    expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('What do you want done?'), { target: { value: 'Tidy the README\nKeep the licence section' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    })
+    expect(mockedApi.agents.create).toHaveBeenCalledWith({ name: 'Assistant', project: { name: 'Assistant' } })
+    expect(mockedApi.tasksNew).toHaveBeenCalledWith({
+      folder: '/home/u/Silos/assistant',
+      plan: 'tasks',
+      title: 'Tidy the README',
+      owner: 'assistant',
+      details: 'Keep the licence section',
+    })
+    await waitFor(() => expect(mockedApi.workOnTask.mock.calls[0]?.[0]).toBe('k1'))
+  })
+  it('the task could not be made: the agent exists, and its page takes over with the same box', async () => {
+    mockedApi.agents.create.mockResolvedValue({
+      agent: agent({ id: 'assistant', name: 'Assistant', folder: '/home/u/Silos/assistant', control: 'told', mission: undefined }),
+    })
+    mockedApi.tasksNew.mockRejectedValue(new Error('refused'))
+    render(<Welcome />)
+    fireEvent.change(screen.getByLabelText('What do you want done?'), { target: { value: 'Tidy the README' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    })
+    await waitFor(() => expect(useStore.getState().page).toEqual({ kind: 'agent', id: 'assistant' }))
+    expect(firstMeetingNow()).toEqual({ agentId: 'assistant' })
+  })
+  it('a birth that fails sends nothing and keeps the sentence', async () => {
+    mockedApi.agents.create.mockRejectedValue(new Error('no engine'))
+    render(<Welcome />)
+    fireEvent.change(screen.getByLabelText('What do you want done?'), { target: { value: 'Tidy the README' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    })
+    expect(mockedApi.tasksNew).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('What do you want done?')).toHaveValue('Tidy the README')
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
   it('a name, «Also on its own» and a mission: Create sends them alone — the server derives id, folder and control — and opens its first minute', async () => {
     mockedApi.agents.create.mockResolvedValue({ agent: agent() })
-    render(<Welcome />)
+    tour()
     named('Ana')
     fireEvent.click(screen.getByRole('radio', { name: /Also on its own/ }))
     fireEvent.change(screen.getByLabelText('What will Ana take care of?'), { target: { value: 'Taxes and accounts.\nNever: file or pay anything' } })
@@ -73,7 +133,7 @@ describe('Welcome', () => {
   // the project is the first step; its name follows the agent's until typed
   it('opens on the project: nothing named, Create waits; named on Who, the project takes the name and Create is live there', async () => {
     mockedApi.agents.create.mockResolvedValue({ agent: agent({ control: 'told', mission: undefined }) })
-    render(<Welcome />)
+    tour()
     expect(screen.getByTestId('tour-project')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled()
     named('Ana')
@@ -86,7 +146,7 @@ describe('Welcome', () => {
   })
   it('a project named on its own step is sent as its own — the agent keeps its name', async () => {
     mockedApi.agents.create.mockResolvedValue({ agent: agent({ control: 'told', mission: undefined }) })
-    render(<Welcome />)
+    tour()
     fireEvent.change(screen.getByLabelText('The new project’s name'), { target: { value: 'Acme books' } })
     named('Ana')
     await act(async () => {
@@ -97,7 +157,7 @@ describe('Welcome', () => {
   // how it works is asked, never inferred from the mission
   it('«When you give it work» (the default) with a mission: sent as Only when told — nothing wakes it', async () => {
     mockedApi.agents.create.mockResolvedValue({ agent: agent({ control: 'told' }) })
-    render(<Welcome />)
+    tour()
     named('Ana')
     fireEvent.change(screen.getByLabelText(/What will Ana take care of\?/), { target: { value: 'Taxes and accounts.' } })
     await act(async () => {
@@ -111,13 +171,13 @@ describe('Welcome', () => {
     })
   })
   it('«Also on its own» without a mission: Create waits for one', () => {
-    render(<Welcome />)
+    tour()
     named('Ana')
     fireEvent.click(screen.getByRole('radio', { name: /Also on its own/ }))
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled()
   })
   it('«Never» lines alone are no mission yet — said in the field, Create waits', () => {
-    render(<Welcome />)
+    tour()
     named('Ana')
     fireEvent.change(screen.getByLabelText(/What will Ana take care of\?/), { target: { value: 'Never: pay' } })
     expect(screen.getByRole('alert')).toHaveTextContent("Write what Ana takes care of — “Never” lines alone aren't a mission yet")
@@ -151,13 +211,24 @@ describe('Welcome · signing in to Claude', () => {
     mockedApi.providers.list.mockResolvedValue(signedOut as never)
     mockedApi.accounts.list.mockResolvedValue([{ name: 'default', configDir: null, providerId: 'default', loggedIn: false } as never])
     mockedApi.accounts.login.mockReturnValue(new Promise(() => {}))
-    render(<Welcome />)
+    tour()
     await waitFor(() => expect(mockedApi.providers.list).toHaveBeenCalled())
     expect(screen.queryByRole('button', { name: 'Sign in to Claude ›' })).toBeNull()
     fireEvent.click(within(screen.getByRole('list', { name: 'Setup' })).getByRole('button', { name: /Runs on/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Claude ›' }))
     expect(await screen.findByTestId('claude-sign-in')).toBeInTheDocument()
     expect(mockedApi.accounts.login).toHaveBeenCalledWith('default')
+  })
+  // the one thing the one question cannot default
+  it('signed out on the one question: Start waits and Claude’s sign-in is offered there', async () => {
+    mockedApi.providers.list.mockResolvedValue(signedOut as never)
+    mockedApi.accounts.list.mockResolvedValue([{ name: 'default', configDir: null, providerId: 'default', loggedIn: false } as never])
+    render(<Welcome />)
+    fireEvent.change(screen.getByLabelText('What do you want done?'), { target: { value: 'Tidy the README' } })
+    expect(await screen.findByRole('button', { name: 'Sign in to Claude ›' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByLabelText('What do you want done?'), { key: 'Enter' })
+    expect(mockedApi.agents.create).not.toHaveBeenCalled()
   })
 })
 
@@ -191,7 +262,7 @@ describe('Welcome · the tour', () => {
     available: [{ id: 'hierarchy', name: 'Hierarchy', description: 'Who reports to whom.', version: '0.1.0', producerRole: null }],
   }
   const start = async (): Promise<void> => {
-    render(<Welcome />)
+    tour()
     named('Ana')
   }
   beforeEach(() => {
@@ -235,7 +306,7 @@ describe('Welcome · the tour', () => {
     expect(mockedApi.agents.create).toHaveBeenCalledWith({ name: 'Ana', project: { name: 'Ana' } })
   })
   it('silos toggled: uninstall, then install + approve with no producers — all before the agent', async () => {
-    mockedApi.silos.installAvailable.mockResolvedValue({ submission: { id: 'sub-1' } })
+    mockedApi.silos.installAvailable.mockResolvedValue({ submission: { id: 'sub-1', digest: 'd1' } })
     mockedApi.silos.approve.mockResolvedValue({ kind: 'installed', silo: null })
     mockedApi.silos.uninstall.mockResolvedValue({ uninstalled: 'system' })
     await start()
@@ -247,7 +318,7 @@ describe('Welcome · the tour', () => {
     })
     expect(mockedApi.silos.uninstall).toHaveBeenCalledWith('system')
     expect(mockedApi.silos.installAvailable).toHaveBeenCalledWith('hierarchy')
-    expect(mockedApi.silos.approve).toHaveBeenCalledWith('sub-1', { producers: [], automation: false })
+    expect(mockedApi.silos.approve).toHaveBeenCalledWith('sub-1', { digest: 'd1', producers: [], automation: false })
     expect(mockedApi.silos.approve.mock.invocationCallOrder[0]!).toBeLessThan(mockedApi.agents.create.mock.invocationCallOrder[0]!)
     expect(mockedApi.silos.uninstall).not.toHaveBeenCalledWith('plans')
   })

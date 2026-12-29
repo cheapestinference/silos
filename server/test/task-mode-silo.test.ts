@@ -5,6 +5,7 @@
 // the bound agents get (the protocol, no record routes) and the unbound don't
 // (byte-identical), and the install: offered in the catalog, nobody proposed,
 // at least one agent to approve, rebinding through the operator.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -189,6 +190,16 @@ describe('the install: opt-in, nobody bound until the owner binds', () => {
   it('it comes with Silos (builtin since 09-11): not in the catalog', () => {
     expect(availableSilos({ heldIds: () => new Set() }).map((a) => a.id)).not.toContain('task-mode')
   })
+  // the same rule for a silo with apps (its only source the kernel's
+  // instance): keepers are optional — failures land in Needs you when none
+  it('a silo with apps binds keepers, and installs with nobody bound', () => {
+    const w = world()
+    expect(w.installer.submit({ manifest: ref('roam') }, 'owner').code).toBe(201)
+    const c = w.installer.consequences('roam') as Json
+    expect(c.derived.bindsTo).toBe('keepers')
+    expect(approveSeen(w.installer, 'roam', { producers: [] }).code).toBe(200)
+    expect(w.operator.producersOf('roam')).toEqual([])
+  })
   it('the dialog proposes nobody and says it binds a protocol; it installs with nobody bound', () => {
     const w = world()
     expect(w.installer.submit({ manifest: ref() }, 'owner').code).toBe(201)
@@ -198,7 +209,7 @@ describe('the install: opt-in, nobody bound until the owner binds', () => {
     expect(c.derived.proposedProducers).toEqual([])
     expect(c.derived.requirements).toEqual([])
     // installing binds nobody unless the owner picks: Task mode for nobody
-    const ok = w.installer.approve('task-mode', {})
+    const ok = approveSeen(w.installer, 'task-mode', {})
     expect(ok.code).toBe(200)
     expect(w.operator.producersOf('task-mode')).toEqual([])
     expect(w.installer.operatorPatch('task-mode', { producers: ['finance'] }).code).toBe(200)

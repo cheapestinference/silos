@@ -89,7 +89,7 @@ export function GiveTo({
           type="submit"
           data-testid="task-give-to-confirm"
           disabled={busy || !chosen}
-          className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta enabled:hover:border-terracotta disabled:opacity-50"
+          className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-1 text-[12px] font-medium text-terracotta-strong enabled:hover:border-terracotta disabled:opacity-50"
         >
           {busy ? 'Giving…' : chosen ? `Give to ${chosen.id === 'owner' ? 'you' : chosen.name}` : 'Give'}
         </button>

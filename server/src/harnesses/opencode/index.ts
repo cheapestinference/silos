@@ -27,7 +27,7 @@ import type { Harness, HarnessBootContext, HarnessRuntime, LaunchSpec } from '..
 import { opencodeBin, opencodeInstallDirs } from './bin.js'
 import { fenceToPermission, opencodeExtraDenies } from './fence.js'
 import { opencodeRefToPin } from './pin.js'
-import { PROVIDER_KEY_ENV, defaultSkillsPath, envFor, exportSnippet } from './launch.js'
+import { PROVIDER_KEY_ENV, appAccount, defaultSkillsPath, envFor, exportSnippet } from './launch.js'
 import { opencodeLoadsPersonalSkills } from './assemble.js'
 import { OPENCODE_UPDATE_LABEL, opencodeVersions } from './version.js'
 import { opencodeInstructions, readOpencodeInstruction } from './instructions.js'
@@ -107,7 +107,7 @@ function bootOpencode(ctx: HarnessBootContext): HarnessRuntime {
     // `opencode models` when cache/models-opencode.json is missing (model-catalog.ts)
     ...(ctx.modelCatalog ? { modelFetcher: () => fetchOpenCodeModels(defaultRun, opencodeBin()) } : {}),
     // the Settings row reads the SAME probe (and invalidates it on upgrade).
-    versionOptions: { cmd: opencodeBin(), probe: { version: () => opencodeVersion.version(), invalidate: () => opencodeVersion.invalidate() } },
+    versionOptions: { cmd: opencodeBin(), home: ctx.home, probe: { version: () => opencodeVersion.version(), invalidate: () => opencodeVersion.invalidate() } },
     headlessOptions: opencodeHeadlessOptions,
     beforeServer: (s) => {
       // OpenCode consoles mint their own session id; the plugin reports it in a
@@ -243,6 +243,10 @@ export const opencode: Harness = {
   providers: {
     kinds: ['anthropic-compatible', 'harness-provider', 'harness-native'],
     export: { target: 'opencode', snippet: exportSnippet },
+    // for an app: a config file and a key file, never the operator's own
+    // login (launch.ts appAccount). No variable says the app chose for itself
+    accountEnv: (p, _home, model) => appAccount(p, model),
+    loginState: async () => null, // every account it gives is a key
   },
   ui: {
     contextPercent: false,
@@ -305,8 +309,7 @@ export const opencode: Harness = {
         if (!agent || agent.archived) return null
         return ctx.hooks.appendFor(agent, has)
       },
-      // the Claude engine's provider cascade (pin › agent's own, fallback applied)
-      providerFor: (agent, pinned, turnId) => ctx.hooks.providerFor(agent, pinned, turnId).provider,
+      runsOn: (agent, levels, turnId) => ctx.hooks.runsOn(agent, levels, turnId),
     })
     options.engine = h
     return opencodeEngine(h, ctx.hooks)

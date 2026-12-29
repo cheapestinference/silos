@@ -4,7 +4,7 @@
 // (cleanEnv) stays neutral in ../../env.ts — see its header for why the
 // two steps are separate.
 import { cleanEnv } from '../../env.js'
-import type { ResolvedProvider } from '../../providers-store.js'
+import { assertProviderKey, type ResolvedProvider } from '../../providers-store.js'
 
 // Final subprocess env for the SDK, depending on the agent's provider.
 // - default (or no resolved provider): byte-identical to cleanEnv() — the
@@ -43,6 +43,8 @@ export function envForProvider(provider: ResolvedProvider | null | undefined): R
   // through, it adds nothing — the key only ever rides an OpenCode process
   // (harnesses/opencode/launch.ts providerLaunch).
   if (provider.kind !== 'anthropic-compatible') return env
+  // '' reads as unset here: claude would send the machine's login to that endpoint
+  assertProviderKey(provider)
   delete env.ANTHROPIC_BASE_URL
   delete env.ANTHROPIC_API_KEY
   delete env.ANTHROPIC_AUTH_TOKEN
@@ -76,6 +78,7 @@ export function consoleEnvForProvider(provider: ResolvedProvider | null | undefi
   }
   // OpenCode kinds: an empty delta (see envForProvider)
   if (provider.kind !== 'anthropic-compatible') return {}
+  assertProviderKey(provider)
   const first = provider.models && provider.models.length > 0 ? (provider.models[0] as string) : null
   return {
     ANTHROPIC_BASE_URL: provider.baseUrl,

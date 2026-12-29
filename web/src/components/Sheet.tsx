@@ -14,6 +14,9 @@ export function Sheet({
   onClose,
   children,
   testId,
+  banner,
+  footer,
+  flush = false,
 }: {
   title: string
   // one quiet line under the title: what the list holds
@@ -21,6 +24,12 @@ export function Sheet({
   onClose: () => void
   children: ReactNode
   testId?: string
+  // a line the sheet must say before anything else (an unsaved draft)
+  banner?: ReactNode
+  // stays at the foot while the content scrolls (the sheet's one decision)
+  footer?: ReactNode
+  // the content brings its own gutters
+  flush?: boolean
 }) {
   const cardRef = useRef<HTMLDivElement>(null)
   useModalBehavior(cardRef, onClose)
@@ -42,14 +51,16 @@ export function Sheet({
       >
         <header className="flex shrink-0 items-start gap-3 border-b border-line px-5 pb-3 pt-4 sm:px-7">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-[22px] leading-tight text-ink">{title}</h2>
+            <h2 className="break-words font-display text-[22px] leading-tight text-ink">{title}</h2>
             {sub ? <p className="mt-0.5 font-mono text-[11px] text-ink-2">{sub}</p> : null}
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="mt-1 rounded-md p-1 text-ink-2 hover:bg-panel hover:text-ink">
             <X size={16} />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-10 pt-2 sm:px-7">{children}</div>
+        {banner ?? null}
+        <div className={`min-h-0 flex-1 overflow-y-auto pb-10 ${flush ? '' : 'px-5 pt-2 sm:px-7'}`}>{children}</div>
+        {footer ? <footer className="shrink-0 border-t border-line px-5 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3.5 sm:px-7">{footer}</footer> : null}
       </div>
     </div>
   )

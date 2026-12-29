@@ -42,8 +42,9 @@ export interface AttributedRecord {
 }
 
 export interface AttributeInput {
-  /** every window that may hold a record of the range, each with its thread */
-  windows: ReadonlyArray<{ window: UsageWindow; threadKey: string }>
+  /** every window that may hold a record of the range, each with its thread —
+   *  once per session a console became; `until` (ms): when it left that one */
+  windows: ReadonlyArray<{ window: UsageWindow; threadKey: string; until?: number }>
   conversations: readonly ThreadedRecords[]
   /** the register's start (ms), null = no window was ever opened */
   since: number | null
@@ -55,9 +56,9 @@ export interface AttributeInput {
 
 export function attribute(input: AttributeInput): AttributedRecord[] {
   const byThread = new Map<string, Array<{ w: UsageWindow; open: number; close: number }>>()
-  for (const { window: w, threadKey } of input.windows) {
+  for (const { window: w, threadKey, until } of input.windows) {
     const list = byThread.get(threadKey) ?? []
-    list.push({ w, open: Date.parse(w.at), close: w.closedAt !== undefined ? Date.parse(w.closedAt) : Infinity })
+    list.push({ w, open: Date.parse(w.at), close: Math.min(until ?? Infinity, w.closedAt !== undefined ? Date.parse(w.closedAt) : Infinity) })
     byThread.set(threadKey, list)
   }
   const seen = new Map<string, Set<string>>()

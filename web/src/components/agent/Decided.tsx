@@ -81,14 +81,14 @@ export function Decided({
             <li key={c.id} data-testid={`${testId}-row`} className="text-[12.5px] leading-snug">
               <p className="text-ink">
                 {go ? (
-                  <button type="button" onClick={go} className="text-left hover:text-terracotta">
+                  <button type="button" onClick={go} className="text-left hover:text-terracotta-strong">
                     {r.text}
                   </button>
                 ) : (
                   r.text
                 )}
                 {r.outside ? (
-                  <span data-testid={`${testId}-outside`} className="text-terracotta/90">
+                  <span data-testid={`${testId}-outside`} className="text-terracotta-strong">
                     {r.outside}
                   </span>
                 ) : null}
@@ -98,7 +98,7 @@ export function Decided({
                   disabled={busy === c.id}
                   onClick={door}
                   aria-expanded={r.door === 'undo' ? undoing === c.id : undefined}
-                  className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline disabled:opacity-50"
+                  className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline disabled:opacity-50"
                 >
                   {doorWords(r.door)}
                 </button>
@@ -115,7 +115,7 @@ export function Decided({
                     disabled={busy === c.id}
                     onClick={() => void act(c, () => api.initiative.undo(undoTarget(c)))}
                     data-testid={`${testId}-undo-confirm`}
-                    className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+                    className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
                   >
                     Undo
                   </button>
@@ -125,7 +125,7 @@ export function Decided({
                 </p>
               ) : null}
               {error?.id === c.id ? (
-                <p role="alert" className="mt-0.5 text-[12px] text-terracotta">
+                <p role="alert" className="mt-0.5 text-[12px] text-terracotta-strong">
                   {error.text}
                 </p>
               ) : null}
@@ -138,7 +138,7 @@ export function Decided({
               type="button"
               data-testid={`${testId}-reactive`}
               onClick={() => changePage({ kind: 'tasks', agent: [agent.id] })}
-              className="hover:text-terracotta"
+              className="hover:text-terracotta-strong"
             >
               {fold}
             </button>

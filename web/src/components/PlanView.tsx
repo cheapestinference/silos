@@ -26,6 +26,7 @@ import { currentConversationOf, dependsLabel, doneWords, isStandingPlan, isYou, 
 import { relTime } from '../lib/rel-time'
 import { useServerConversations } from '../lib/conversation-refs'
 import { OwnerMark, TaskGlyph } from './tasks/TaskBits'
+import { agentNameIn } from '../lib/agent-name'
 
 // Row glyphs with real contrast (○ used to read as "done"): done ✓
 // green · in progress ● pulsing accent · ready ▸ accent (actionable, the
@@ -147,6 +148,9 @@ function nodeStrokeOf(state: NodeState): { stroke: string; width: number; dash?:
 
 function Pool({ pool, agentIds, title, nameOf }: { pool: PoolLayout; agentIds: ReadonlySet<string>; title: string | null; nameOf: (owner: string) => string }) {
   const hueOf = (lane: LayoutLane): string => (agentIds.has(lane.owner) ? LANE_HUES[lane.idx % LANE_HUES.length]! : 'var(--terracotta)')
+  // a human lane's label bar carries its name: the terracotta that is read
+  const barOf = (lane: LayoutLane): { fill: string; ink: string } =>
+    agentIds.has(lane.owner) ? { fill: hueOf(lane), ink: 'var(--on-lane)' } : { fill: 'var(--terracotta-strong)', ink: 'var(--on-terracotta)' }
   return (
     <figure className="m-0 mt-2 rounded-lg border border-line bg-panel p-2">
       {title ? <figcaption className="mb-1 px-1 text-[11px] font-medium text-ink-2">{title}</figcaption> : null}
@@ -167,14 +171,14 @@ function Pool({ pool, agentIds, title, nameOf }: { pool: PoolLayout; agentIds: R
           {pool.lanes.map((lane) => (
             <g key={lane.owner} data-lane={lane.owner}>
               <rect x="0" y={lane.y} width={pool.width} height={lane.h} fill={hueOf(lane)} fillOpacity="0.13" />
-              <rect x="0" y={lane.y} width={LABEL_W} height={lane.h} fill={hueOf(lane)} />
+              <rect x="0" y={lane.y} width={LABEL_W} height={lane.h} fill={barOf(lane).fill} />
               <text
                 transform={`translate(${LABEL_W / 2 + 4}, ${lane.y + lane.h / 2}) rotate(-90)`}
                 textAnchor="middle"
                 fontSize="10.5"
                 fontWeight="600"
                 letterSpacing="0.06em"
-                fill="var(--on-lane)"
+                fill={barOf(lane).ink}
                 style={{ textTransform: 'uppercase' }}
               >
                 {nameOf(lane.owner)}
@@ -353,7 +357,7 @@ export function PlanView({
   // plan outside Silos, or not read yet) → the file's own fields.
   const reading = useTasks(planKey !== undefined)
   const views = useMemo(() => (planKey ? siblingsOf(reading.tasks, planKey) : new Map()), [reading.tasks, planKey])
-  const nameOf = (owner: string): string => (owner === '' ? 'nobody' : isYou(owner) ? 'you' : (agents.find((a) => a.id === owner)?.name ?? owner))
+  const nameOf = (owner: string): string => (owner === '' ? 'nobody' : isYou(owner) ? 'you' : agentNameIn(agents, owner))
   const openSession = useStore((s) => s.openSession)
   const agentIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents])
   const byId = useMemo(() => new Map(plan.tasks.map((t) => [t.id, t])), [plan])
@@ -477,7 +481,7 @@ export function PlanView({
                   onOpenTask(t.id)
                 }}
                 title="Open this task"
-                className={`min-w-0 truncate text-left text-[13px] underline-offset-2 hover:text-terracotta hover:underline ${isFinished(t.status) ? 'text-ink-3 line-through' : 'text-ink'}`}
+                className={`min-w-0 truncate text-left text-[13px] underline-offset-2 hover:text-terracotta-strong hover:underline ${isFinished(t.status) ? 'text-ink-3 line-through' : 'text-ink'}`}
               >
                 {t.title}
               </button>
@@ -502,13 +506,13 @@ export function PlanView({
                   void openSession(conv.folder, conv.id)
                 }}
                 title="Open the conversation working on this task"
-                className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta"
+                className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong"
               >
                 Conversation
                 {conv.state === 'working' ? (
                   <>
                     {' '}
-                    · <span className="text-terracotta">working now</span>
+                    · <span className="text-terracotta-strong">working now</span>
                   </>
                 ) : conv.state === 'idle' ? (
                   <> · {conv.ago}</>
@@ -540,7 +544,7 @@ export function PlanView({
               onMarkDone(t.id)
             }}
             title={unblocks.length > 0 ? `Unblocks: ${unblocks.map((u) => u.title).join(', ')}` : 'Mark done'}
-            className="shrink-0 rounded-md border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta"
+            className="shrink-0 rounded-md border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
           >
             Done
           </button>
@@ -558,7 +562,7 @@ export function PlanView({
             click (legacy); the column's card is clickable as a whole and
             passes no onOpen, so the header is plain text there. */}
         {onOpen ? (
-          <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-2 text-left hover:text-terracotta">
+          <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-2 text-left hover:text-terracotta-strong">
             <span data-testid="team-plan-title" className="min-w-0 truncate text-[13px] font-medium text-ink">
               {heading}
             </span>
@@ -619,7 +623,7 @@ export function PlanView({
               data-testid="plan-view-house"
               onClick={onOpenPlan}
               title={`${heading} — its tasks`}
-              className="text-left hover:text-terracotta"
+              className="text-left hover:text-terracotta-strong"
             >
               {heading}
             </button>
@@ -640,7 +644,7 @@ export function PlanView({
 
       {mine.length > 0 ? (
         <section className="mt-4 rounded-lg border border-terracotta/50 bg-terracotta-soft/30 px-3 py-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-terracotta">Yours to do</h3>
+          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-terracotta-strong">Yours to do</h3>
           <ul role="list">{mine.map(row)}</ul>
         </section>
       ) : null}

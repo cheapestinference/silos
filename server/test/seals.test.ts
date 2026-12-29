@@ -2,7 +2,7 @@
 // loads (seals.ts). Temp dirs
 // only: a fake data dir, a fake home, fake tokens — never ~/.silos or
 // ~/.claude.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -36,6 +36,19 @@ import {
   type PageLine,
 } from '../src/seals.js'
 import type { MarketplaceJudge, MarketplaceJudgeSource } from '../src/harnesses/contract.js'
+
+// every replace of a seals.json (the cache's atomic write) = one save of the cache
+const cacheSaves = vi.hoisted(() => ({ n: 0 }))
+vi.mock('../src/replace-file.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/replace-file.js')>()
+  return {
+    ...real,
+    replaceOwnFile: (path: string, data: string | Buffer, mode?: number) => {
+      if (path.endsWith('/seals.json')) cacheSaves.n++
+      real.replaceOwnFile(path, data, mode)
+    },
+  }
+})
 import { declarationOf, DATA_DIR_REGIMES } from '../src/seal-regimes.js'
 import { atomicWriteJson } from '../src/json-store.js'
 import { setSealHooks } from '../src/seal-hooks.js'
@@ -1154,6 +1167,27 @@ describe('engine config files — hash of last read + row, never restore nor hel
       const dir = versionDir('alpha', '1.0.0')
       expect(row.files.sort()).toEqual([join(dir, '.claude-plugin', 'plugin.json'), join(dir, 'commands', 'go.md'), join(dir, 'hooks', 'hooks.json')].sort())
     })
+
+    // the cache is one file: a save per row raised (or folded into its open
+    // row) held the loop for seconds when a version lost hundreds of files
+    for (const path of ['sync', 'async'] as const) {
+      it(`${path}: many files of a named version gone in one pass ⇒ one row with them all, saved once (silos#t76)`, async () => {
+        const s = sealed()
+        const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`commands/c${i}.md`, `c${i}`]))
+        fetchVersion('alpha', '1.0.0', files)
+        tick(s)
+        for (const f of Object.keys(files)) rmSync(join(versionDir('alpha', '1.0.0'), f))
+        clock += 24 * 3600_000 // another day: the files may row again
+        cacheSaves.n = 0
+        if (path === 'sync') s.reconcileReads()
+        else await s.reconcileReadsAsync()
+        expect(configRows(s).at(-1)!.files).toHaveLength(30)
+        expect(cacheSaves.n).toBe(1)
+        // on disk: a new process reads the same row
+        const onDisk = (JSON.parse(read('seals.json')) as { rows: Array<{ day?: string; files?: string[] }> }).rows
+        expect(onDisk.at(-1)!.files).toHaveLength(30)
+      })
+    }
 
     it('the marketplace catalog, caches, store and synced state change ⇒ nothing', () => {
       const s = sealed()

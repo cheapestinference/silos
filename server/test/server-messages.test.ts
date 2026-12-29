@@ -176,6 +176,13 @@ describe('messages API', () => {
     expect((await app.inject({ method: 'POST', url: '/api/agents/finance/messages', headers: as('builder'), payload: { text: '  ' } })).statusCode).toBe(400)
   })
 
+  it('a message over the size limit → 400 with the limit; nothing is stored', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/agents/finance/messages', headers: as('builder'), payload: { text: 'x'.repeat(300_000) } })
+    expect(r.statusCode).toBe(400)
+    expect(r.json().error).toMatch(/240 KB.*file/)
+    expect(messages.list('finance')).toEqual([])
+  })
+
   it('a message to Anywhere (master) is refused — nobody reads that inbox; the refusal names the answer and needs_owner', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/agents/master/messages', headers: as('builder'), payload: { text: 'report' } })
     expect(r.statusCode).toBe(409)
@@ -331,6 +338,34 @@ describe("messages API — the serving marks read by the turn's class", () => {
     const b = messages.send({ from: 'builder', to: 'finance', text: 'b' })
     await get({ ...as('finance'), 'x-silos-turn': liveTurnOf(chat, 'finance') })
     expect(messages.get('finance', b.id)?.state).toBe('read')
+  })
+
+  it("the hook's preview marks only what it shows whole; the agent's own GET then has the rest, and marks it", async () => {
+    const short = messages.send({ from: 'builder', to: 'finance', text: 'short' })
+    const long = messages.send({ from: 'builder', to: 'finance', text: 'x'.repeat(300) })
+    const turn = `&turn=${chat.liveTurns.mintConsole('finance', 'finance-console')}`
+    await get(as('finance'), `&preview=1${turn}`)
+    expect(messages.get('finance', short.id)?.state).toBe('read')
+    expect(messages.get('finance', long.id)?.state).toBe('new')
+    expect((await get(as('finance'), turn)).json().messages.map((x: { id: string }) => x.id)).toEqual([long.id])
+    expect(messages.get('finance', long.id)?.state).toBe('read')
+  })
+
+  it("an answer reaches its sender in its inbox GET, once; the owner's read of that inbox neither shows nor marks it", async () => {
+    const m = messages.send({ from: 'finance', to: 'builder', text: 'paid?' })
+    const patch = (headers: Record<string, string>, payload: object) =>
+      app.inject({ method: 'PATCH', url: `/api/agents/builder/messages/${m.id}`, headers, payload })
+    await patch(as('builder'), { state: 'needs_owner' })
+    // another conversation of builder cannot take it from the owner
+    const refused = await patch(as('builder'), { state: 'read' })
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().error).toMatch(/needs_owner.*answered/)
+    await patch(LOCAL, { state: 'answered', answer: 'pay it' })
+    expect((await get(LOCAL)).json()).not.toHaveProperty('answers')
+    const turn = `&turn=${chat.liveTurns.mintConsole('finance', 'finance-console')}`
+    expect((await get(as('finance'), turn)).json().answers).toMatchObject([{ id: m.id, by: 'owner', answer: 'pay it' }])
+    expect((await get(as('finance'), turn)).json().answers).toEqual([])
+    expect(messages.answersFor('builder')).toHaveLength(1)
   })
 
   it("another agent's console token marks nothing", async () => {

@@ -23,6 +23,7 @@ import {
   judgeCreation,
   judgeTransition,
   noteOverWeek,
+  plansSnapshotOf,
   weekWords,
   writesFile,
   type JudgeTurn,
@@ -90,6 +91,30 @@ describe('judgeCreation — one source of the rules', () => {
     })
     expect(v).toMatchObject({ ok: false, code: 403, reason: 'cut' })
     if (!v.ok) expect(v.note).toBe("Silos cancelled it: creating work of X's own is stopped — created work after reading outside (WebFetch)")
+  })
+})
+
+describe('plansSnapshotOf', () => {
+  it('an id on two tasks is no key: the second is never read as a change to the first, nor the first as removed', () => {
+    const rec = (tasks: unknown[], partial: string[] = []) => ({
+      kind: 'plan',
+      location: 'folder:/w',
+      record: { id: 'p' },
+      file: '/w/plans/p.plan.json',
+      raw: { tasks },
+      partial,
+    })
+    const s = plansSnapshotOf([
+      rec(
+        [
+          { id: 't1', owner: 'builder' },
+          { id: 't2', owner: 'builder' },
+          { id: 't2', owner: 'finance' },
+        ],
+        ['tasks'],
+      ),
+    ])
+    expect([[...s.tasks.keys()], s.complete]).toEqual([['folder:/w/p/tasks/t1'], false])
   })
 })
 

@@ -24,6 +24,7 @@ import {
   uninstalledAction,
   type SiloGroup,
 } from '../../lib/silo-settings'
+import { whatItIs } from '../../lib/apps'
 import { Tile, TileGrid } from '../Tile'
 import type { SiloAvailable, SiloDescriptor, SiloPulseTerm, SiloUninstalled } from '../../lib/types'
 
@@ -56,6 +57,8 @@ const QUIET_BTN =
 // inside Settings' column — Settings carries the title bar and the nav
 export function SilosPage() {
   const changePage = useStore((s) => s.changePage)
+  // an app is added with its own sheet, here as on Home
+  const setAddingApp = useStore((s) => s.setAddingApp)
   const siloTick = useStore((s) => s.siloTick)
   const [data, setData] = useState<{ silos: SiloDescriptor[]; uninstalled?: SiloUninstalled[]; available?: SiloAvailable[] } | null | 'error'>(null)
   // each active silo's live pulse term — the inventory breathes a little
@@ -159,7 +162,7 @@ export function SilosPage() {
         <div className="mx-auto w-full max-w-[60rem] px-6 pb-16 pt-8 md:px-10">
           <h2 className="font-display text-[19px] leading-tight text-ink">Silos</h2>
           <p className="mt-1 max-w-[62ch] text-[13px] text-ink-2">
-            Install, review and retire the silos of this Silos. The ones in use live on Home, each with its tile.
+            Install, review and uninstall what Silos is built of: apps, ways of working, themes and data views. Each says its state here and opens its page.
           </p>
           <div className="mt-5">{children}</div>
         </div>
@@ -170,9 +173,19 @@ export function SilosPage() {
   if (data === null) return body(<p>Loading…</p>)
   if (data === 'error') return body(<p>The silo registry could not be read.</p>)
   const g = groupSilos(data.silos, data.uninstalled, data.available ?? [])
+  // the apps Silos offers or runs are apps here too, never one of the ways of
+  // working (the Console, part of Silos, stays among what Silos installs)
+  const isApp = (d: SiloDescriptor): boolean => d.part === undefined && (d.doors?.length ?? 0) > 0
+  const apps: SiloGroup = { installed: [], waiting: [], uninstalled: [], available: [] }
+  for (const from of [g.recommended, g.optional, g.yours]) {
+    apps.installed.push(...from.installed.filter(isApp))
+    apps.available.push(...from.available.filter((a) => a.app === true && !a.turnsOn))
+    from.installed = from.installed.filter((d) => !isApp(d))
+    from.available = from.available.filter((a) => a.app !== true || a.turnsOn === true)
+  }
   const failure = (id: string): ReactNode =>
     failed?.id === id ? (
-      <span role="alert" className="mt-1 block text-terracotta">
+      <span role="alert" className="mt-1 block text-terracotta-strong">
         {failed.text}
       </span>
     ) : null
@@ -193,7 +206,10 @@ export function SilosPage() {
         lead={name(d)}
       >
         {termOf(d.id) ? <span className="block text-[14px] text-ink">{termOf(d.id)}</span> : null}
-        <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-2">{installedFacts(d)}</span>
+        {/* an app says what it is: its records are the kernel's bookkeeping */}
+        <span className="mt-0.5 block text-[12.5px] leading-snug text-ink-2">
+          {(isApp(d) || d.part !== undefined) && d.state === 'active' ? whatItIs(name(d), d.description) : installedFacts(d)}
+        </span>
       </Tile>
     )),
     ...x.waiting.map((d) => {
@@ -216,7 +232,7 @@ export function SilosPage() {
                 {busy === d.id ? 'Submitting…' : 'Submit for approval…'}
               </button>
             ) : null}
-            <button type="button" onClick={() => changePage({ kind: 'silo', id: d.id })} className="text-xs text-ink-2 hover:text-terracotta">
+            <button type="button" onClick={() => changePage({ kind: 'silo', id: d.id })} className="text-xs text-ink-2 hover:text-terracotta-strong">
               Open ›
             </button>
           </span>
@@ -224,12 +240,30 @@ export function SilosPage() {
       )
     }),
     ...x.available.map((a) => (
-      <Tile key={a.id} testId={`silo-available-${a.id}`} name={`Not installed${a.version ? ` · ${a.version}` : ''}`} lead={a.name ?? a.id}>
-        {a.description ? <span className="line-clamp-3 block text-[12.5px] leading-snug text-ink-2">{a.description}</span> : null}
+      // an app's number is the recipe's, never shown beside its name
+      <Tile
+        key={a.id}
+        testId={`silo-available-${a.id}`}
+        name={a.app ? 'Not added' : `Not installed${a.version ? ` · ${a.version}` : ''}`}
+        lead={a.name ?? a.id}
+      >
+        {a.description ? (
+          <span title={a.description} className="line-clamp-4 text-[12.5px] leading-snug text-ink-2">
+            {a.app ? whatItIs(a.name ?? a.id, a.description) : a.description}
+          </span>
+        ) : null}
         {failure(a.id)}
         <span className="mt-3 flex">
-          <button type="button" disabled={busy === a.id} onClick={() => void install(a.id)} className={QUIET_BTN}>
-            {busy === a.id ? 'Submitting…' : 'Install…'}
+          <button
+            type="button"
+            disabled={busy === a.id}
+            onClick={() => {
+              if (a.app) setAddingApp(a.id)
+              else void install(a.id)
+            }}
+            className={QUIET_BTN}
+          >
+            {busy === a.id ? 'Submitting…' : a.app && !a.turnsOn ? 'Add…' : 'Install…'}
           </button>
         </span>
       </Tile>
@@ -270,9 +304,17 @@ export function SilosPage() {
       {groupSize(g.recommended) > 0 ? (
         <Group
           title="Recommended"
-          description="Silos installs these for you — tasks, agents that work on their own, and what your conversations leave running. Each can be removed from its page, which says what you would lose."
+          description="Silos installs these for you — the Console, tasks, agents that work on their own, and what your conversations leave running. Each can be uninstalled from its page, which says what you would lose; the Console is only turned off."
         >
           <TileGrid cols={2}>{tiles(g.recommended)}</TileGrid>
+        </Group>
+      ) : null}
+      {groupSize(apps) > 0 ? (
+        <Group
+          title="Apps"
+          description="The apps you can run here. Add one from here or from Home; an added app’s tile opens the page where it can be uninstalled."
+        >
+          <TileGrid cols={2}>{tiles(apps)}</TileGrid>
         </Group>
       ) : null}
       {groupSize(g.optional) > 0 ? (
@@ -306,7 +348,7 @@ export function SilosPage() {
               data-testid="silo-door-text"
             />
             {doorError ? (
-              <p role="alert" className="mt-1 whitespace-pre-line text-[12.5px] text-terracotta" data-testid="silo-door-error">
+              <p role="alert" className="mt-1 whitespace-pre-line text-[12.5px] text-terracotta-strong" data-testid="silo-door-error">
                 {doorError}
               </p>
             ) : null}

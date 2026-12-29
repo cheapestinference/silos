@@ -7,10 +7,12 @@
 // it compiles under both workspaces' settings.
 //
 // `class` is what the inbox's admission table reads (inbox.ts admitsFailure);
+// ('missed': a `once` whose only slot went by without a run — the inbox makes it
+// from the skip's own reason, never from an error.)
 // `text` reads after «failed — » («Nightly sweep failed — the API rejected
 // the request (400)»); failureSentence is the same words standing alone.
 
-export type RunFailureClass = 'config' | 'rejected' | 'limit' | 'timeout' | 'restart' | 'too_long' | 'command' | 'other'
+export type RunFailureClass = 'config' | 'rejected' | 'limit' | 'timeout' | 'restart' | 'too_long' | 'command' | 'missed' | 'other'
 export interface RunFailure {
   class: RunFailureClass
   text: string

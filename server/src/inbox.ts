@@ -44,7 +44,7 @@
 // (needs-you-acks.ts) remembers key → version, and a changed row (a new run
 // id, a newer status, another day) comes back on its own.
 import type { QuietFact } from './quiet-turns.js'
-import type { Automation, Run } from './automations-types.js'
+import { ownerPaused, type Automation, type Run } from './automations-types.js'
 import type { NeedsYouItem, EscalatedNeedsYou, MessageNeedsYou, SiloNeedsYou } from './needs-you.js'
 import type { AckKind } from './needs-you-acks.js'
 import { runFailure, type RunFailure } from './run-failure.js'
@@ -151,8 +151,9 @@ export type InboxRow = RowBase &
     // A1b — a usage limit belongs to the ACCOUNT, not to the automation: every
     // automation whose newest failure is that account's limit, in ONE row
     | { kind: 'accountLimit'; provider: string; account: string; window: AccountWindow | null; automations: InboxAutomationRef[]; agentIds: string[] }
-    // A3c — a waiting_reset whose retry time passed two ticks ago with no newer run
-    | { kind: 'missedRetry'; agentId: string; automation: InboxAutomationRef; runId: string; dueAt: string }
+    // A3c — a waiting_reset whose retry time passed: two ticks ago and nothing
+    // took it up, or `held` by the automation's pause
+    | { kind: 'missedRetry'; agentId: string; automation: InboxAutomationRef; runId: string; dueAt: string; held?: true }
     // messages from one sender its recipient has not
     // read past its next chance to read them — one row per recipient·sender;
     // `why`: what kept its heartbeat from looking (an agent with one)
@@ -206,13 +207,15 @@ export type InboxRow = RowBase &
     | { kind: 'waitsOnRelay'; task: { key: string; ref: string; title: string; owner: string }; on: string; action: string; agentIds: string[] }
     // (A1.7) closed plans (plans/closed/) still holding open tasks — ONE routine row
     | { kind: 'closedPlansOpen'; count: number; plans: Array<{ key: string; title: string; folder: string | null; file: string; open: number }> }
-    // (A1.8) a plan's tasks the reader could not build — one `due` row per plan
+    // (A1.8) a plan's tasks the reader could not build — one `due` row per plan;
+    // `whole`: the file itself can't be read (count 0: nobody knows its tasks)
     | {
         kind: 'tasksUnreadable'
         plan: { key: string; id: string; title: string; folder: string | null; file: string }
         count: number
         reason: string
         first?: string
+        whole?: true
       }
     // an agent's own starts (task wakes, runs of its own
     // automations — never its heartbeat) at its day's
@@ -269,7 +272,11 @@ export type InboxRow = RowBase &
     // Create wires them; Settings › Engines is the door) and Silos never
     // re-adds them by itself — this row is the honest state meanwhile.
     | { kind: 'engineUnwired'; engine: string; agentIds: string[] }
+    // what the trash's 30-day purge could not remove (trash-purge.ts
+    // trashLeftovers): only the owner can, by hand — one row, every path
+    | { kind: 'trashLeftovers'; paths: string[] }
     | { kind: 'silosUpdate'; installed: string; latest: string; installKind: string; how: string }
+    | { kind: 'engineUpdate'; harness: string; engine: string; installed: string; latest: string }
     // the seal: a control file changed outside Silos, a
     // credential rotated, a plugin path set aside or edited, an engine config
     // changed. `seal` is the row as the seal keeps it (its id is what the
@@ -318,8 +325,12 @@ function scheduledAgain(a: Pick<Automation, 'trigger' | 'nextRunAt'>): boolean {
 //                                      resident rotates a too-long thread on its own)
 //   interrupted by a Silos restart     never on its own (the next dispatch resumes it) —
 //                                      but it counts toward «2 in a row»
-// `waiting_reset` is not a failure at all (it heals itself) — see missedRetryRow.
-export function admitsFailure(failure: RunFailure, streak: number, a: Pick<Automation, 'trigger' | 'nextRunAt'>): boolean {
+// `waiting_reset` is not a failure at all (it heals itself) — see retryRow.
+//
+// A spent `once` is past weather: nothing will run it again, so any failure
+// of it enters at once.
+export function admitsFailure(failure: RunFailure, streak: number, a: Pick<Automation, 'trigger' | 'nextRunAt' | 'spent'>): boolean {
+  if (a.spent) return true
   switch (failure.class) {
     case 'restart':
       return false
@@ -338,10 +349,29 @@ function timesWord(n: number): string {
 }
 
 // `runs`: the automation's run history, newest first (a handful is enough).
-// Null = no row: the automation is paused (the owner silenced it), its newest
-// run is fine or still on its way, or the failure's class waits for a second.
+// Null = no row: the automation is paused (the owner silenced it — a spent
+// `once` is not that), its newest run is fine or still on its way, or the
+// failure's class waits for a second.
 export function failedRunRow(a: Automation, runs: readonly Run[], agentName: string): InboxRow | null {
-  if (a.paused) return null
+  if (ownerPaused(a)) return null
+  const last = runs.find((r) => r.status !== 'skipped' || r.slotLost)
+  if (last?.slotLost) {
+    const text = last.reason ?? 'its moment passed'
+    return {
+      kind: 'failedRun',
+      key: `failed-run:${a.id}`,
+      urgency: 'due',
+      at: Date.parse(last.at) || 0,
+      agentId: a.agentId,
+      automation: { id: a.id, name: a.name, agentId: a.agentId },
+      runId: last.id,
+      failure: { class: 'missed', text },
+      streak: 1,
+      voice: `${a.name} didn't run — ${text} · ${agentName}`,
+      clears: 'a newer run of it ends well, or it is deleted',
+      ack: { kind: 'run', key: a.id, version: last.id },
+    }
+  }
   const head = runs.find((r) => r.status !== 'skipped')
   // a run the owner stopped is their own answer, not a failure to tell them
   if (!head || head.status !== 'failed' || head.command?.stopped) return null
@@ -442,7 +472,7 @@ export function accountLimitRows(
   for (const it of items) byProvider.set(it.provider, [...(byProvider.get(it.provider) ?? []), it])
   for (const [provider, group] of byProvider) {
     const failing = group.flatMap((it) => {
-      if (it.automation.paused) return []
+      if (ownerPaused(it.automation)) return []
       const head = it.runs.find((r) => r.status !== 'skipped')
       if (!head || head.status !== 'failed' || runFailure(head.error, head).class !== 'limit') return []
       const { newest, streak } = failureStreak(it.runs)
@@ -505,28 +535,42 @@ function hhmm(ms: number): string {
 }
 
 // A `waiting_reset` run is the resident's promise to retry at its reset
-// (resident.ts retryWaitingReset, fired once `nextRunAt` passes). When that
-// moment is more than two ticks behind us and it is still the newest run,
-// SILOS failed: the retry didn't happen. A paused automation never retries
-// (the owner paused it) — no row.
-export function missedRetryRow(a: Automation, latest: Run | null, now: number, agentName: string, tickMs = RESIDENT_TICK_MS): InboxRow | null {
-  if (a.paused || !latest || latest.status !== 'waiting_reset') return null
-  const times = [latest.resetsAt, a.nextRunAt].map((s) => (s ? Date.parse(s) : NaN)).filter((n) => !Number.isNaN(n))
-  if (times.length === 0) return null
-  const due = Math.max(...times)
-  if (now - due <= 2 * tickMs) return null
+// (resident/schedule.ts retryWaiting: the run itself drives it). `waiting`:
+// the automation's runs still waiting (AutomationsStore.waitingRuns).
+//   paused       the pause wins, and once the retry's time has come the row
+//                says it is held — the owner resumes it, runs it or leaves it
+//   not paused   more than two ticks past its time and nothing took it up:
+//                SILOS failed. Runs of one automation go one at a time, so the
+//                wait counts from the end of its last run, and none is late
+//                while another is on its way (`last`: its newest run)
+export function retryRow(a: Automation, waiting: readonly Run[], last: Run | null, now: number, agentName: string, tickMs = RESIDENT_TICK_MS): InboxRow | null {
+  const held = ownerPaused(a)
+  if (!held && last && (last.status === 'running' || last.status === 'queued' || last.status === 'waiting_approval')) return null
+  const freeAt = held || !last ? 0 : Date.parse(last.endedAt ?? '') || 0
+  const late = waiting
+    .map((run) => ({ run, due: Date.parse(run.retryAt ?? run.resetsAt ?? '') }))
+    .filter((x) => !Number.isNaN(x.due) && (held ? now >= x.due : now - Math.max(x.due, freeAt) > 2 * tickMs))
+    .sort((x, y) => x.due - y.due)
+  const first = late[0]
+  if (!first) return null
+  // Seen names the newest late one: another retry that comes due shows again
+  const newest = late[late.length - 1]!.run
+  const more = late.length > 1 ? ` (and ${late.length - 1} more)` : ''
   return {
     kind: 'missedRetry',
     key: `missed-retry:${a.id}`,
     urgency: 'due',
-    at: due,
+    at: first.due,
     agentId: a.agentId,
     automation: { id: a.id, name: a.name, agentId: a.agentId },
-    runId: latest.id,
-    dueAt: new Date(due).toISOString(),
-    voice: `${a.name} was due to retry at ${hhmm(due)} and didn't · ${agentName}`,
-    clears: 'any newer run of it',
-    ack: { kind: 'run', key: a.id, version: latest.id },
+    runId: first.run.id,
+    dueAt: new Date(first.due).toISOString(),
+    ...(held ? { held: true as const } : {}),
+    voice: held
+      ? `${a.name} is paused — its retry of ${hhmm(first.due)} is held${more} · ${agentName}`
+      : `${a.name} was due to retry at ${hhmm(first.due)} and didn't${more} · ${agentName}`,
+    clears: held ? 'it is resumed, run or deleted' : 'its retry runs',
+    ack: { kind: 'retry', key: a.id, version: held ? `held.${newest.id}` : newest.id },
   }
 }
 
@@ -900,6 +944,9 @@ export function closedPlansOpenRow(
 // build: they are in no list, no flow, no wake — one `due` row per plan,
 // «N tasks in <plan> can't be read», with the reason of the first, its door
 // the plan. The reader keeps what it accepts; the row only says it.
+// `closed`: a file under plans/closed/ — it may share its key with an open
+// plan of the same name, so its row's key says it. `whole`: the file can't be
+// read at all (not JSON, not a plan, a link…) — the same row, with that why.
 export function tasksUnreadableRows(
   plans: ReadonlyArray<{
     key: string
@@ -907,21 +954,33 @@ export function tasksUnreadableRows(
     title: string
     folder: string | null
     file: string
+    closed?: true
+    whole?: string
     tasks: ReadonlyArray<{ id: string | null; reason: string }>
   }>,
   now: number,
 ): InboxRow[] {
   const out: InboxRow[] = []
   for (const p of plans) {
+    const base = { kind: 'tasksUnreadable' as const, key: `tasks-unreadable:${p.closed ? 'closed:' : ''}${p.key}`, urgency: 'due' as const, at: now }
+    if (p.whole !== undefined) {
+      out.push({
+        ...base,
+        plan: { key: p.key, id: p.id, title: p.title, folder: p.folder, file: p.file },
+        count: 0,
+        reason: p.whole,
+        whole: true,
+        voice: `${p.title} can't be read — ${p.whole}`,
+        clears: 'the plan file is fixed, or it is gone',
+      })
+      continue
+    }
     if (p.tasks.length === 0) continue
     const n = p.tasks.length
     const first = p.tasks[0]!
     const name = p.title.trim() !== '' ? p.title : p.id
     out.push({
-      kind: 'tasksUnreadable',
-      key: `tasks-unreadable:${p.key}`,
-      urgency: 'due',
-      at: now,
+      ...base,
       plan: { key: p.key, id: p.id, title: name, folder: p.folder, file: p.file },
       count: n,
       reason: first.reason,
@@ -1068,6 +1127,23 @@ export function projectsFolderFileRow(f: { path: string; projectsFolder: string;
     projects: [...f.projects],
     voice: `${f.path} sits in the Projects folder — every project in it loads it`,
     clears: 'the file leaves the Projects folder',
+  }
+}
+
+// what the disk refused to let the trash's purge remove: ONE routine row
+// (nothing stops for it) with the paths, read from the disk at each compose —
+// it leaves when they do, never by a Seen: nobody else would say it again.
+export function trashLeftoversRow(paths: readonly string[], now: number): InboxRow | null {
+  if (paths.length === 0) return null
+  const n = paths.length
+  return {
+    kind: 'trashLeftovers',
+    key: 'trash-leftovers',
+    urgency: 'routine',
+    at: now,
+    paths: [...paths],
+    voice: `Silos could not empty ${n === 1 ? 'one item' : `${n} items`} from its trash — remove ${n === 1 ? 'it' : 'them'} by hand: ${paths[0]!}${n > 1 ? ` and ${n - 1} more` : ''}`,
+    clears: n === 1 ? 'the path is gone' : 'the paths are gone',
   }
 }
 
@@ -1266,6 +1342,24 @@ export function silosUpdateRow(
     how: u.how,
     voice: `Silos ${u.latest} is out (this is ${u.installed}) — ${u.how}`,
     clears: 'this install is updated',
+  }
+}
+
+// A newer published engine whose upgrade switch is manual (harness.ts
+// updates()): one routine row per engine, door Settings › Engines. Auto and
+// pinned raise none — the engine takes it itself, or the owner said no.
+export function engineUpdateRow(u: { harness: string; name: string; installed: string; latest: string }, now: number): InboxRow {
+  return {
+    kind: 'engineUpdate',
+    key: `engine-update:${u.harness}:${u.latest}`,
+    urgency: 'routine',
+    at: now,
+    harness: u.harness,
+    engine: u.name,
+    installed: u.installed,
+    latest: u.latest,
+    voice: `${u.name} ${u.latest} is out (this is ${u.installed})`,
+    clears: 'the engine is updated, or its switch is auto or pinned (Settings › Engines)',
   }
 }
 

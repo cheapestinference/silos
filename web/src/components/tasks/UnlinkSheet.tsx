@@ -95,7 +95,7 @@ export function UnlinkSheet({
               aria-checked={state === c.state}
               data-testid={`unlink-as-${c.state}`}
               onClick={() => setState(c.state)}
-              className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors duration-150 ${state === c.state ? 'bg-terracotta-soft font-medium text-terracotta' : 'border border-line text-ink-2 hover:border-ink-3 hover:text-ink'}`}
+              className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors duration-150 ${state === c.state ? 'bg-terracotta-soft font-medium text-terracotta-strong' : 'border border-line text-ink-2 hover:border-ink-3 hover:text-ink'}`}
             >
               {c.words}
             </button>
@@ -144,7 +144,7 @@ export function UnlinkSheet({
         </div>
       ) : null}
       {err ? (
-        <p role="alert" className="text-[12px] text-terracotta">
+        <p role="alert" className="text-[12px] text-terracotta-strong">
           {err}
         </p>
       ) : null}
@@ -153,7 +153,7 @@ export function UnlinkSheet({
           type="submit"
           disabled={busy}
           data-testid="unlink-confirm"
-          className="rounded-full border border-line px-3 py-1 text-[12px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta disabled:opacity-50"
+          className="rounded-full border border-line px-3 py-1 text-[12px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta-strong disabled:opacity-50"
         >
           {busy ? 'Unlinking…' : choose ? `Unlink — leave it ${RELEASE_CHOICES.find((c) => c.state === state)!.words}` : 'Unlink'}
         </button>

@@ -9,16 +9,17 @@ import type { ConvPrefs } from '../lib/types'
 import { applyPatch } from '../lib/cockpit'
 import type { State } from './state'
 import { sessionBelongsToAgent } from './helpers'
+import { draftKeyOf, viewKeyOf } from './selectors'
 import type { ChatEngine } from './engine'
 
 export type ChatSlice = Pick<
   State,
   | 'active'
-  | 'execOut'
+  | 'execOuts'
   | 'error'
   | 'errorAction'
   | 'reportOnly'
-  | 'failedDraft'
+  | 'failedDrafts'
   | 'composerSeed'
   | 'queue'
   | 'userTextPersisted'
@@ -27,6 +28,7 @@ export type ChatSlice = Pick<
   | 'receipts'
   | 'memoryMode'
   | 'composerFocusRequest'
+  | 'focusConversation'
   | 'slashCommandsBySession'
   | 'memorySaved'
   | 'drafts'
@@ -49,14 +51,14 @@ export type ChatSlice = Pick<
 export const createChatSlice =
   (engine: ChatEngine): StateCreator<State, [], [], ChatSlice> =>
   (set, get) => {
-    const { sendTo, interruptedTurns } = engine
+    const { sendTo, runCommand, noteBirth, isPosting, drainNext, interruptedTurns } = engine
     return {
       active: null,
-      execOut: null,
+      execOuts: {},
       error: null,
       errorAction: null,
       reportOnly: null,
-      failedDraft: null,
+      failedDrafts: {},
       composerSeed: null,
       queue: [],
       userTextPersisted: false,
@@ -65,6 +67,7 @@ export const createChatSlice =
       receipts: {},
       memoryMode: null,
       composerFocusRequest: 0,
+      focusConversation: null,
       slashCommandsBySession: {},
       memorySaved: null,
       drafts: {},
@@ -75,15 +78,21 @@ export const createChatSlice =
       async send(text, memory) {
         const { selectedAgentId } = get()
         if (!selectedAgentId) return
+        // the destination is what is open NOW; everything below that waits
+        // (a command, the memory read, the steer, the POST) answers to it
+        const target = viewKeyOf(get())
 
         if (text.startsWith('!')) {
-          const execOut = await api.exec(selectedAgentId, text.slice(1))
-          set({ execOut })
+          await runCommand(selectedAgentId, text.slice(1), target)
           return
         }
 
-        const { selected, agents, chosenProject } = get()
-        const session = selected && sessionBelongsToAgent(selected, selectedAgentId, agents) ? selected : null
+        const { selected, agents, chosenProject, active } = get()
+        // a conversation just born is the running turn's before the overview lists it
+        const session =
+          selected && (sessionBelongsToAgent(selected, selectedAgentId, agents) || (active?.agentId === selectedAgentId && active.sessionKey === target))
+            ? selected
+            : null
 
         // cwd only travels in the body when the destination is a NEW master
         // chat (no session) with a project already chosen — a normal agent,
@@ -99,6 +108,11 @@ export const createChatSlice =
         const turnOverridesToSend: ConvPrefs = session ? { ...turnOverrides } : { ...pendingConvPrefs, ...turnOverrides }
         const overrides = Object.keys(turnOverridesToSend).length > 0 ? turnOverridesToSend : undefined
         if (Object.keys(turnOverrides).length > 0) set({ turnOverrides: {} })
+
+        // the destination's prefs, read before anything waits — see QueueItem
+        const convPrefs = session ? { ...get().convPrefs } : Object.keys(pendingConvPrefs).length > 0 ? { ...pendingConvPrefs } : undefined
+
+        if (!session) noteBirth(target, { ...(convPrefs !== undefined ? { convPrefs } : {}), ...(cwd !== undefined ? { cwd } : {}) })
 
         // naming at birth: the typed title travels on the FIRST send of a new
         // chat (no session) and is consumed here — whether it goes out
@@ -143,7 +157,8 @@ export const createChatSlice =
             return
           }
         }
-        if (get().active?.status === 'streaming') {
+        // A POST still on its way counts: its turn is about to be that one.
+        if (get().active?.status === 'streaming' || isPosting()) {
           // queuing a message that starts a new chat (no session) also jumps
           // to 'chat' — the user watches the queue drain, same as if the send
           // had been direct (not queued).
@@ -157,12 +172,12 @@ export const createChatSlice =
                 ...(cwd !== undefined ? { cwd } : {}),
                 ...(memory ? { memoryPath: memory.path } : {}),
                 ...(overrides !== undefined ? { overrides } : {}),
-                // a snapshot of the destination's prefs — see QueueItem
-                ...(session ? { convPrefs: { ...get().convPrefs } } : {}),
+                ...(convPrefs !== undefined ? { convPrefs } : {}),
+                ...(session ? {} : { target }),
                 ...(title !== undefined ? { title } : {}),
               },
             ],
-            ...(session ? {} : { mobileView: 'chat' }),
+            ...(session || viewKeyOf(s) !== target ? {} : { mobileView: 'chat' as const }),
           }))
           return
         }
@@ -171,20 +186,29 @@ export const createChatSlice =
         // level-jump as openSession — it goes straight to the chat column. If
         // a session was already open (`session` non-null), it was already in
         // 'chat' since it was opened.
-        if (!session) set({ mobileView: 'chat' })
+        if (!session && viewKeyOf(get()) === target) set({ mobileView: 'chat' })
 
-        await sendTo(
+        const sent = await sendTo(
           {
             agentId: selectedAgentId,
             session,
             cwd,
             ...(overrides !== undefined ? { overrides } : {}),
-            ...(session ? { convPrefs: { ...get().convPrefs } } : {}),
+            ...(convPrefs !== undefined ? { convPrefs } : {}),
             ...(title !== undefined ? { title } : {}),
+            target,
           },
           outText,
           memory?.path,
         )
+        if (!sent) {
+          // don't lose the message: it goes back to the composer of the
+          // conversation it was written in, and to no other
+          const key = draftKeyOf(selected, selectedAgentId)
+          set((s) => ({ failedDrafts: { ...s.failedDrafts, [key]: outText } }))
+          // what queued behind this POST has no turn's end to wait for
+          void drainNext(target)
+        }
       },
 
       setConversationPref(patch) {
@@ -213,6 +237,12 @@ export const createChatSlice =
         set((s) => ({ convPrefs: applyPatch(s.convPrefs, patch) }))
         try {
           const r = await api.conversationPrefs.patchApplied(selected.folder, selected.id, patch)
+          // the alert follows the pick, in the server's own words
+          set((s) =>
+            s.detail && s.detail.meta.folder === selected.folder && s.detail.meta.id === selected.id
+              ? { detail: { ...s.detail, lostChoice: r.lostChoice ?? null } }
+              : {},
+          )
           return r.applied
         } catch (e) {
           console.warn('failed to save the conversation preference:', e)

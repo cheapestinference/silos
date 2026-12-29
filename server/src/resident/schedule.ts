@@ -4,22 +4,32 @@
 // watch heartbeat (a cheap check, no LLM, that only fires a run when its
 // runWhen matches). Moved verbatim from resident.ts; Resident's tick calls it.
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { stat } from 'node:fs/promises'
 import { nextRun } from '../cron.js'
 import type { Automation, Run, WatchTrigger, WatchCheck, CronTrigger, OnceTrigger, PeriodTrigger } from '../automations-types.js'
+import { ownerPaused } from '../automations-types.js'
 import { isHeartbeat } from '../heartbeat.js'
 import { nextSlot } from '../period.js'
-import { SIX_HOURS_MS, RESTART_INTERRUPTED, CRASH_LOOP_CAP, WATCH_PROMPT_CAP } from './constants.js'
-import { defaultExecFn, type CheckResult } from './helpers.js'
+import { SIX_HOURS_MS, RESTART_INTERRUPTED, CRASH_LOOP_CAP, WATCH_PROMPT_CAP, CHECK_COMMAND_DEADLINE_MS } from './constants.js'
+import { defaultExecFn, readCapped, type CheckResult } from './helpers.js'
 import { REARM_CAUSE } from './heartbeat.js'
 import { ResidentPart, type ResidentCore } from './core.js'
-import { guardedFetch } from '../net-guard.js'
+import { guardedFetch, FETCH_DEADLINE_MS, FETCH_MAX_BYTES } from '../net-guard.js'
 import type { RunEngine } from './runs.js'
+
+// why a check ends when the resident stops: nothing is recorded or fired
+const STOPPED = new Error('the server stopped')
+// …nor when its automation stopped being the one it was started for
+const SUPERSEDED = new Error('the automation changed')
 
 export class Schedule extends ResidentPart {
   private fetchFn: typeof fetch
   private guardedFetchFn: NonNullable<ResidentCore['deps']['guardedFetchFn']>
-  private execFn: (command: string, cwd: string) => Promise<{ stdout: string; code: number }>
+  private execFn: NonNullable<ResidentCore['deps']['execFn']>
+  // the check in flight of each watch, by automation id, and the trigger it
+  // was started for: never two at once for one definition
+  private checks = new Map<string, { ctl: AbortController; trig: WatchTrigger }>()
 
   constructor(
     core: ResidentCore,
@@ -32,7 +42,10 @@ export class Schedule extends ResidentPart {
     this.execFn = deps.execFn ?? defaultExecFn
   }
 
-  private executeRun(a: Automation, opts?: { promptOverride?: string; cause?: string; onDispatch?: () => void }): Promise<boolean> {
+  private executeRun(
+    a: Automation,
+    opts?: { promptOverride?: string; cause?: string; onDispatch?: () => void; retryOf?: string; chain?: string[] },
+  ): Promise<boolean> {
     return this.runs.executeRun(a, opts)
   }
 
@@ -80,6 +93,9 @@ export class Schedule extends ResidentPart {
       const beat = this.deps.store.get(id)
       if (beat && isHeartbeat(beat)) continue
       if (streak < CRASH_LOOP_CAP) {
+        // a retry cut mid-turn: the run it took up waits again, so its
+        // payload (and the go it already had) is not lost with it
+        if (head) this.core.waitAgain(id, head.id)
         // chat-init had happened: the session exists and holds what the
         // cut run did — the next dispatch continues it (see
         // resumeAfterRestart). The row may have been closed by THIS boot
@@ -95,8 +111,13 @@ export class Schedule extends ResidentPart {
       // normally — this caps the tight boot→relaunch→crash loop, it is
       // not a kill switch; Run now (the owner's gesture) always works.
       const a = this.deps.store.get(id)
-      if (!a || a.paused) continue
+      if (!a || a.paused || this.core.archivedWhy(a) !== null) continue
       if (!a.nextRunAt || new Date(a.nextRunAt) > this.now()) continue
+      // a `once` has no next one: its slot ends here, and the owner is told
+      if (a.trigger.kind === 'once') {
+        this.core.loseSlot(a, `interrupted by server restarts ${streak} times in a row — it won't start again by itself; Run now always works`)
+        continue
+      }
       this.recordSkippedRun(
         a,
         `interrupted by server restarts ${streak} times in a row — skipping the catch-up run; the next scheduled one goes ahead, and Run now always works`,
@@ -104,7 +125,6 @@ export class Schedule extends ResidentPart {
       if (a.trigger.kind === 'cron') this.setNextRunAt(a, (a.trigger as CronTrigger).expr, this.now())
       else if (a.trigger.kind === 'watch') this.setNextRunAt(a, (a.trigger as WatchTrigger).every, this.now())
       else if (a.trigger.kind === 'period') this.setNextSlot(a, this.now())
-      else this.deps.store.update(a.id, { nextRunAt: undefined })
     }
   }
 
@@ -118,7 +138,9 @@ export class Schedule extends ResidentPart {
       // and suspenders: a broken automation must never stop the others
       // from starting.
       try {
-        if (a.paused) continue
+        if (a.paused || this.core.archivedWhy(a) !== null) continue
+        // a run waiting for its reset IS the pending run: nothing was missed
+        if (!isHeartbeat(a) && this.deps.store.waitingRuns(a.id).length > 0) continue
         if (a.trigger.kind === 'cron' || a.trigger.kind === 'watch') {
           const expr = a.trigger.kind === 'cron' ? (a.trigger as CronTrigger).expr : (a.trigger as WatchTrigger).every
           if (!a.nextRunAt) {
@@ -152,11 +174,14 @@ export class Schedule extends ResidentPart {
             this.deps.store.update(a.id, { nextRunAt: trig.at })
             continue
           }
+          // missed = the slot never produced a run. One that did goes on
+          // from that run: ended → spent; cut by a restart, held by a skip
+          // or waiting for the owner's go → still its own
+          if (this.core.settleOnce(a.id) || this.core.slotRuns(a).length > 0) continue
           const due = new Date(trig.at)
           if (due > now) continue
           if (now.getTime() - due.getTime() < SIX_HOURS_MS) continue
-          this.recordSkippedRun(a, 'missed the scheduled run (more than 6h)')
-          this.deps.store.update(a.id, { paused: true, nextRunAt: undefined })
+          this.core.loseSlot(a, 'missed the scheduled run (more than 6h)')
         }
       } catch (err) {
         console.error(`resident: checkMissedOnStart failed for automation ${a.id}:`, err)
@@ -188,37 +213,52 @@ export class Schedule extends ResidentPart {
     this.deps.store.update(a.id, { nextRunAt: new Date(next).toISOString() })
   }
 
-  // A retry of a waiting_reset now dispatches through the same
-  // post-processing as a normal trigger, based on trigger.kind (pause the
-  // once / reschedule cron-watch), and only if the retry itself didn't
-  // fall back into waiting_reset again (in which case runNow already left
-  // nextRunAt pointing at the new resetsAt, untouched). It reuses the
-  // effective promptOverride persisted on the Run (the webhook payload,
-  // the watch fingerprint) — previously the retry lost that context and
-  // retried with the automation's base prompt, silently running the wrong task.
-  async retryWaitingReset(a: Automation, promptOverride: string | undefined, now: Date, cause?: string): Promise<void> {
-    // the cause rides along: a rate-limited message run still reads
-    // "woken by" on its retry
+  /** `a` belongs to an archived agent: nothing fires. A recurring clock goes
+   *  on past the slots that pass, unsaid, so a restored agent starts at its
+   *  next one, never with a backlog. What has a single go — a `once`'s slot, a
+   *  run waiting for its reset — stays due. */
+  passArchived(a: Automation, now: Date): void {
+    if (a.paused || !a.nextRunAt || new Date(a.nextRunAt) > now || this.deps.store.waitingRuns(a.id).length > 0) return
+    if (a.trigger.kind === 'cron') this.setNextRunAt(a, a.trigger.expr, now)
+    else if (a.trigger.kind === 'watch') this.setNextRunAt(a, a.trigger.every, now)
+    else if (a.trigger.kind === 'period') this.setNextSlot(a, now)
+  }
+
+  /** The waiting runs of `a` drive their own retries, each with its own
+   *  payload — whatever ran after them, and whether or not `a` is spent. Only
+   *  a pause holds them (inbox.ts retryRow says so). One per tick, oldest
+   *  first. True while any waits: it is the pending run, so the clock of `a`
+   *  does not fire beside it. A heartbeat never waits for a reset. */
+  retryWaiting(a: Automation, now: Date): boolean {
+    if (isHeartbeat(a)) return false
+    const waiting = this.deps.store.waitingRuns(a.id)
+    if (waiting.length === 0) return false
+    if (ownerPaused(a)) return true
+    const due = waiting.find((r) => !(Date.parse(r.retryAt ?? r.resetsAt ?? '') > now.getTime()))
+    if (due) this.track(this.retryWaitingReset(a, due, now))
+    return true
+  }
+
+  // The retry carries the run's effective promptOverride (the webhook
+  // payload, the watch fingerprint) and its cause, then reschedules the clock
+  // as a normal fire would — a `once` is settled by its run (settleOnce).
+  private async retryWaitingReset(a: Automation, waiting: Run, now: Date): Promise<void> {
     // a period moves on when its retry STARTS, never when it ends
     const onDispatch = a.trigger.kind === 'period' ? { onDispatch: () => this.setNextSlot(this.deps.store.get(a.id) ?? a, now) } : {}
-    const executed = await this.executeRun(a, { promptOverride, ...(cause !== undefined ? { cause } : {}), ...onDispatch })
-    // If executeRun was a no-op (the `running` lock — another run of THIS
-    // SAME automation was still in flight when this retry was dispatched),
-    // there was NO real retry — don't touch paused/nextRunAt. The
-    // in-flight run will reach its own terminal state on its own (and, if
-    // it falls into waiting_reset again, will leave its own
-    // nextRunAt=resetsAt untouched) — touching state here over a no-op is
-    // exactly the bug this guards against (see runOnceScheduled below, same pattern).
+    const executed = await this.executeRun(a, {
+      retryOf: waiting.id,
+      ...(waiting.promptOverride !== undefined ? { promptOverride: waiting.promptOverride } : {}),
+      ...(waiting.cause !== undefined ? { cause: waiting.cause } : {}),
+      ...(waiting.chain ? { chain: waiting.chain } : {}),
+      ...onDispatch,
+    })
+    // a no-op (a run in flight, no room, a skip's cause): it still waits
     if (!executed) return
-    if (this.deps.store.latestRun(a.id)?.status === 'waiting_reset') return
-    const fresh = this.deps.store.get(a.id) ?? a
-    if (a.trigger.kind === 'once') {
-      this.deps.store.update(a.id, { paused: true, nextRunAt: undefined })
-    } else if (a.trigger.kind === 'cron') {
-      this.setNextRunAt(fresh, (a.trigger as CronTrigger).expr, now)
-    } else if (a.trigger.kind === 'watch') {
-      this.setNextRunAt(fresh, (a.trigger as WatchTrigger).every, now)
-    }
+    const fresh = this.deps.store.get(a.id)
+    if (!fresh || this.deps.store.waitingRuns(a.id).length > 0) return
+    if (fresh.trigger.kind === 'cron') this.setNextRunAt(fresh, fresh.trigger.expr, now)
+    else if (fresh.trigger.kind === 'watch') this.setNextRunAt(fresh, fresh.trigger.every, now)
+    else if (fresh.trigger.kind !== 'once' && fresh.trigger.kind !== 'period') this.deps.store.update(a.id, { nextRunAt: undefined })
   }
 
   // a heartbeat's re-armed think (resident/heartbeat.ts rearm): a
@@ -248,7 +288,7 @@ export class Schedule extends ResidentPart {
     if (!executed) return
     // if the run ended in waiting_reset, runNow() ALREADY left nextRunAt
     // pointing at the exact resetsAt (keepAlive) — don't overwrite it with the normal cadence.
-    if (this.deps.store.latestRun(a.id)?.status === 'waiting_reset') return
+    if (this.deps.store.waitingRuns(a.id).length > 0) return
     this.setNextRunAt(this.deps.store.get(a.id) ?? a, expr, now)
   }
 
@@ -274,33 +314,10 @@ export class Schedule extends ResidentPart {
       return
     }
     if (new Date(a.nextRunAt) > now) return
-    this.track(this.runOnceScheduled(a))
-  }
-
-  private async runOnceScheduled(a: Automation): Promise<void> {
-    const executed = await this.executeRun(a)
-    // A `once` in flight (lasts minutes, normal with an LLM) still has an
-    // overdue nextRunAt — nothing clears it when the run STARTS. Every
-    // +30s tick in the meantime goes through fireOnceIfDue →
-    // runOnceScheduled again, and executeRun is a no-op (the `running`
-    // lock) having done NOTHING. Without this guard, the post-processing
-    // below would run anyway over that no-op and pause the automation
-    // mid-real-run — if that real run ended in waiting_reset, it would
-    // stay paused:true forever (the tick skips paused ones) and the retry
-    // would NEVER arrive: the "once" task would die silently. Only the
-    // DISPATCH that actually executed something (dispatched to runNow,
-    // recorded a waiting_approval, or recorded a skipped due to budget)
-    // gets to decide the automation's final fate.
-    if (!executed) return
-    // Same guard as runCronScheduled/runWatchScheduled — if the run ended
-    // in waiting_reset (rate limit + keepAlive), runNow() already left
-    // nextRunAt pointing at the exact resetsAt for the tick's retry
-    // (retryWaitingReset). Pausing unconditionally here would overwrite it
-    // with paused:true/nextRunAt:undefined a microtask later: the owner's
-    // scheduled task would NEVER run. We only pause once the run genuinely
-    // finished (any other status).
-    if (this.deps.store.latestRun(a.id)?.status === 'waiting_reset') return
-    this.deps.store.update(a.id, { paused: true, nextRunAt: undefined })
+    if (this.core.settleOnce(a.id)) return
+    // its run settles it (settleOnce, before the run's lock is released): a
+    // tick while it is in flight, a skip or a wait decides nothing here
+    this.track(this.executeRun(a))
   }
 
   fireWatchIfDue(a: Automation, now: Date): void {
@@ -313,6 +330,7 @@ export class Schedule extends ResidentPart {
     // its engine refused: the check waits too — run now it would spend the
     // change it saw on a run that can't happen; due, it runs once when ok
     if (this.runs.engineHeld(a) !== null) return
+    if (this.checks.has(a.id)) return // still in flight: it reschedules when it ends
     this.track(this.runWatchScheduled(a, trig, now))
   }
 
@@ -321,26 +339,82 @@ export class Schedule extends ResidentPart {
     // HEARTBEAT (cheap, no LLM, no `running` lock of its own) — not the
     // result of the LLM run the check might trigger downstream
     // (runWatchCheck → executeRun, conditional on `fires`). The check
-    // itself has no notion of "in flight": it must re-evaluate on every
-    // normal cadence even while a previous run is still going (executeRun
-    // will simply no-op if needed). With no `paused` involved (watch never
-    // pauses), no permanent lockout is possible here — deliberately
-    // without runOnceScheduled's `executed` guard.
-    await this.runWatchCheck(a, trig)
+    // re-evaluates on every normal cadence even while a previous RUN is
+    // still going (executeRun will simply no-op if needed) — deliberately
+    // without runCronScheduled's `executed` guard. Only another CHECK of the
+    // same automation holds it (`checks`, fireWatchIfDue).
+    if (!(await this.runWatchCheck(a, trig))) return
     // Same criterion as runCronScheduled: if the run the watch triggered
     // ended in waiting_reset, its nextRunAt (=resetsAt) is already set correctly.
-    if (this.deps.store.latestRun(a.id)?.status === 'waiting_reset') return
+    if (this.deps.store.waitingRuns(a.id).length > 0) return
     this.setNextRunAt(this.deps.store.get(a.id) ?? a, trig.every, now)
   }
 
   // ---- watch: heartbeat WITH NO LLM — only creates a run if runWhen matches ----
 
-  private async runWatchCheck(a: Automation, trig: WatchTrigger): Promise<void> {
+  /** Ends every check in flight (the resident stops): a command it started
+   *  would outlive the server. */
+  stopChecks(): void {
+    for (const { ctl } of this.checks.values()) ctl.abort(STOPPED)
+  }
+
+  /** Whether `trig` is still what automation `id` checks: not deleted, paused
+   *  or given another trigger, its agent not archived. */
+  private stillChecks(id: string, trig: WatchTrigger): boolean {
+    const a = this.deps.store.get(id)
+    return a !== null && !a.paused && this.core.archivedWhy(a) === null && isDeepStrictEqual(a.trigger, trig)
+  }
+
+  /** Ends every check whose definition is no longer its automation's and frees
+   *  its place at once — even when the work can't be cancelled: the next check
+   *  is another one. Called on every change of an automation or an agent. */
+  dropStaleChecks(): void {
+    for (const [id, { ctl, trig }] of this.checks) {
+      if (this.stillChecks(id, trig)) continue
+      this.checks.delete(id)
+      ctl.abort(SUPERSEDED)
+    }
+  }
+
+  /** One check, with its total deadline. It answers at the deadline whatever
+   *  the work does; the automation's place in `checks` frees when the work
+   *  itself ends — a read of a dead mount can't be cancelled, and must not
+   *  pile up — or when its definition changes (dropStaleChecks). */
+  private boundedCheck(id: string, trig: WatchTrigger): Promise<CheckResult> {
+    const { check } = trig
+    const ms = check.type === 'command' ? CHECK_COMMAND_DEADLINE_MS : FETCH_DEADLINE_MS
+    const ctl = new AbortController()
+    const ended = new Promise<never>((_, reject) => ctl.signal.addEventListener('abort', () => reject(ctl.signal.reason), { once: true }))
+    this.checks.set(id, { ctl, trig })
+    const timer = setTimeout(() => ctl.abort(new Error(`not finished in ${ms / 60_000} min`)), ms)
+    const work = this.performCheck(check, ctl.signal).finally(() => {
+      clearTimeout(timer)
+      if (this.checks.get(id)?.ctl === ctl) this.checks.delete(id)
+    })
+    return Promise.race([ended, work])
+  }
+
+  /** False: the check decided nothing (the server stopped, or it is no
+   *  longer what the automation checks — stillChecks) — its clock
+   *  stays where it is. */
+  private async runWatchCheck(aIn: Automation, trig: WatchTrigger): Promise<boolean> {
     let result: CheckResult
+    let failure: string | null = null
     try {
-      result = await this.performCheck(trig.check)
+      result = await this.boundedCheck(aIn.id, trig)
     } catch (err) {
-      result = { fingerprint: 'error:' + (err instanceof Error ? err.message : String(err)), summary: 'error running the check' }
+      if (err === STOPPED || err === SUPERSEDED) return false
+      const why = err instanceof Error ? err.message : String(err)
+      failure = `the check failed: ${why}`
+      result = { fingerprint: 'error:' + why, summary: failure }
+    }
+    const a = this.deps.store.get(aIn.id)
+    if (!a || !this.stillChecks(a.id, trig)) return false
+    // said in the history whatever runWhen makes of it, once while this
+    // definition's checks repeat it
+    if (failure !== null) {
+      const last = this.deps.store.latestRun(a.id)
+      if (a.lastCheckFailure !== failure || last?.status !== 'skipped' || last.reason !== failure) this.recordSkippedRun(a, failure)
     }
     const prevFingerprint = a.lastFingerprint
     const prevSummary = a.lastRun?.summary ?? '(no previous data)'
@@ -375,22 +449,23 @@ export class Schedule extends ResidentPart {
         break
     }
 
-    this.deps.store.update(a.id, { lastFingerprint: result.fingerprint })
-    if (!fires) return
+    this.deps.store.update(a.id, { lastFingerprint: result.fingerprint, ...(failure !== null ? { lastCheckFailure: failure } : {}) })
+    if (!fires) return true
 
     const watchBlock = `Watch ${a.name} fired: ${reason}\n\nPrevious: ${prevSummary}\nNow: ${result.summary}`.slice(0, WATCH_PROMPT_CAP)
     const promptOverride = `${a.prompt}\n\n---\n${watchBlock}`
     await this.executeRun(this.deps.store.get(a.id) ?? a, { promptOverride })
+    return true
   }
 
-  private async performCheck(check: WatchCheck): Promise<CheckResult> {
+  private async performCheck(check: WatchCheck, signal: AbortSignal): Promise<CheckResult> {
     if (check.type === 'path') {
       const st = await stat(check.path).catch(() => null)
       if (!st) return { fingerprint: 'missing', summary: 'the file does not exist' }
       return { fingerprint: `${st.mtimeMs}:${st.size}`, summary: `mtime=${st.mtimeMs} size=${st.size}` }
     }
     if (check.type === 'command') {
-      const { stdout, code } = await this.execFn(check.command, check.cwd)
+      const { stdout, code } = await this.execFn(check.command, check.cwd, signal)
       return {
         fingerprint: createHash('sha1').update(stdout).digest('hex'),
         summary: stdout.slice(0, 500),
@@ -402,8 +477,8 @@ export class Schedule extends ResidentPart {
     // (net-guard.ts); the owner's own urls are theirs to point anywhere
     const body =
       check.publicOnly === true
-        ? (await this.guardedFetchFn(check.url, { method: check.method, headers: check.headers })).body
-        : await (await this.fetchFn(check.url, { method: check.method ?? 'GET', headers: check.headers })).text()
+        ? (await this.guardedFetchFn(check.url, { method: check.method, headers: check.headers, signal })).body
+        : await readCapped(await this.fetchFn(check.url, { method: check.method ?? 'GET', headers: check.headers, signal }), FETCH_MAX_BYTES)
     return { fingerprint: createHash('sha1').update(body).digest('hex'), summary: body.slice(0, 500), matchedText: body }
   }
 }

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { join } from 'node:path'
 import { trashTranscript } from './harnesses/claude-code/trash.js'
 import { backupCorruptJson } from './json-store.js'
@@ -49,9 +50,7 @@ export class SessionStore {
   }
 
   private writeOverrides(o: Overrides): void {
-    const tmp = this.overridesFile + '.tmp'
-    writeFileSync(tmp, JSON.stringify(o, null, 2) + '\n')
-    renameSync(tmp, this.overridesFile)
+    replaceOwnFile(this.overridesFile, JSON.stringify(o, null, 2) + '\n')
   }
 
   titleOverride(folder: string, id: string): string | null {

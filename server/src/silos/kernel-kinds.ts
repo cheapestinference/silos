@@ -47,6 +47,11 @@ export interface KernelKind {
   // own mutations of its records that a manifest over this kind may declare
   // (`{verb: kernel-verb, name, kind, when?}`). Absent: read-only — open/ack.
   verbs?: string[]
+  // the records exist FOR the silo that presents them (instance: the apps of
+  // its own spec.apps): the kernel hands each silo its own records only, and
+  // the derived convention carries the silo — `kernel:<kind>~<silo>` — so two
+  // silos over the kind never read the same records
+  scoped?: true
   // fields whose words NAME something the pages can open: `field`
   // says the conversation whose folder is in `folder` and id in `id` (both
   // fields the kernel writes, absent when there is nothing to open — a
@@ -73,6 +78,8 @@ export interface KernelVerb {
   guard: string
   // what the install dialog says the verb lets Silos do (its strong grant)
   grants: string
+  // the answer carries an address (`url`) the page opens in a new tab
+  opens?: true
 }
 export const KERNEL_VERBS: Readonly<Record<string, KernelVerb>> = {
   // stop a `process` record: re-read the live table, verify the root is the
@@ -103,13 +110,64 @@ export const KERNEL_VERBS: Readonly<Record<string, KernelVerb>> = {
     grants:
       "remove a git worktree whose work is all in its project's default branch — its untracked files and a bundle of its branch go to Silos' trash; never one with unmerged work or a process inside",
   },
+  // the seven verbs of `instance` (25-12, server/src/apps/instances.ts): the
+  // first kernel-verbs through which the kernel RUNS something a manifest
+  // declared — the instance's steps as the owner approved them and nothing
+  // else (each re-checks that the steps on record are the approved ones).
+  // `opens`: the answer carries an address the page opens in a new tab (a
+  // door, not a mutation).
+  'start-instance': {
+    says: 'Start',
+    pending: 'Starting…',
+    guard: 'startable',
+    grants: "install and start this silo's app with exactly the steps shown here, when you ask — never by itself after approval",
+  },
+  'open-instance': {
+    says: 'Open',
+    pending: 'Opening…',
+    guard: 'openable',
+    grants: "tell you the address of a running instance of this silo's app, once it answers",
+    opens: true,
+  },
+  'stop-instance': {
+    says: 'Stop',
+    pending: 'Stopping…',
+    guard: 'stoppable',
+    grants: "stop an instance of this silo's app when you ask — its install, data and address stay",
+  },
+  'upgrade-instance': {
+    says: 'Update',
+    pending: 'Updating…',
+    guard: 'upgradable',
+    grants: "move an instance of this silo's app to a newer release of its declared line, going back to the previous one when it does not come up",
+  },
+  'rollback-instance': {
+    says: 'Roll back',
+    pending: 'Rolling back…',
+    guard: 'revertible',
+    grants: "put an instance of this silo's app back on the release before its last update, over the same data",
+  },
+  'retire-instance': {
+    says: 'Retire',
+    pending: 'Retiring…',
+    guard: 'retirable',
+    grants: "take an instance of this silo's app down for good — its installed releases go to Silos' trash; never its data",
+  },
+  'signin-instance': {
+    says: 'Sign in',
+    pending: 'Opening…',
+    guard: 'signable',
+    grants:
+      'hand you, once, the one-use sign-in link the app printed — or, when its steps name a command for it, one that command makes when you ask — kept in memory only, never stored',
+    opens: true,
+  },
 }
 
 export function kernelVerb(name: string): KernelVerb | null {
   return Object.prototype.hasOwnProperty.call(KERNEL_VERBS, name) ? KERNEL_VERBS[name]! : null
 }
 
-// v0: `task-wake`, `execution`, `process`, `worktree`.
+// v0: `task-wake`, `execution`, `process`, `worktree`, `instance` (25-12).
 export const KERNEL_KINDS: Readonly<Record<string, KernelKind>> = {
   // the WAKES of task mode (server/src/task-mode/): each
   // time an event on a task (its blockers done, its children done, an owner
@@ -266,6 +324,63 @@ export const KERNEL_KINDS: Readonly<Record<string, KernelKind>> = {
     verbs: ['remove-worktree'],
     refs: { conversation: { hub: 'conversation', folder: 'folder', id: 'session' } },
   },
+  // the APPS a silo has the kernel keep alive (server/src/apps/instances.ts):
+  // one record per app of the silo's spec.apps and per target declared for
+  // it, from the approval on — `absent` until the owner starts it. Scoped to
+  // its silo (`scoped`): a silo reads the instances of its own apps only,
+  // and its convention is `kernel:instance~<silo>`. The kernel writes every
+  // field; the silo's producers are the app's keepers, whom the kernel asks
+  // when a step fails (binds: producers) — they run nothing.
+  instance: {
+    reads:
+      'the apps this silo has Silos install and keep alive — where each runs, the version it is on, whether it answers, and what its upstream has published since',
+    envelope: { id: 'id', state: 'state', at: 'changedAt', updatedBy: 'updatedBy' },
+    states: [
+      { value: 'absent', terminal: true, quiet: true },
+      { value: 'starting', terminal: false },
+      { value: 'running', terminal: false },
+      { value: 'unhealthy', terminal: false },
+      { value: 'upgrading', terminal: false },
+      { value: 'stopped', terminal: false },
+      { value: 'failed', terminal: false },
+      { value: 'retired', terminal: true, quiet: true },
+    ],
+    fields: {
+      changedAt: { type: 'timestamp' }, // when its state last changed — the envelope's at
+      app: { type: 'string' }, // the app's id in the manifest
+      name: { type: 'string' }, // the app's name — how the record is said
+      target: { type: 'string' }, // the target's name in the catalog (this-machine, railway)
+      where: { type: 'string' }, // the target in plain words: «this machine» · «Railway»
+      url: { type: 'string', optional: true }, // the address it answers at; absent until the target gave one
+      door: { type: 'boolean', optional: true }, // it answers on the kernel's own address and opens inside the kernel (a `door` step)
+      version: { type: 'string', optional: true }, // the release installed — running, or the one it last ran
+      availableVersion: { type: 'string', optional: true }, // upstream's newest stable release in the line, only while newer
+      previousVersion: { type: 'string', optional: true }, // the release rollback-instance returns to
+      upgrades: { type: 'string' }, // the operator's switch: manual · auto · pinned
+      health: { type: 'string' }, // ok · failing · unknown
+      healthAt: { type: 'timestamp', optional: true }, // when it last answered healthy
+      checkedAt: { type: 'timestamp', optional: true }, // when its upstream last answered the kernel
+      upgradedAt: { type: 'timestamp', optional: true }, // when the release it is on was put in place
+      lastUpgrade: { type: 'string', optional: true }, // ok · rolled-back · failed
+      failedVersion: { type: 'string', optional: true }, // a release whose upgrade did not come up here
+      why: { type: 'string', optional: true }, // the state (and the guards) in plain words
+      data: { type: 'string', optional: true }, // where its data is kept, in words the owner can act on
+      stage: { type: 'string', optional: true }, // while starting or upgrading: download · install · start · health
+      stageDone: { type: 'number', optional: true }, // bytes of a release the kernel fetched…
+      stageTotal: { type: 'number', optional: true }, // …of the bytes it is (absent: not told)
+      openable: { type: 'boolean', optional: true }, // guard of open-instance
+      startable: { type: 'boolean', optional: true }, // guard of start-instance
+      stoppable: { type: 'boolean', optional: true }, // guard of stop-instance
+      upgradable: { type: 'boolean', optional: true }, // guard of upgrade-instance
+      revertible: { type: 'boolean', optional: true }, // guard of rollback-instance
+      retirable: { type: 'boolean', optional: true }, // guard of retire-instance
+      signable: { type: 'boolean', optional: true }, // guard of signin-instance — the link itself is never a field
+    },
+    roles: {},
+    binds: 'producers',
+    scoped: true,
+    verbs: ['open-instance', 'start-instance', 'stop-instance', 'upgrade-instance', 'rollback-instance', 'retire-instance', 'signin-instance'],
+  },
 }
 
 export function kernelKind(name: string): KernelKind | null {
@@ -351,5 +466,6 @@ export interface KernelRecordSource {
   lastWrite(): number | null
 }
 
-// kind name → its source (null: this Silos holds no such data right now)
-export type KernelKindSources = (kind: string) => KernelRecordSource | null
+// kind name → its source (null: this Silos holds no such data right now);
+// `silo`: the silo asking — a `scoped` kind answers with that silo's records only
+export type KernelKindSources = (kind: string, silo?: string) => KernelRecordSource | null

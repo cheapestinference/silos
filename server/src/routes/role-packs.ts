@@ -22,6 +22,7 @@ import type { SiloInstaller } from '../silos/installer.js'
 import type { VaultStore } from '../vault-store.js'
 import { isHarnessId } from '../harnesses/registry.js'
 import type { AutomationCreateApi } from './automations.js'
+import { makeBirthFolder } from '../birth-project.js'
 import { checkPack, consequences, exportPack, folderSkillsOf, PackError, templateOf, writeSkills, type InstallTarget, type RolePack } from '../role-pack.js'
 import { roleSkillNames } from '../role-plugin.js'
 import { silosSkillNames } from '../skill-states.js'
@@ -66,6 +67,8 @@ export function rolePackRoutes(app: FastifyInstance, ctx: RolePackRoutesCtx): vo
   }
   const deps = {
     agentExists: (id: string) => registry.get(id) !== null,
+    nameRefusal: (name: string) => registry.nameRefusal(name),
+    idRefusal: (name: string) => registry.idRefusal(name),
     siloState,
     secretVisible: (name: string, agentId: string, folder: string) => (vault?.viewFor(agentId, [folder]) ?? []).some((e) => e.name === name),
     // the project folder check (project-folder.ts): the preview names a refusal before Install
@@ -78,10 +81,13 @@ export function rolePackRoutes(app: FastifyInstance, ctx: RolePackRoutesCtx): vo
     const o = (b ?? {}) as { pack?: unknown; target?: unknown }
     const pack = checkPack(o.pack)
     const t = (o.target ?? {}) as Record<string, unknown>
+    const name = typeof t.name === 'string' && t.name.trim() ? t.name.trim() : pack.name
     const target: InstallTarget = {
-      id: typeof t.id === 'string' ? t.id.trim() : '',
+      // like any birth: the id comes from the name, unless the caller asks for
+      // one; a name that gives none is a problem the preview says
+      id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : registry.idRefusal(name) !== null ? '' : registry.freeId(name),
+      name,
       folder: typeof t.folder === 'string' ? t.folder.trim() : '',
-      ...(typeof t.name === 'string' && t.name.trim() ? { name: t.name.trim() } : {}),
       ...(typeof t.framework === 'string' && t.framework ? { framework: t.framework } : {}),
     }
     if (target.framework !== undefined && !isHarnessId(target.framework)) throw new PackError(`${target.framework} is not an engine Silos runs`)
@@ -202,6 +208,7 @@ export function rolePackRoutes(app: FastifyInstance, ctx: RolePackRoutesCtx): vo
       // born fenced, first thing after the create (never throws): nothing
       // below can leave the agent created-but-unfenced
       fenceWarn = ctx.territoryStore?.enableAtBirth(agent)
+      makeBirthFolder(target.folder)
       // the folder's first agent of this engine: what the project starts with
       if (ctx.startingSettings)
         startWarn = applyStartingSet(

@@ -3,7 +3,12 @@
 // ask for the project, never a path:
 //   project: { name }   — a new project, made at <Projects folder>/<slug of
 //                          the name> (project-folder.ts projectsFolderOf:
-//                          the install's projectsDir, else ~/Silos)
+//                          the install's projectsDir, else ~/Silos). A
+//                          project's name on screen IS its folder's, so a
+//                          name that reads as a taken one is refused; a name
+//                          the slug could not keep whole (cut, punctuation,
+//                          another script) takes the next free folder, and one
+//                          that leaves only a stub («C++») is refused
 //   project: { folder } — an existing project: a folder Silos manages
 //                          (managed-folder.ts — an in-play agent's folder or
 //                          territory), nothing else
@@ -15,8 +20,8 @@ import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { ControlError } from './control.js'
 import { managedFolderOf } from './managed-folder.js'
-import { projectsFolderOf } from './project-folder.js'
-import { slugify } from './slug.js'
+import { projectsFolderOf, realFolder } from './project-folder.js'
+import { freeSlug, slugify, slugKeepsName, slugRefusal } from './slug.js'
 import type { AgentRegistry } from './agent-registry.js'
 
 // a project folder's name: the same slugifier as an agent's id
@@ -24,7 +29,7 @@ export const PROJECT_SLUG_MAX = 40
 
 export const PROJECT_SHAPE_ERROR = 'project takes { name } for a new project or { folder } for one Silos knows'
 export const PROJECT_AND_FOLDER_ERROR = 'send a project or a folder, not both'
-export const projectNameEmpty = (): string => 'the project needs a name — use letters or digits'
+export const projectNameEmpty = (): string => 'the project needs a name'
 export const projectExists = (name: string): string => `a project called ${name} exists — pick it from the list, or name the new one differently`
 export const projectFolderTaken = (path: string): string => `${path} already exists with files in it — pick another project name`
 export const projectUnknown = (folder: string): string => `${folder} is not a project Silos knows — pick one from the list, or start a new project`
@@ -83,6 +88,16 @@ export function birthFolder(o: {
     if (v && !v.ok) throw new ControlError(v.conflict ? 409 : 400, v.reason)
     return v?.path ?? path
   }
+  // the real path of a new project's folder, or the refusal (409) that it is taken
+  const newProject = (asked: string, name: string): string => {
+    if (managedFolderOf(o.registry, asked) !== null) throw new ControlError(409, projectExists(name))
+    const path = judged(asked)
+    if (managedFolderOf(o.registry, path) !== null) throw new ControlError(409, projectExists(name))
+    // an unknown folder already there: an empty one is taken as is; one
+    // with files is someone's — adopting it is another door
+    if (existsSync(path) && !isEmptyDir(path)) throw new ControlError(409, projectFolderTaken(shown(path)))
+    return path
+  }
   if (o.project !== undefined && o.folder !== '') throw new ControlError(400, PROJECT_AND_FOLDER_ERROR)
   if (o.project && 'folder' in o.project) {
     const asked = o.project.folder.trim().replace(/(.)\/+$/, '$1')
@@ -92,15 +107,17 @@ export function birthFolder(o: {
   }
   if (o.project && 'name' in o.project) {
     const name = o.project.name.trim()
-    const slug = slugify(name, PROJECT_SLUG_MAX)
-    if (slug === '') throw new ControlError(400, projectNameEmpty())
-    const asked = join(projectsFolder(), slug)
-    if (managedFolderOf(o.registry, asked) !== null) throw new ControlError(409, projectExists(name))
-    const path = judged(asked)
-    if (managedFolderOf(o.registry, path) !== null) throw new ControlError(409, projectExists(name))
-    // an unknown folder already there: an empty one is taken as is; one
-    // with files is someone's — adopting it is another door
-    if (existsSync(path) && !isEmptyDir(path)) throw new ControlError(409, projectFolderTaken(shown(path)))
+    if (name === '') throw new ControlError(400, projectNameEmpty())
+    const stub = slugRefusal(name, 'project')
+    if (stub !== null) throw new ControlError(400, stub)
+    const dir = projectsFolder()
+    // taken by a project, or by files; every other refusal is newProject's to say
+    const taken = (slug: string): boolean => {
+      const at = join(dir, slug)
+      return managedFolderOf(o.registry, at) !== null || managedFolderOf(o.registry, realFolder(at)) !== null || (existsSync(at) && !isEmptyDir(at))
+    }
+    const slug = slugKeepsName(name, PROJECT_SLUG_MAX) ? slugify(name, PROJECT_SLUG_MAX) : freeSlug(name, { max: PROJECT_SLUG_MAX, fallback: 'project', taken })
+    const path = newProject(join(dir, slug), name)
     mkdirSync(path, { recursive: true })
     return path
   }
@@ -108,4 +125,16 @@ export function birthFolder(o: {
   const path = judged(join(projectsFolder(), o.agentId))
   mkdirSync(path, { recursive: true })
   return path
+}
+
+/** A birth is the one door that makes a project's folder: the folder given to
+ *  a new agent is made when it is not there. One that can't be made never
+ *  blocks the birth — every later write into it says the folder is missing. */
+export function makeBirthFolder(folder: string | null): void {
+  if (folder === null || existsSync(folder)) return
+  try {
+    mkdirSync(folder, { recursive: true })
+  } catch (err) {
+    console.warn(`birth: could not make ${folder}:`, err instanceof Error ? err.message : err)
+  }
 }

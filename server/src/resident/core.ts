@@ -11,6 +11,7 @@ import { SessionOwners } from '../session-owner.js'
 import type { Automation, Run } from '../automations-types.js'
 import type { SessionMeta } from '../types.js'
 import type { ResidentDeps } from './deps.js'
+import { RESTART_INTERRUPTED } from './constants.js'
 
 export class ResidentCore {
   readonly owners: SessionOwners
@@ -80,8 +81,60 @@ export class ResidentCore {
     return this.owners.agentIdOf(meta)
   }
 
+  /** Why nothing of `a` fires: its agent is archived. Derived from the
+   *  roster, never written on the automation — so restoring the agent brings
+   *  it back exactly as it was. Null: its agent is in play. */
+  archivedWhy(a: Automation): string | null {
+    const agent = this.deps.registry.get((this.deps.store.get(a.id) ?? a).agentId)
+    return agent?.archived ? `${agent.name} is archived — its automations wait until it is restored (Settings › Archived agents)` : null
+  }
+
   recordSkippedRun(a: Automation, reason: string): void {
     this.appendRun(a.id, { id: randomUUID(), automationId: a.id, at: this.now().toISOString(), status: 'skipped', reason })
+  }
+
+  /** A `once`'s only slot, gone without running: recorded, spent, and said to
+   *  the owner (inbox.ts failedRunRow) — nothing else would ever tell them. */
+  loseSlot(a: Automation, reason: string): void {
+    const at = this.now().toISOString()
+    this.appendRun(a.id, { id: randomUUID(), automationId: a.id, at, status: 'skipped', reason, slotLost: true })
+    this.deps.store.update(a.id, { paused: true, spent: true, nextRunAt: undefined, lastRun: { at, status: 'skipped', durationMs: 0 } })
+  }
+
+  /** What run `by` took up waits again, payload and all: `by` did not do that
+   *  work (skipped at the last moment, or cut by a restart). */
+  waitAgain(automationId: string, by: string): void {
+    for (const w of this.deps.store.listRuns(automationId)) {
+      if (w.status !== 'waiting_reset' || w.retriedBy !== by) continue
+      this.appendRun(automationId, { ...w, retriedBy: undefined, retryAt: w.retryAt ?? w.resetsAt ?? this.now().toISOString() })
+    }
+  }
+
+  /** The runs of a `once`'s slot, newest first: any run from its moment on,
+   *  the owner's «Run now» included (that work was done). */
+  slotRuns(a: Automation): Run[] {
+    if (a.trigger.kind !== 'once') return []
+    const slot = Date.parse(a.trigger.at)
+    return this.deps.store.listRuns(a.id).filter((r) => Date.parse(r.at) >= slot)
+  }
+
+  /** A `once` follows its slot's newest run that was not skipped: ended (ok,
+   *  failed) → spent. No run, or one a restart cut → still due. Waiting for
+   *  approval or for a reset → neither: that run carries it on. Returns
+   *  whether the `once` is spent. */
+  settleOnce(id: string): boolean {
+    const a = this.deps.store.get(id)
+    if (!a || a.trigger.kind !== 'once') return false
+    const run = this.slotRuns(a).find((r) => r.status !== 'skipped')
+    const ended = run !== undefined && (run.status === 'ok' || (run.status === 'failed' && run.error !== RESTART_INTERRUPTED))
+    const spent = a.spent === true || ended
+    const waiting = this.deps.store.waitingRuns(id).length > 0
+    const patch: Partial<Automation> = {
+      ...(spent && !a.spent ? { paused: true, spent: true as const } : {}),
+      ...(waiting ? {} : { nextRunAt: spent ? undefined : a.trigger.at }),
+    }
+    if (Object.entries(patch).some(([k, v]) => a[k as keyof Automation] !== v)) this.deps.store.update(id, patch)
+    return spent
   }
 
   appendRun(automationId: string, run: Run): void {

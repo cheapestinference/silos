@@ -1,0 +1,5 @@
+{
+  "plugins": {
+    "sources": ["/opt/roam-plugins/public-host"]
+  }
+}

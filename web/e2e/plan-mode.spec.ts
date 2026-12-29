@@ -27,7 +27,7 @@ async function open(page: Page, title: string): Promise<void> {
       /* ignore */
     }
   })
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await page
     .getByRole('button', { name: agentRow('Peers') })
     .first()

@@ -27,7 +27,7 @@ import { makeTerritory } from '../src/territory.js'
 import { ProposalsStore, CHANGED_ERROR, TAINTED_RESULT } from '../src/proposals.js'
 import { TrashFiles, type TrashRow } from '../src/trash-files.js'
 import { TrashRequests } from '../src/trash-requests.js'
-import { TRASH_KEEP_MS } from '../src/trash-purge.js'
+import { purgeOps, purgeTrash, TRASH_KEEP_MS } from '../src/trash-purge.js'
 import {
   ALREADY_MOVED_ERROR,
   ASKER_GONE,
@@ -46,6 +46,7 @@ import {
   NO_C_ERROR,
   NO_LONGER_KEPT,
   OTHER_DISK,
+  PLACE_ON_OTHER_DISK,
   OWN_SHELL_INSIDE,
   ROW_CAP,
   SLOW_ERROR,
@@ -715,11 +716,29 @@ describe('Restore (R12) — owner only, never replaces', () => {
     expect(files.get(id2)).toBeNull()
   })
 
+  it('a purge that started and failed: neither listed nor restorable, nothing put back', async () => {
+    const d = join(app, 'half')
+    mkfile(join(d, 'x'))
+    const id = await trashOwn(d)
+    const rm = purgeOps.rm
+    purgeOps.rm = () => {
+      throw new Error('no')
+    }
+    try {
+      purgeTrash(join(D, 'trash'), Date.now() + TRASH_KEEP_MS + 3600_000, TRASH_KEEP_MS, () => {})
+    } finally {
+      purgeOps.rm = rm
+    }
+    expect((await door.restore(id)).code).toBe(404)
+    expect(door.list()).toEqual([])
+    expect(existsSync(d)).toBe(false)
+  })
+
   it('taken (46), parent gone naming the row (47), wrong inode (48), a never destination (49)', async () => {
     const f = mkfile(join(app, 'd', 'f'))
     const id = await trashOwn(f)
     writeFileSync(f, 'someone')
-    expect((await door.restore(id)).body).toEqual({ error: SOMETHING_THERE })
+    expect((await door.restore(id)).body.error).toBe(`${SOMETHING_THERE} — it is at ${join(container(id), 'f')}`)
     unlinkSync(f)
     const dirId = await trashOwn(join(app, 'd'))
     const gone = await door.restore(id)
@@ -734,6 +753,7 @@ describe('Restore (R12) — owner only, never replaces', () => {
     renameSync(join(container(gid), 'g'), join(container(gid), 'settings.json'))
     const forged = await door.restore(gid)
     expect([forged.code, forged.body.never]).toEqual([409, 'engine'])
+    expect(String(forged.body.error)).toContain(join(container(gid), 'settings.json'))
     expect(existsSync(join(U, '.claude', 'settings.json'))).toBe(false)
   })
 
@@ -754,7 +774,7 @@ describe('Restore (R12) — owner only, never replaces', () => {
     doorOps.link = () => {
       throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' })
     }
-    expect((await door.restore(id)).body).toEqual({ error: OTHER_DISK })
+    expect((await door.restore(id)).body.error).toBe(`${PLACE_ON_OTHER_DISK} — it is at ${join(container(id), 'f')}`)
     expect(door.list().map((r) => r.id)).toEqual([id])
   })
 
@@ -766,7 +786,7 @@ describe('Restore (R12) — owner only, never replaces', () => {
       writeFileSync(join(String(b), 'theirs'), 't')
       ops0.rename(a, b)
     }
-    expect((await door.restore(id)).body).toEqual({ error: SOMETHING_THERE })
+    expect((await door.restore(id)).body.error).toBe(`${SOMETHING_THERE} — it is at ${join(container(id), 'dd')}`)
     expect(readdirSync(d)).toEqual(['theirs'])
     expect(files.get(id)).toMatchObject({ state: 'moved' })
     expect(files.get(id)!.holder).toBeUndefined()
@@ -778,6 +798,41 @@ describe('Restore (R12) — owner only, never replaces', () => {
     agents = agents.filter((a) => a.id !== 'silos')
     const r = await door.restore(id)
     expect(String(r.body.error)).toContain(ASKER_GONE)
+  })
+
+  it("judged by where it was when it was trashed: the asker's folder changed since, or the asker is gone", async () => {
+    const far = join(base, 'srv', 'app') // outside home
+    const move = (folder: string): void => {
+      agents = agents.map((a) => (a.id === 'builder' ? { ...a, folder } : a))
+    }
+    mkdirSync(far, { recursive: true })
+    move(far)
+    const f = mkfile(join(far, 'notes.md'), 'v')
+    const id = await trashOwn(f)
+    move(app)
+    expect((await door.restore(id)).code).toBe(200)
+    expect(readFileSync(f, 'utf8')).toBe('v')
+    // what may be asked there is today's: no longer a project, never
+    expect((await ask('builder', f)).body).toMatchObject({ never: 'outside' })
+    move(far)
+    const id2 = await trashOwn(f)
+    agents = agents.filter((a) => a.id !== 'builder')
+    expect((await door.restore(id2)).code).toBe(200)
+  })
+
+  it('the checkout, by an agent whose folder is another now; a folder that became a project root since stays, its place named', async () => {
+    const f = mkfile(join(checkout, 'docs', 'old.md'))
+    const id = ((await ask('silos', f)).body.moved as { id: string }).id
+    agents = agents.map((a) => (a.id === 'silos' ? { ...a, folder: other } : a))
+    expect((await door.restore(id)).code).toBe(200)
+    expect((await ask('silos', f)).body).toMatchObject({ never: 'checkout' })
+    const d = join(app, 'site')
+    mkfile(join(d, 'x'))
+    const dirId = await trashOwn(d)
+    agents.push(ag('finance', d))
+    const r = await door.restore(dirId)
+    expect([r.code, r.body.never]).toEqual([409, 'holds'])
+    expect(String(r.body.error)).toContain(join(container(dirId), 'site'))
   })
 })
 
@@ -871,7 +926,7 @@ describe('boot: every crash state reconciled, no byte lost (R5.8, R5.9, R11, R12
     expect(existsSync(join(app, 'd2'))).toBe(true)
     expect(files.get(bid)).toBeNull()
     // the next Restore of the one left says «something is there now»
-    expect((await door.restore(nid)).body).toEqual({ error: SOMETHING_THERE })
+    expect(String((await door.restore(nid)).body.error)).toContain(SOMETHING_THERE)
   })
 
   it('a pending proposal a row names is settled accepted (68); the requests file follows the pending proposals (92)', async () => {

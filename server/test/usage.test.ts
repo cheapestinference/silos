@@ -587,6 +587,118 @@ describe('a console alive without a window gets one at the listing (D)', () => {
   })
 })
 
+describe("a console born under a key its engine's sessions never have", () => {
+  const KEY = 'console-key'
+  function closed(): World {
+    const w = world(at(12))
+    let now = at(9)
+    const svc = new UsageService({ ...w.deps, ledger: new UsageLedger(join(w.dir, 'usage'), { now: () => now }), now: () => now })
+    svc.consoleOpened({ key: KEY, agentId: 'a1', folder: 'f', sessionId: KEY, provider: null })
+    now = at(9, 5)
+    svc.consoleBound(KEY, 'ses_1')
+    svc.consoleBound(KEY, 'ses_1') // said again: one bind
+    now = at(10)
+    svc.consoleBound(KEY, 'ses_2') // a new conversation started inside it
+    svc.consoleBound('another', 'ses_3')
+    now = at(11)
+    svc.consoleClosed(KEY)
+    svc.consoleBound(KEY, 'ses_4') // over: nothing moves on
+    // the next process reads it all from the file
+    w.ledger = new UsageLedger(join(w.dir, 'usage'))
+    w.deps = { ...w.deps, ledger: w.ledger }
+    return w
+  }
+  const day = (w: World, by: 'kind' | 'conversation') => new UsageService(w.deps).report({ from: DAY_FROM, to: DAY_TO, by })
+
+  it('closed, it is read by the sessions it became — each until it moved on, its first words included', async () => {
+    const w = closed()
+    expect(w.ledger.windows().map((x) => x.bound?.map((b) => b.id))).toEqual([['ses_1', 'ses_2']])
+    w.metas.push(meta('f', 'ses_1'), meta('f', 'ses_2'))
+    // written before the bind was known; and, on the one it had left, from elsewhere
+    w.records.set('f/ses_1', [rec('m1', at(9, 2)), rec('m2', at(10, 30))])
+    w.records.set('f/ses_2', [rec('m3', at(9, 59)), rec('m4', at(10, 30))])
+    const kinds = await day(w, 'kind')
+    expect(kinds.gone).toBe(0)
+    expect(kinds.rows.find((r) => r.key === 'console')?.tokens.in).toBe(300)
+    expect(kinds.rows.find((r) => r.key === 'unattributed')?.tokens.in).toBe(100)
+    expect((await day(w, 'conversation')).rows.map((r) => r.ref?.id)).toEqual(expect.arrayContaining(['ses_1', 'ses_2']))
+  })
+  it("on an engine that can't say, it is «not measured», never gone; gone only when none of its sessions is left", async () => {
+    const w = closed()
+    w.metas.push(meta('f', 'ses_1'), meta('f', 'ses_2'))
+    w.records.set('f/ses_1', 'unmeasured')
+    w.records.set('f/ses_2', 'unmeasured')
+    const r = await day(w, 'kind')
+    expect([r.gone, r.notMeasured.length]).toEqual([0, 1])
+    w.records.clear()
+    expect((await day(w, 'kind')).gone).toBe(1)
+  })
+})
+
+// the binding is a fact the server holds (TerminalService.boundSessionOf); the
+// ledger gets it whenever it lacks it, and a console that never had a session
+// lost nothing
+describe('no console loses the session it had, and one that had none lost nothing', () => {
+  const KEY = 'console-key'
+  const day = (w: World) => new UsageService(w.deps).report({ from: DAY_FROM, to: DAY_TO, by: 'kind' })
+  function opened(held: string | null, sessionId = KEY) {
+    const w = world(at(12))
+    const holds = { session: held }
+    w.deps.consoleSession = (key) => (key === KEY ? holds.session : null)
+    const svc = new UsageService(w.deps)
+    svc.consoleOpened({ key: KEY, agentId: 'a1', folder: 'f', sessionId, provider: null })
+    const bound = (): string[] | undefined => new UsageLedger(join(w.dir, 'usage')).windows()[0]!.bound?.map((b) => b.id)
+    return { w, svc, holds, bound }
+  }
+
+  it('bound before the ledger knew binds: the listing of the live consoles writes it, once; closed, it is read by it', async () => {
+    const { w, svc, holds, bound } = opened('ses_1')
+    svc.consolesAlive(new Set([KEY]))
+    svc.consolesAlive(new Set([KEY]))
+    expect(bound()).toEqual(['ses_1'])
+    holds.session = null // the record goes with its console
+    await svc.consoleClosed(KEY)
+    w.records.set('f/ses_1', [rec('m1', at(12))])
+    const r = await day(w)
+    expect([r.gone, r.rows.find((x) => x.key === 'console')?.tokens.in]).toEqual([0, 100])
+  })
+
+  it('killed, or found gone at a listing (a restart in between), with a binding the ledger lacks: written at the close', async () => {
+    const killed = opened('ses_1')
+    await killed.svc.consoleClosed(KEY)
+    expect(killed.bound()).toEqual(['ses_1'])
+    const gone = opened('ses_2')
+    gone.svc.consolesAlive(new Set())
+    expect(gone.bound()).toEqual(['ses_2'])
+    expect(gone.w.ledger.openConsoles()).toEqual([])
+  })
+
+  it('back on a session it had left, what it writes there from then on is its own again', () => {
+    const { svc, bound } = opened(null, 'ses_a')
+    for (const id of ['ses_a', 'ses_b', 'ses_a', 'ses_a']) svc.consoleBound(KEY, id)
+    expect(bound()).toEqual(['ses_b', 'ses_a'])
+  })
+
+  it("never had a session — no transcript, or an engine that can't say and lists none: no row, never «gone», also for the next process", async () => {
+    for (const says of [null, 'unmeasured'] as const) {
+      const { w, svc } = opened(null)
+      if (says !== null) w.records.set(`f/${KEY}`, says)
+      await svc.consoleClosed(KEY)
+      const next = { ...w.deps, ledger: new UsageLedger(join(w.dir, 'usage')) }
+      const r = await new UsageService(next).report({ from: DAY_FROM, to: DAY_TO, by: 'kind' })
+      expect([r.gone, r.notMeasured, r.rows, r.totals.turns], String(says)).toEqual([0, [], [], 0])
+    }
+  })
+
+  it('it had a session whose transcript went later: gone', async () => {
+    const { w, svc } = opened(null)
+    w.records.set(`f/${KEY}`, [])
+    await svc.consoleClosed(KEY)
+    w.records.clear()
+    expect((await day(w)).gone).toBe(1)
+  })
+})
+
 describe("a window's class is sealed when it opens (F)", () => {
   it('deleting or accepting an automation later never rewrites a past day', async () => {
     const w = world()

@@ -286,7 +286,7 @@ export function BulkHead({
                     disabled={busy}
                     onClick={() => void yes()}
                     data-testid="bulk-yes"
-                    className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+                    className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
                   >
                     {busy ? '…' : `Turn ${asked.preview.to} ${asked.place.where}`}
                   </button>
@@ -320,7 +320,7 @@ export function BulkHead({
                 type="button"
                 disabled={busy}
                 onClick={() => void undoIt()}
-                className="text-ink-2 underline decoration-ink-3/40 underline-offset-[3px] hover:text-terracotta disabled:opacity-50"
+                className="text-ink-2 underline decoration-ink-3/40 underline-offset-[3px] hover:text-terracotta-strong disabled:opacity-50"
               >
                 Undo
               </button>

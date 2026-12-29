@@ -77,6 +77,10 @@ export interface SessionView {
   // parent — a new conversation (its own sidebar row) whose console is
   // still the thread's. Absent = it continues its parent.
   parentKind?: 'clear'
+  // the key of the console this session was born in (server bornInConsole):
+  // what an open new console is matched on, never the id — an engine may
+  // mint its own ids. Absent while no console is known for it.
+  consoleKey?: string
   // cross-session address: the name Claude Code's ListAgents/SendMessage
   // use to reach this conversation's RUNNING process ("silos-1f"). Absent
   // when no live process holds the session.
@@ -187,6 +191,8 @@ export interface HarnessDescriptor {
   caps: HarnessCaps
   providerKinds: ProviderKind[]
   modeSwitch: boolean
+  // can Silos open this engine's real console? false = chat only
+  console: boolean
   ui: HarnessUiFacts
 }
 
@@ -379,6 +385,8 @@ export interface AgentView {
   // `from` names the provider that hit the limit — only conversations whose
   // primary is that provider are diverted (a pinned account keeps running).
   onFallback?: { providerId: string; from: string; until: string }
+  // its own provider or model, when it can no longer run
+  lostChoice?: LostChoice
   sessions: SessionView[]
   liveCount: number
   // conversations + runs, uncapped (the same total as counts)
@@ -410,8 +418,14 @@ export interface SessionCounts {
 // `build`: the id of the dist the server is serving (dist/build-id.json,
 // stamped by vite.config.ts) — the stale-tab banner compares it against
 // the bundle's own id (lib/build.ts). Absent on old builds.
+export interface ArchivedAgentName {
+  id: string
+  name: string
+}
+// `archived`: the agents out of play, for naming them only (lib/agent-name.ts)
 export interface Overview {
   agents: AgentView[]
+  archived?: ArchivedAgentName[]
   now: number
   warming: boolean
   home?: string
@@ -524,6 +538,7 @@ export interface SessionContext {
   // the CLI's cumulative cost-state (see server types.ts): USD at API list
   // prices — notional under a subscription; label as "~$X at API price".
   // planPriced: the harness reported $0 for every assistant message (OpenCode on a plan) — a subscription priced it, not free.
+  // The session's detail prices those tokens at API list price (server list-prices.ts): usd/totalUsd are then what they WOULD cost.
   cost?: {
     totalUsd: number
     unknownModels: boolean
@@ -638,6 +653,15 @@ export interface DiskSubagent {
 }
 // a claude holding the conversation open right now, and the account its
 // live process really spends (providerId null = a config dir Silos doesn't know)
+/** A stored provider or model the server dropped at launch (server
+ *  runs-on.ts): `label` null = the provider is gone; `model` null = none was
+ *  chosen with it. */
+export interface LostChoice {
+  why: 'provider-gone' | 'not-listed'
+  provider: string
+  label: string | null
+  model: string | null
+}
 export interface SessionRunning {
   pid: number
   providerId: string | null
@@ -659,6 +683,8 @@ export interface SessionDetail {
   // the provider the install's unattended switch ran this conversation's last
   // unattended turn on — null/absent: none did
   unattendedOn?: string | null
+  // the stored provider or model it can no longer run (server runs-on.ts)
+  lostChoice?: LostChoice | null
   // its branch judged by the worktree record it works in (server
   // silos/worktrees.ts branchStateOf): is its work in the default branch?
   // null/absent: no record — the header shows the branch alone
@@ -701,6 +727,8 @@ export interface PlatformSettingsView {
   /** the Projects folder: where the next new project is born (`shown` is
    *  `~/…` under the home; `chosen` false = the default, ~/Silos) */
   projectsDir?: { path: string; shown: string; chosen: boolean }
+  /** the proxies the sign-in limit reads a visitor's address from (IPs or CIDR ranges) */
+  trustedProxies?: string[]
 }
 /** GET /api/starting-set — the New agent form's line */
 export interface StartingSetPreview {
@@ -947,7 +975,7 @@ export interface SiloNeedsYou {
   // recordKind 'silo') — the one row that exists before a silo is active
   // escalation: a task whose one wake changed nothing
   // and whose chain did not move it — the owner's, blocking
-  reason: 'entry' | 'conflict' | 'proposal' | 'submission' | 'escalation'
+  reason: 'entry' | 'conflict' | 'proposal' | 'submission' | 'escalation' | 'kernel'
   silo: string
   siloName: string
   key: string
@@ -974,7 +1002,7 @@ export interface SiloNeedsYou {
   state?: string
   conflict?: { field: string; owner: unknown; base: unknown; source: unknown; seenAt: string }
   proposal?: { id: string; by: string; verb: string; field: string; from: unknown; to: unknown }
-  submission?: { kind: SiloInstallKind; from: string | null; to: string | null; submittedBy: string; source: 'body' | 'draft' }
+  submission?: { kind: SiloInstallKind; from: string | null; to: string | null; submittedBy: string; source: 'body' | 'draft' | 'shipped' }
   // it rose to the owner (escalation/): since when, who was asked, whose it was
   escalated?: { since: string; asked: string[]; with?: string }
 }
@@ -1084,7 +1112,7 @@ export interface PushDeviceView {
 // as is (POST /api/needs-you/ack) — Seen means «this version».
 export type InboxUrgency = 'blocking' | 'due' | 'routine'
 export type InboxAckKind =
-  'escalated' | 'run' | 'mission' | 'message' | 'limit' | 'tasksStalled' | 'ownTurns' | 'cut' | 'audit' | 'spend' | 'consoleIdle' | 'quietTurn'
+  'escalated' | 'run' | 'retry' | 'mission' | 'message' | 'limit' | 'tasksStalled' | 'ownTurns' | 'cut' | 'audit' | 'spend' | 'consoleIdle' | 'quietTurn'
 export interface InboxAck {
   kind: InboxAckKind
   key: string
@@ -1164,7 +1192,7 @@ export type InboxRow = InboxRowBase &
         automations: InboxAutomationRef[]
         agentIds: string[]
       }
-    | { kind: 'missedRetry'; agentId: string; automation: InboxAutomationRef; runId: string; dueAt: string }
+    | { kind: 'missedRetry'; agentId: string; automation: InboxAutomationRef; runId: string; dueAt: string; held?: true }
     // an own agent whose territory turned off; Silos cut
     // its capability of creating work on its own
     | { kind: 'territoryOff'; agentId: string }
@@ -1244,13 +1272,15 @@ export type InboxRow = InboxRowBase &
         plans: Array<{ key: string; title: string; folder: string | null; file: string; open: number }>
         agentId?: string
       }
-    // a plan's tasks its file holds that can't be read — one `due` row per plan
+    // a plan's tasks its file holds that can't be read — one `due` row per plan;
+    // `whole`: the file itself can't be read (count 0)
     | {
         kind: 'tasksUnreadable'
         plan: { key: string; id: string; title: string; folder: string | null; file: string }
         count: number
         reason: string
         first?: string
+        whole?: true
         agentId?: string
       }
     // an agent's own starts (task wakes, runs of its own
@@ -1278,9 +1308,13 @@ export type InboxRow = InboxRowBase &
     // the reserve engine runs agents but its Silos hooks are not installed
     // (inbox.ts engineUnwiredRow): one routine row, door Settings › Engines
     | { kind: 'engineUnwired'; engine: string; agentIds: string[] }
+    // what the trash's purge could not remove: the owner's, by hand
+    | { kind: 'trashLeftovers'; paths: string[] }
     // a newer Silos is published (inbox.ts silosUpdateRow): one routine row,
     // the date line's quiet chip, door Settings › About
     | { kind: 'silosUpdate'; installed: string; latest: string; installKind: string; how: string }
+    // a newer engine its switch leaves to the owner (inbox.ts engineUpdateRow): door Settings › Engines
+    | { kind: 'engineUpdate'; harness: string; engine: string; installed: string; latest: string }
     // the seal: a control file changed outside Silos,
     // its plugin, its engine's config — each leaves by its own door
     | { kind: 'integrity'; seal: SealRowView; doors: string[]; agentId: string | null }
@@ -1296,6 +1330,8 @@ export type InboxRow = InboxRowBase &
 export type SiloPageState = 'pending' | 'active' | 'disabled' | 'error'
 export interface SiloDescriptor {
   id: string
+  /** its app is part of Silos itself: a page of Silos' own, turned off and on, never removed */
+  part?: { app: string; name: string; path: string; holds?: string }
   name: string | null
   description: string | null
   icon?: string | null // the standard's icon catalog name; absent = the silo glyph
@@ -1317,6 +1353,8 @@ export interface SiloDescriptor {
   // its `list` views over its top-level kinds, in the manifest's order: the
   // first is its page's default; several are what the page switches between
   lists?: Array<{ id: string; kind: string; label: string | null }>
+  // its apps that answer on Silos' own address, as declared (the door)
+  doors?: Array<{ app: string; prefixes: string[]; paths: string[]; page: string; mount?: string }>
   records: { parsed: number; failed: number }
   lastWrite: string | null
   freshness: { stale: boolean; term: string | null } | null
@@ -1334,6 +1372,8 @@ export interface SiloDescriptor {
   automation?: SiloAutomationState | null
   // how it came (server silos/native.ts): 'builtin' = it comes with Silos
   provenance?: 'builtin' | null
+  // its upgrade switch, for a silo with an upstream (one Silos ships)
+  versionSwitch?: 'manual' | 'auto' | 'pinned'
   // where it stands in what Silos ships (server catalog.ts shippedLineup):
   // recommended, optional, or null = a silo of the owner's own
   lineup?: SiloLineup | null
@@ -1342,6 +1382,9 @@ export interface SiloDescriptor {
   // the active silos that cannot work without this one: they stop with its
   // uninstall (server native.ts `needs` — Task mode needs Plans)
   stops?: SiloStops[]
+  // the instances its uninstall retires (server installer.ts lineup): named,
+  // where their data stays, what their target keeps billing for
+  retires?: SiloRetires[]
   // the server's words refusing any submission of this id — a dimension
   // Silos still serves natively; the page then offers no door
   native?: string | null
@@ -1435,13 +1478,17 @@ export interface SiloAutomationState {
 // (server/src/silos/installer.ts): what stayed on disk, whether its producers
 // kept writing, and whether a manifest was kept to reinstall from.
 // a silo this Silos distributes but holds nowhere yet (the standard's
-// reference manifests) — Settings › Silos lists it under «Available»
+// reference manifests) — Settings › Silos lists it under «Available»; `app`:
+// it opens inside Silos, so Home's shelf and the Add page offer it too
 export interface SiloAvailable {
   id: string
   name: string | null
   description: string | null
   version: string | null
   producerRole?: string | null
+  app?: boolean
+  /** its «Add» was begun and not decided */ pending?: boolean
+  /** an app of Silos' own that is off: adding it turns it on */ turnsOn?: boolean
 }
 
 export interface SiloUninstalled {
@@ -1466,6 +1513,30 @@ export interface SiloStops {
   name: string
   loses: string | null
 }
+export interface SiloRetires {
+  id: string
+  name: string
+  where: string
+  data?: string
+  keepsBilling?: string
+}
+export interface SiloAppDialog {
+  id: string
+  name: string
+  upstream: { npm?: string; github?: string; line?: string }
+  targets: Array<{
+    target: string
+    where: string
+    says: string[]
+    /** each sentence cut to its first thought */
+    short?: string[]
+    /** those of `short` that hand nothing over and reach nowhere */
+    minor?: string[]
+    keepsBilling?: string
+    steps: Array<{ step: string; says: string }>
+    secrets: Array<{ name: string; optional: boolean; goes: string }>
+  }>
+}
 // GET /api/silos/:id/records — mirrors of silos/views.ts (the list page).
 export interface SiloStateWord {
   value: string
@@ -1488,7 +1559,7 @@ export interface SiloKindDescriptor {
   // the kernel-verbs declared on this kind (catalogs.md «Kernel-verbs»): the
   // catalog's word for the door, its word while the kernel works
   // («Stopping…»), and the guard field the kernel writes
-  verbs?: Array<{ name: string; says: string; pending?: string; guard: string }>
+  verbs?: Array<{ name: string; says: string; pending?: string; guard: string; opens?: boolean }>
   // the list view's fold: what the folded records are (`label`), or null
   // when it folds without saying; null/absent = the view folds nothing
   fold?: { label: string | null } | null
@@ -1645,14 +1716,17 @@ export interface SiloActionDescriptor {
   says?: string
   pending?: string
   guard?: string
+  opens?: boolean
   applies?: boolean
 }
 // POST …/record/kernel-verb — what the kernel did, in words
+// `url`: an address to open (open-instance, signin-instance — the verb `opens`)
 export interface KernelVerbAnswer {
   says: string
   name: string
   key: string
-  outcome?: 'stopped' | 'gone' | 'partial' | 'removed'
+  outcome?: 'stopped' | 'gone' | 'partial' | 'removed' | 'starting' | 'retired' | 'open' | 'signed-in'
+  url?: string
 }
 // GET /api/sessions/:folder/:id/processes — one record of the conversation's
 // thread (running or left), its numbers at most one scan old
@@ -1760,7 +1834,7 @@ export interface SiloSubmissionRow {
   id: string
   submittedBy: string
   at: string
-  source: 'body' | 'draft'
+  source: 'body' | 'draft' | 'shipped'
   draftPath?: string
   name: string | null
   version: string | null
@@ -1774,7 +1848,11 @@ export interface SiloConsequences {
   name: string | null
   submittedBy: string
   at: string
-  source: 'body' | 'draft'
+  source: 'body' | 'draft' | 'shipped'
+  // what this answer describes: the approval sends it back
+  digest: string
+  // submitted by «Add» from the manifest Silos ships
+  catalog?: true
   draftPath?: string
   kind: SiloInstallKind
   version: { from: string | null; to: string | null }
@@ -1789,7 +1867,7 @@ export interface SiloConsequences {
     producerRole: string | null
     // 'protocol': Silos keeps its records about the agents bound here (Task
     // mode) — binding hands them instructions, they write nothing in it
-    bindsTo?: 'protocol' | null
+    bindsTo?: 'protocol' | 'keepers' | null
     proposedProducers: string[]
     forProducers: string[]
     reads: Array<{
@@ -1820,13 +1898,26 @@ export interface SiloConsequences {
     errors: Array<{ check: number; where: string; message: string }>
     // off: the owner turned the silo off — an update keeps it off, and
     // `says` is the dialog's line for it («stays off — turn it on from its page»)
-    update: { from: string | null; lines: string[]; loosening: string[]; off?: boolean; says?: string } | null
+    // `summary` is the consent answer (server apps/consent.ts): the plain
+    // sentences, and `widens` — the page says nothing widens only when it is
+    // false. `loosening` and `lines` are the changes as written
+    update: {
+      from: string | null
+      lines: string[]
+      loosening: string[]
+      summary: { widens: boolean; lines: Array<{ effect: 'widens' | 'narrows' | 'changes' | 'stays'; says: string }> }
+      off?: boolean
+      says?: string
+    } | null
     proposedAutomation: { agentId: string | null; name: string; cadence: string; cron: string | null; says: string; prompt: string } | null
     // the look it brings (spec.theme), resolved by the kernel; `change`: what
     // an update does to it (null on an install, or when it stays the same).
     // name/light/dark null = an update that drops the look
     look?: { name: string | null; light: Record<string, string> | null; dark: Record<string, string> | null; says: string; change: string | null } | null
     conduct?: SiloConductView[]
+    // the apps it brings (server apps/steps.ts appsDialog): every step of
+    // every target as written, secrets with where each goes, the target's words
+    apps?: SiloAppDialog[]
   }
 }
 // POST /api/silos/:id/record/message — the message waits in each producer's
@@ -1901,6 +1992,32 @@ export interface HarnessStatus {
   // the other harnesses Silos drives (OpenCode): version null = not installed
   others?: OtherHarnessStatus[]
   compat?: EngineCompat[]
+  // each engine's upgrade switch (server harness.ts EngineSwitch): set
+  // through the engine's own setting (`where`); mode null = unreadable
+  switches?: EngineSwitch[]
+}
+// this install's version against the published one (server update-check.ts)
+// and its upgrade switch (self-update.ts): auto only where `offers` has it
+export interface SilosUpdateSwitch {
+  mode: 'manual' | 'auto' | 'pinned'
+  offers: ('manual' | 'auto' | 'pinned')[]
+  autoRefusal: string | null
+  failedVersion: string | null
+  last: { from: string; to: string; at: string; ok: boolean } | null
+}
+export interface SilosUpdate {
+  installed: string
+  kind: string
+  latest: string | null
+  newer: boolean
+  how: string
+  switch?: SilosUpdateSwitch
+}
+export interface EngineSwitch {
+  harness: HarnessId
+  name: string
+  mode: 'manual' | 'auto' | 'pinned' | null
+  where: string
 }
 // an engine's compatibility verdict — a mirror of EngineCompat in
 // server/src/harness-run.ts. `refuses`: what Silos won't start on it;
@@ -1966,6 +2083,11 @@ export interface ExecResult {
   code: number | null
   ms: number
   truncated: boolean
+}
+// what a !command left in its conversation: its result, or — `failed`, the
+// reason — the request that never brought one back
+export interface ExecOutcome extends ExecResult {
+  failed?: string
 }
 // GET /api/agents/:id/skills-catalog — every skill visible to the agent
 // (never capped) WITH description (its own SKILL.md's frontmatter). source:
@@ -2318,6 +2440,9 @@ export interface Automation {
   id: string
   name: string
   agentId: string
+  // whose it is, archived or not (server routes/automations.ts named)
+  agentName?: string
+  agentArchived?: true
   prompt: string
   trigger: Trigger
   thread: Thread
@@ -2331,9 +2456,12 @@ export interface Automation {
   inheritHooks?: boolean
   projectSettings?: boolean
   lastFingerprint?: string
+  lastCheckFailure?: string
   lastRunError?: string
   // paused by the platform (not by a person) — see Automation.autoPaused
   autoPaused?: boolean
+  // a `once` whose slot reached its end (with paused:true) — no one's pause
+  spent?: true
   // not created by a person: an agent's heartbeat, its own recurring work, a
   // role pack's (server/src/automations-types.ts)
   origin?: 'heartbeat' | 'self' | 'pack'
@@ -2377,10 +2505,12 @@ export interface Run {
   outcome?: RunOutcome
   reason?: string
   resetsAt?: string
+  retriedBy?: string // the run that took this waiting one up again
   promptOverride?: string
   // why the run was started: a standing wake's causes (saved runs may
   // still say 'message:<id>:<from>' — history, no message wakes anyone)
   cause?: string
+  chain?: string[] // the automations whose runs led to it
   // a command run: its exit code, its leg, and whether its failure was
   // handed to the agent (status/summary/sessionKey are then that turn's)
   exitCode?: number
@@ -3127,7 +3257,8 @@ export interface TaskModeView {
 // of a plan under plans/closed/ (read only)
 // a finished plan (plans/closed/), as Tasks › Done's Plans strip lists it
 // (GET /api/tasks/closed-plans — a listing; its tasks are in no reading).
-// `mtime`: ms, when it moved to closed/; `open`: tasks it still holds open
+// `mtime`: ms, when it moved to closed/; `open`: tasks it still holds open;
+// `unread`: tasks its file holds that can't be read (in no count)
 export interface ClosedPlanEntry {
   key: string
   title: string
@@ -3137,6 +3268,7 @@ export interface ClosedPlanEntry {
   done: number
   dropped: number
   open: number
+  unread: number
 }
 export interface SessionTaskLine {
   key: string
@@ -3359,3 +3491,41 @@ export type EngineSignInState =
   | { state: 'waiting'; providerId: string; url: string; instructions: string }
   | { state: 'done'; providerId: string; provider?: string }
   | { state: 'failed'; providerId: string; error: string }
+
+// What a turn changed in its folder (server turn-changes.ts).
+export interface TurnChange {
+  key: string
+  sessionId: string
+  startAt: number
+  endAt: number
+  files: number
+  additions: number
+  deletions: number
+}
+export interface ChangedFile {
+  path: string
+  status: 'added' | 'modified' | 'deleted' | 'renamed'
+  from?: string
+  additions: number | null
+  deletions: number | null
+}
+export interface TurnPatch extends TurnChange {
+  changed: ChangedFile[]
+  patch: string
+  truncated: boolean
+}
+
+/** An engine the operator can add from Settings › Engines. */
+export interface AddableEngine {
+  id: string
+  label: string
+  description: string
+  version: string | null
+  homepage: string | null
+  /** what Silos runs at every turn once added; null when it cannot be added here */
+  command: string[] | null
+  /** the environment that command is given, besides the agent's own */
+  env?: Record<string, string>
+  unavailable?: string
+  added: boolean
+}

@@ -5,7 +5,7 @@ as identities: name, role, skills, working folder, permissions, and their
 conversations. Node 22 + TypeScript, Fastify server, React + Vite + Tailwind
 UI, no database — the filesystem is the source of truth.
 
-Read before changing anything:
+Read the part your change touches before you make it:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, rules, tests, pull requests.
 - [docs/product.md](docs/product.md) — what the user sees and why. Every UX
@@ -63,7 +63,7 @@ agent turns — otherwise the server runs real turns on your own account.
 6. **Generic data only** in code, tests and fixtures: `/home/user`,
    `example.com`, agents like `builder` or `finance`.
    `server/test/no-install-data.test.ts` enforces it.
-7. **Some text is pinned.** Tests read parts of `docs/product.md`, the
+7. **Some text is pinned.** Tests read parts of `docs/product.md` and `docs/product/`, the
    plugin's skills, briefing fragments and recipes verbatim. If a test in
    `server/test/protocol-sources.test.ts` or
    `server/test/recipes-identical.test.ts` fails after a wording change,

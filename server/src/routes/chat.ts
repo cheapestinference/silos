@@ -11,8 +11,9 @@ import { isAbsolute } from 'node:path'
 import { fallbackHarness, harnessById, harnessForId, harnessIds, harnessOf, isHarnessId, quotedIds } from '../harnesses/registry.js'
 import { outputStyleError, outputStylesFor } from '../harnesses/validate.js'
 import { providerHarnessError, providerIdError } from '../providers-validate.js'
-import { validateOverrides, validateTurnOverrides, type CockpitOverrides } from '../cockpit.js'
-import { consoleBusyFor, handOverConsoleForChat } from '../console-handover.js'
+import { validateOverrides, validateTurnOverrides, type CockpitOverrides, type CockpitPermissionMode } from '../cockpit.js'
+import type { ChatEvent } from '../chat-types.js'
+import { CONSOLE_WORKING, type ConsoleGate } from '../console-handover.js'
 import { mungePath } from '../agent-registry.js'
 import { PARAM, PURE_DOTS } from '../segments.js'
 import type { SessionIndex } from '../session-index.js'
@@ -28,7 +29,7 @@ import type { SeenStore } from '../seen-store.js'
 import type { ConversationPrefsStore } from '../conversation-prefs.js'
 import type { ModelCatalog } from '../model-catalog.js'
 import type { ProvidersStore } from '../providers-store.js'
-import type { PendingResumesStore, PendingResume } from '../pending-resumes-store.js'
+import { stoppedByArchive, type PendingResumesStore, type PendingResume } from '../pending-resumes-store.js'
 import type { GatewayModelsRefresher } from '../gateway-models.js'
 import type { AgentStateStore } from '../agent-state.js'
 import type { HarnessId, HarnessServerHooks } from '../harnesses/contract.js'
@@ -58,6 +59,7 @@ export interface ChatRoutesCtx {
   freshConsoles: Map<string, string>
   classifyAgentId: (m: SessionMeta) => string
   consoleKeyFor: (m: SessionMeta) => Promise<string>
+  consoleGate: ConsoleGate
   owners: SessionOwners
   broadcast: (msg: unknown) => void
 }
@@ -80,6 +82,7 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
     validParams,
     classifyAgentId,
     consoleKeyFor,
+    consoleGate,
   } = ctx
   const broadcast = (m: unknown): void => ctx.broadcast(m)
   // Auto-resume: runs ONE interactive turn (new or resume), broadcasts its
@@ -88,6 +91,9 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
   // successfully, and the session (folder/id) to go back to — comes from
   // chat-init (a resume re-emits it with the same id; a new session has no
   // id until that event).
+  // A turn the limit refused keeps its last word (`held`) back: the caller may
+  // go on with it on the fallback under the SAME turnId, and the client closes
+  // a turn at its chat-done — the retry would stream to nobody.
   const runInteractiveTurn = async (
     turnId: string,
     agentId: string,
@@ -95,18 +101,26 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
     resume: { sessionId: string; mode: 'append' | 'fork' } | undefined,
     cwd: string | undefined,
     overrides: CockpitOverrides | undefined,
-    title?: string,
-  ): Promise<{ rejected: boolean; resetsAt?: string; ok: boolean; sessionId?: string; folder?: string }> => {
+    o: { title?: string; permissionCeiling?: CockpitPermissionMode; windowId?: string } = {},
+  ): Promise<{ held: ChatEvent[]; rejected: boolean; resetsAt?: string; ok: boolean; sessionId?: string; folder?: string }> => {
+    const { title } = o
+    const held: ChatEvent[] = []
     let rejected = false
     let resetsAt: string | undefined
     let ok = false
     let sessionId = resume?.sessionId
     let folder: string | undefined
     try {
-      // a session with a live console (an engine with traits.handover): the
-      // console hands the session over to the chat engine first (console-handover.ts)
-      if (resume) await handOverConsoleForChat(terminals, resume.sessionId)
-      for await (const ev of chat.send({ turnId, agentId, text, resume, cwd, ...(overrides !== undefined ? { overrides } : {}) })) {
+      for await (const ev of chat.send({
+        turnId,
+        agentId,
+        text,
+        resume,
+        cwd,
+        ...(overrides !== undefined ? { overrides } : {}),
+        ...(o.permissionCeiling !== undefined ? { permissionCeiling: o.permissionCeiling } : {}),
+        ...(o.windowId !== undefined ? { windowId: o.windowId } : {}),
+      })) {
         // Naming at birth: the owner typed a title BEFORE the session had an
         // id — chat-init is the moment the id exists, so the title lands
         // right here through the same manual-rename path (manual > auto >
@@ -118,7 +132,8 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
             .refresh(ev.folder, ev.sessionId) // re-emits meta → WS (same contract as the rename route)
             .catch(() => {}) // the JSONL may not be on disk yet; the fs watcher reconciles
         }
-        broadcast(ev)
+        if (rejected && (ev.ev === 'chat-done' || ev.ev === 'chat-error')) held.push(ev)
+        else broadcast(ev)
         if (ev.ev === 'chat-init') {
           sessionId = ev.sessionId
           folder = ev.folder
@@ -137,6 +152,7 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
       broadcast({ ev: 'chat-error', turnId, error: said })
     }
     return {
+      held,
       rejected,
       ...(resetsAt !== undefined ? { resetsAt } : {}),
       ok,
@@ -150,7 +166,15 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
   // inline above, it never reaches here). resumeAt = the real reset; the
   // resident resends it once it's due. The turnCount/mtime snapshot lets
   // the resident detect the owner resent by hand (the double-send guard).
-  const armPendingResume = (agentId: string, folder: string, sessionId: string, text: string, cwd: string | undefined, resetsAt: string | undefined): void => {
+  const armPendingResume = (
+    agentId: string,
+    folder: string,
+    sessionId: string,
+    text: string,
+    cwd: string | undefined,
+    settings: Pick<PendingResume, 'overrides' | 'permissionMode'>,
+    resetsAt: string | undefined,
+  ): void => {
     if (!pendingResumes) return
     const now = new Date()
     const effReset = resetsAt ?? new Date(now.getTime() + 3600_000).toISOString()
@@ -161,14 +185,16 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
       sessionId,
       text,
       ...(cwd !== undefined ? { cwd } : {}),
+      ...settings,
       resetsAt: effReset,
       resumeAt: effReset,
       createdAt: now.toISOString(),
       attempts: 0,
       ...(meta ? { turnCount: meta.turnCount, mtime: meta.mtime } : {}),
     }
-    pendingResumes.upsert(rec)
-    broadcast({ ev: 'pending-resume', pending: rec })
+    // archived while the turn ran: stored stopped, never sent on restore
+    const kept = pendingResumes.upsert(registry.get(agentId)?.archived ? stoppedByArchive(rec) : rec)
+    broadcast({ ev: 'pending-resume', pending: kept })
   }
 
   if (pendingResumes) {
@@ -278,11 +304,9 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
         native.isNative(s.folder, s.id) || ctx.owners.ancestry.ancestorIdsOf(meta, true).some((a) => native.get(meta.folder, a)?.agentId === agent.id)
       resume = { sessionId: s.id, mode: ownThread ? 'append' : 'fork' }
       // its live console is mid-turn: handing over would kill that work
-      // (meta.mtime = the transcript's last movement — see consoleBusyFor's
-      // staleness rule for a turn left open by a dead claude)
-      if (await consoleBusyFor(terminals, s.id, meta.turnOpen, meta.mtime)) {
-        return reply.code(409).send({ error: 'The console is still working on this conversation — let it finish (or stop it there), then send from chat.' })
-      }
+      // (the gate the turn itself enters in ChatService.send — asked here
+      // so the answer is a 409, not a turn that dies)
+      if (await consoleGate.busy(s.id)) return reply.code(409).send({ error: CONSOLE_WORKING })
       // a turn of Silos' own is on it (a task wake, a message turn, another
       // chat tab) — said courteously BEFORE the console handover and before
       // the harness lock throws its raw error (never a silent
@@ -326,14 +350,23 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
 
     const turnId = randomUUID()
     const agentId = req.params.id
+    // the mode this turn runs with, read as it starts: a resend's ceiling
+    const permissionMode = chat.permissionModeFor({ agentId, cwd: effectiveCwd, resume, overrides })
+    const settings = { ...(overrides !== undefined ? { overrides } : {}), permissionMode }
+    // one the owner stopped is neither retried nor resent
+    const resend = chat.openResendable(turnId)
     void (async () => {
-      const primary = await runInteractiveTurn(turnId, agentId, text, resume, effectiveCwd, overrides, title)
+      const primary = await runInteractiveTurn(turnId, agentId, text, resume, effectiveCwd, overrides, { ...(title !== undefined ? { title } : {}) })
+      const canResume =
+        pendingResumes !== undefined && primary.rejected && !primary.ok && !resend.stopped() && primary.sessionId !== undefined && primary.folder !== undefined
+      const fb = canResume ? chat.fallbackStateOf(agentId) : null
+      if (!fb) for (const ev of primary.held) broadcast(ev)
       // Auto-resume: only when the turn was REJECTED for a limit, it
       // didn't finish successfully, and we know which session to go
       // back to (folder+id from chat-init). With no known session (a
       // new chat rejected before init) NOTHING is promised — the banner
       // can't assert an impossible resume.
-      if (!pendingResumes || !primary.rejected || primary.ok || primary.sessionId === undefined || primary.folder === undefined) return
+      if (!canResume || primary.sessionId === undefined || primary.folder === undefined) return
       const cwd = isMaster ? effectiveCwd : undefined
       // Was a FALLBACK left armed by this rate limit
       // (ChatService.noteRateLimit, a turn boundary)? Then we continue
@@ -342,24 +375,33 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
       // conversation already continued there: NO resume is armed (the
       // banner would tell the wrong truth). If the fallback ALSO gets
       // limited, we fall back to waiting for the reset as without a fallback.
-      const fb = chat.fallbackStateOf(agentId)
+      // The SAME turnId: for the client it is one turn, on screen and
+      // cancellable until the retry's own chat-done.
       if (fb) {
-        const second = await runInteractiveTurn(randomUUID(), agentId, text, { sessionId: primary.sessionId, mode: 'append' }, cwd, overrides)
-        if (second.ok && !second.rejected) return // continued on the fallback — no resume pending
-        armPendingResume(agentId, primary.folder, primary.sessionId, text, cwd, second.resetsAt ?? primary.resetsAt)
+        const second = await runInteractiveTurn(turnId, agentId, text, { sessionId: primary.sessionId, mode: 'append' }, cwd, overrides, {
+          permissionCeiling: permissionMode,
+          windowId: randomUUID(),
+        })
+        for (const ev of second.held) broadcast(ev)
+        if ((second.ok && !second.rejected) || resend.stopped()) return // continued on the fallback, or stopped — no resume pending
+        armPendingResume(agentId, primary.folder, primary.sessionId, text, cwd, settings, second.resetsAt ?? primary.resetsAt)
         return
       }
-      armPendingResume(agentId, primary.folder, primary.sessionId, text, cwd, primary.resetsAt)
-    })().catch((err) => {
-      // Fire-and-forget: runInteractiveTurn guards chat.send() internally,
-      // but the auto-resume arming that runs AFTER it (armPendingResume →
-      // pendingResumes.upsert → writeFileSync/renameSync) can throw on a
-      // full/read-only disk (a real container-volume scenario). Without
-      // this .catch the rejection is unhandled and Node 22 kills the whole
-      // process — every live console and in-flight turn with it. Same rule
-      // resident.ts already enforces on its tick loop.
-      console.error('[chat turn-completion]', err instanceof Error ? err.message : err)
-    })
+      armPendingResume(agentId, primary.folder, primary.sessionId, text, cwd, settings, primary.resetsAt)
+    })()
+      .finally(() => {
+        resend.close()
+      })
+      .catch((err) => {
+        // Fire-and-forget: runInteractiveTurn guards chat.send() internally,
+        // but the auto-resume arming that runs AFTER it (armPendingResume →
+        // pendingResumes.upsert → writeFileSync/renameSync) can throw on a
+        // full/read-only disk (a real container-volume scenario). Without
+        // this .catch the rejection is unhandled and Node 22 kills the whole
+        // process — every live console and in-flight turn with it. Same rule
+        // resident.ts already enforces on its tick loop.
+        console.error('[chat turn-completion]', err instanceof Error ? err.message : err)
+      })
     return reply.code(202).send({ turnId })
   })
 
@@ -491,8 +533,10 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
       // long as the change takes effect.
       // Each harness says how (Harness.server pushPin — OpenCode settles
       // the TUI's own selection on screen or asks for a restart; Claude
-      // types `/model <id>` into its pane); one without a way leaves a
-      // live console's pick for the next launch ('next-turn').
+      // types `/model <id>` into its pane); one without a way has its live
+      // console relaunched on the pick ('restart': the launch reads the pin)
+      // — left for «the next launch», the console kept running on the old
+      // provider while Silos showed the new one.
       //  The answer is absent when the pick touches no console at all (a
       //  Claude conversation with no live console: the pin simply waits).
       let applied: 'live' | 'restart' | 'next-turn' | null = null
@@ -506,13 +550,17 @@ export function chatRoutes(app: FastifyInstance, ctx: ChatRoutesCtx): void {
         if (key === null) {
           const meta = index.getMeta(req.params.folder, req.params.id)
           const candidate = meta ? await consoleKeyFor(meta) : req.params.id
-          key = (await terminals.hasConsole(candidate)) ? candidate : null
+          const movedOn = candidate === req.params.id && terminals.consoleKeyOf(candidate) === null
+          key = !movedOn && (await terminals.hasConsole(candidate)) ? candidate : null
         }
-        applied = pushPin ? await pushPin(req.params.id, key, patch, prefs) : key ? 'next-turn' : null
+        applied = pushPin ? await pushPin(req.params.id, key, patch, prefs) : key ? 'restart' : null
       }
-      // `applied` only when a console was touched (its engine's pushPin, or 'next-turn' for a live console
+      // `applied` only when a console was touched (its engine's pushPin, or 'restart' for a live console
       // of an engine without one) — a conversation with no live console simply takes its pin on the next turn
-      return { prefs, ...(applied !== null ? { applied } : {}) }
+      // `lostChoice`: what it still cannot run after the pick (runs-on.ts)
+      const picked = index.getMeta(req.params.folder, req.params.id)
+      const lostChoice = picked ? (chat.lostChoiceOf?.(classifyAgentId(picked), { folder: req.params.folder, sessionId: req.params.id }) ?? null) : null
+      return { prefs, ...(applied !== null ? { applied } : {}), ...(lostChoice ? { lostChoice } : {}) }
     }
     app.patch<{ Params: SessionParams; Body: unknown }>('/api/sessions/:folder/:id/prefs', patchConvPrefs)
   }

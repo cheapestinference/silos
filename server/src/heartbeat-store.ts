@@ -11,7 +11,8 @@
 // pending to re-arm, today's counts — is kept here, written as each
 // heartbeat run is written (noteRun), and read from here.
 // ~/.silos/heartbeats/<agentId>/state.json — same seal, same fence.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { sealHooks } from './seal-hooks.js'
 import { join } from 'node:path'
 import { CONSIDERED_KEEP_LINES, CONSIDERED_PROMPT_DAYS_MS, CONSIDERED_PROMPT_MAX } from './limits.js'
@@ -92,9 +93,7 @@ export class HeartbeatStore {
     const f = this.stateFile(agentId)
     const text = `${JSON.stringify(st)}\n`
     if (sealHooks().write?.(f, text) === true) return
-    const tmp = `${f}.tmp`
-    writeFileSync(tmp, text)
-    renameSync(tmp, f)
+    replaceOwnFile(f, text)
   }
 
   /** A heartbeat run as the resident writes it (its start, its end, a skip,
@@ -175,9 +174,7 @@ export class HeartbeatStore {
     const lines = [...this.lines(agentId), c].slice(-CONSIDERED_KEEP_LINES)
     const text = `${lines.map((x) => JSON.stringify(x)).join('\n')}\n`
     if (sealHooks().write?.(f, text) === true) return
-    const tmp = `${f}.tmp`
-    writeFileSync(tmp, text)
-    renameSync(tmp, f)
+    replaceOwnFile(f, text)
   }
 
   private lines(agentId: string): Considered[] {
@@ -230,9 +227,7 @@ export class HeartbeatStore {
     const f = this.file(agentId)
     const text = `${next.map((x) => JSON.stringify(x)).join('\n')}\n`
     if (sealHooks().write?.(f, text) === true) return n
-    const tmp = `${f}.tmp`
-    writeFileSync(tmp, text)
-    renameSync(tmp, f)
+    replaceOwnFile(f, text)
     return n
   }
 

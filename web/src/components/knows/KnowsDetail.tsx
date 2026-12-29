@@ -24,6 +24,7 @@ import { relTime } from '../../lib/rel-time'
 import { Markdown } from '../Turn'
 import { ConfirmButton } from '../ConfirmButton'
 import { FileViewer } from '../FileViewer'
+import { ChangedOnDisk, changedOnDisk } from '../ChangedOnDisk'
 import { MachineSaveConfirm, needsMachineConfirm } from './MachineSaveConfirm'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -96,15 +97,21 @@ export function MemoryDetail({
   const [notice, setNotice] = useState<string | null>(null)
   // a machine file: the server asked for the owner's confirm (MachineSaveConfirm)
   const [confirming, setConfirming] = useState(false)
+  // the version `content` was read at (null: no file yet) — a save says it
+  const [version, setVersion] = useState<string | null>(null)
+  // a save refused because the file moved since: what it holds now, and
+  // whether that save already carried the machine confirm
+  const [conflict, setConflict] = useState<{ version: string | null; confirmed: boolean } | null>(null)
 
   useEffect(() => {
     if (!exists) return
     let cancelled = false
-    Promise.resolve(folder ? api.memory.read(path, folder) : api.memory.read(path))
-      .then((t) => {
+    Promise.resolve(folder ? api.memory.open(path, folder) : api.memory.open(path))
+      .then((f) => {
         if (cancelled) return
-        setContent(t ?? '')
-        if (startEditing) setDraft(t ?? '') // the editor opens on the real bytes
+        setContent(f.content)
+        setVersion(f.version)
+        if (startEditing) setDraft(f.content) // the editor opens on the real bytes
       })
       .catch((e: unknown) => {
         if (!cancelled) setGone(errText(e))
@@ -125,20 +132,46 @@ export function MemoryDetail({
   if (gone !== null) return <Gone what="note" detail={gone} />
   if (content === null) return <p className="px-4 py-4 text-sm text-ink-2">Loading…</p>
 
-  async function save(confirmed = false): Promise<void> {
+  // `over`: the version an «Overwrite it» replaces on purpose
+  async function save(confirmed = false, over: string | null = version): Promise<void> {
     setSaving(true)
     setNotice(null)
     try {
-      const opts = { ...(folder ? { folder } : {}), ...(confirmed ? { confirmed: true } : {}) }
-      const { backup } = await (Object.keys(opts).length > 0 ? api.memory.write(path, draft, opts) : api.memory.write(path, draft))
+      const { backup, version: saved } = await api.memory.write(path, draft, {
+        version: over,
+        ...(folder ? { folder } : {}),
+        ...(confirmed ? { confirmed: true } : {}),
+      })
+      setVersion(saved)
+      setConflict(null)
       setContent(draft)
       setEditing(false)
       setConfirming(false)
       setNotice(backup ? `Backed up to ${backup}` : 'Saved')
       onSaved?.()
     } catch (e) {
-      if (!confirmed && needsMachineConfirm(e)) setConfirming(true)
+      const moved = changedOnDisk(e)
+      if (moved) {
+        setConfirming(false)
+        setConflict({ ...moved, confirmed })
+      } else if (!confirmed && needsMachineConfirm(e)) setConfirming(true)
       else setNotice(`Error: ${errText(e)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // the conflict's «Reload the file»: the edit is dropped for what is on disk
+  async function reload(): Promise<void> {
+    setSaving(true)
+    try {
+      const f = await (folder ? api.memory.open(path, folder) : api.memory.open(path))
+      setContent(f.content)
+      setDraft(f.content)
+      setVersion(f.version)
+      setConflict(null)
+    } catch (e) {
+      setNotice(`Error: ${errText(e)}`)
     } finally {
       setSaving(false)
     }
@@ -178,7 +211,15 @@ export function MemoryDetail({
           {notice}
         </p>
       ) : null}
-      {editing && confirming ? (
+      {editing && conflict ? (
+        <ChangedOnDisk
+          gone={conflict.version === null}
+          busy={saving}
+          onReload={() => void reload()}
+          onOverwrite={() => void save(conflict.confirmed, conflict.version)}
+          onKeepEditing={() => setConflict(null)}
+        />
+      ) : editing && confirming ? (
         <MachineSaveConfirm saving={saving} onConfirm={() => void save(true)} onKeepEditing={() => setConfirming(false)} />
       ) : (
         <div className="mt-3 flex items-center justify-end gap-3">
@@ -199,7 +240,7 @@ export function MemoryDetail({
                 type="button"
                 onClick={() => void save()}
                 disabled={saving}
-                className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
+                className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
               >
                 {saving ? 'Saving…' : saveLabel}
               </button>
@@ -382,13 +423,13 @@ export function ContextDetail({
             </span>
           ))}
         </p>
-        {error ? <span className="text-terracotta">{error}</span> : null}
+        {error ? <span className="text-terracotta-strong">{error}</span> : null}
         {given ? (
           <button
             type="button"
             onClick={() => void promote()}
             title={`Every conversation of ${agent.name} is told about it from then on`}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-ink-2 hover:text-terracotta"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-ink-2 hover:text-terracotta-strong"
           >
             Give to {agent.name}
           </button>
@@ -398,8 +439,8 @@ export function ContextDetail({
             onConfirm={() => void remove()}
             ariaLabel={`Delete ${item.name}`}
             confirmLabel={<span className="font-medium">Delete?</span>}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-ink-2 hover:text-terracotta"
-            armedClassName="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-terracotta"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-ink-2 hover:text-terracotta-strong"
+            armedClassName="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-terracotta-strong"
           >
             <Trash2 size={12} aria-hidden="true" /> Delete
           </ConfirmButton>

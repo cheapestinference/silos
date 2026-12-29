@@ -150,7 +150,7 @@ test('the same archetype, another manifest: documents (different columns, facets
 })
 
 test("⌘K lists each active silo; Home's silo rows open the record page", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   // a needs-you silo row (the overdue invoice), in the manifest's words —
   // in the Needs you list (Home's one list; its head opens it all)
   const row = (await openNeedsYou(page)).getByText(/F2026-0401 · Acme SL — outstanding · due/).first()

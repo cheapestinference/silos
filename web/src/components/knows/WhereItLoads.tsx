@@ -327,7 +327,7 @@ export function WhereItLoads({
                   </span>
                   {l.door ? (
                     l.door.url ? (
-                      <a href={l.door.url} target="_blank" rel="noreferrer" className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                      <a href={l.door.url} target="_blank" rel="noreferrer" className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                         Manage in {l.door.where} ›
                       </a>
                     ) : (
@@ -355,7 +355,7 @@ export function WhereItLoads({
                             ? 'border-ink bg-ink text-canvas hover:bg-ink-2'
                             : 'border-line text-ink-2 hover:border-ink-3 hover:text-ink'
                           : own
-                            ? 'border-terracotta/50 bg-terracotta/10 text-terracotta hover:bg-terracotta/15'
+                            ? 'border-terracotta/50 bg-terracotta/10 text-terracotta-strong hover:bg-terracotta/15'
                             : 'border-line text-ink-3 hover:border-ink-3 hover:text-ink'
                       }`}
                     >
@@ -386,7 +386,7 @@ export function WhereItLoads({
                             type="button"
                             onClick={() => void useStore.getState().openSession(from.folder, from.id, { exact: true })}
                             title="Its console takes the change when it restarts — ↻ in the conversation"
-                            className="text-ink-2 hover:text-terracotta"
+                            className="text-ink-2 hover:text-terracotta-strong"
                           >
                             Back to restart its console ›
                           </button>
@@ -412,7 +412,7 @@ export function WhereItLoads({
                       disabled={onlyBusy}
                       onClick={() => void askOnly(l, lineKey)}
                       title={`Make ${row.label} ${who}’s alone — the project and every other agent move with it`}
-                      className="mt-0.5 block text-[10.5px] text-ink-2 underline decoration-ink-3/40 decoration-dotted underline-offset-[3px] hover:text-terracotta disabled:opacity-50"
+                      className="mt-0.5 block text-[10.5px] text-ink-2 underline decoration-ink-3/40 decoration-dotted underline-offset-[3px] hover:text-terracotta-strong disabled:opacity-50"
                     >
                       Make it {who}’s alone
                     </button>
@@ -430,7 +430,7 @@ export function WhereItLoads({
                       {adds ??
                         `Also turns ${to} ${reaches === 1 ? 'one other row' : `${reaches} other rows`} for ${who} — the same name reaches ${reaches === 1 ? 'it' : 'them'}.`}
                     </span>
-                    <button type="button" onClick={flip} className="text-terracotta hover:underline">
+                    <button type="button" onClick={flip} className="text-terracotta-strong hover:underline">
                       Turn {to} for {who}
                     </button>
                     <button type="button" onClick={() => setAsking(null)} className="text-ink-3 hover:text-ink">
@@ -453,7 +453,7 @@ export function WhereItLoads({
                         type="button"
                         disabled={writing !== null}
                         onClick={() => void write('project', to)}
-                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
                       >
                         {writing === 'project' ? '…' : `Turn ${to} in this project`}
                       </button>
@@ -476,7 +476,7 @@ export function WhereItLoads({
                         type="button"
                         disabled={onlyBusy}
                         onClick={() => void writeOnly()}
-                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
                       >
                         {onlyBusy ? '…' : `Make it ${who}’s alone`}
                       </button>
@@ -499,7 +499,7 @@ export function WhereItLoads({
                         type="button"
                         disabled={writing !== null}
                         onClick={() => void write('machine', to, sentence !== null)}
-                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
                       >
                         {writing === 'machine' ? '…' : to === 'off' ? 'Turn off on this machine' : adds ? 'Add on this machine' : 'Turn on for this machine'}
                       </button>
@@ -524,7 +524,7 @@ export function WhereItLoads({
           <p key={i} className="pt-1 text-[11px] text-ink-3" data-testid="also-in">
             {a.words}{' '}
             {a.door ? (
-              <button type="button" data-testid="also-in-door" onClick={() => void openFrom(a.door!)} className="text-ink-2 hover:text-terracotta">
+              <button type="button" data-testid="also-in-door" onClick={() => void openFrom(a.door!)} className="text-ink-2 hover:text-terracotta-strong">
                 «{a.title}» ›
               </button>
             ) : (

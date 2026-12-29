@@ -195,12 +195,12 @@ function ProviderGroup({
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
             <span className="truncate text-sm text-ink">{title}</span>
-            {isPicked ? <span className="shrink-0 text-[11px] text-terracotta">now</span> : null}
+            {isPicked ? <span className="shrink-0 text-[11px] text-terracotta-strong">now</span> : null}
           </span>
           <span className="block truncate font-mono text-[11px] text-ink-2">{meta()}</span>
         </span>
         {loggedOut ? (
-          <span className="shrink-0 text-[11px] font-medium text-terracotta">{open ? '' : 'Sign in'}</span>
+          <span className="shrink-0 text-[11px] font-medium text-terracotta-strong">{open ? '' : 'Sign in'}</span>
         ) : (
           <span className="shrink-0 text-[11px] text-ink-3">{unusable ? '' : count}</span>
         )}

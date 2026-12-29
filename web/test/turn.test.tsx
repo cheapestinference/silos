@@ -65,7 +65,7 @@ function resetStore(): void {
     detail: null,
     filter: '',
     active: null,
-    execOut: null,
+    execOuts: {},
     modal: null,
     error: null,
     userTextPersisted: false,

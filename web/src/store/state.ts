@@ -9,7 +9,7 @@ import type {
   AgentView,
   Automation,
   ConvPrefs,
-  ExecResult,
+  ExecOutcome,
   KnowsEvent,
   ModelInfo,
   PendingResume,
@@ -17,6 +17,7 @@ import type {
   ProjectsPrefs,
   Run,
   SessionDetail,
+  SiloAvailable,
   SiloDescriptor,
   UsesPrefs,
   WsEvent,
@@ -54,7 +55,9 @@ export interface State {
   // viewer in localStorage, lib/tasks-prefs.ts)
   sidebarList: SidebarList
   active: ChatTurnState | null // the turn in progress (streaming)
-  execOut: ExecResult | null // the result of the last !command
+  // the last !command's outcome (a failed request included) of each conversation, by the view it was run in
+  // (viewKeyOf) — read with execOutHere; the next message sent there clears it
+  execOuts: Record<string, ExecOutcome>
   // AgentModal only handles 'create' (create) now — editing an agent no
   // longer opens a modal or drawer, it navigates to AgentPage (page/tab='settings').
   // 'palette' (palette) — the command palette (⌘K, CommandPalette.tsx), the
@@ -67,6 +70,12 @@ export interface State {
   skipWelcome(): void
   // the sidebar's «+» menu, open — also from the empty list's door
   newMenuOpen: boolean
+  // the app being added (AddAppSheet, over any page): its silo's id
+  addingApp: string | null
+  setAddingApp(id: string | null): void
+  /** the app whose update is being weighed (UpdateAppSheet) */
+  updatingApp: { silo: string; id: string } | null
+  setUpdatingApp(of: { silo: string; id: string } | null): void
   setNewMenuOpen(open: boolean): void
   // the folder prefilled when opening 'create' from a Sidebar group header's
   // "+ agent" hover, or from ProjectPage's "+ Create an agent for these" —
@@ -85,14 +94,12 @@ export interface State {
   // stopped its processes says what it stopped): tied to the exact message
   // like errorAction, drawn quiet and dismissed like any other
   reportOnly: string | null
-  // the text that was attempted to send and failed, with the agent it was
-  // headed to — the Composer only restores it if the selected agent
-  // matches (a queue-drain failure almost always targets a DIFFERENT agent
-  // than the one visible; restoring it blindly would misdeliver the text between agents).
-  failedDraft: { agentId: string; text: string } | null
-  // a one-shot seed for the Composer of a NEWLY opened chat — same
-  // agent-matching guard as failedDraft (only consumed when selectedAgentId
-  // matches). Used by edit-by-chat (askAgentAboutFile) to pre-fill the
+  // texts whose send failed, by the conversation they were for (draftKeyOf) —
+  // the Composer restores one only into that conversation. A queued message
+  // that fails is never here: it goes back to the queue.
+  failedDrafts: Record<string, string>
+  // a one-shot seed for the Composer of a NEWLY opened chat — only consumed
+  // when selectedAgentId matches. Used by edit-by-chat (askAgentAboutFile) to pre-fill the
   // conversation with the file being discussed. Cleared once consumed.
   composerSeed: { agentId: string; text: string } | null
   queue: QueueItem[] // messages written while a turn was streaming, each with its destination already fixed
@@ -155,6 +162,9 @@ export interface State {
   // number, not a boolean: two requests in a row with nothing else
   // changing must still fire the effect twice.
   composerFocusRequest: number
+  // the conversation («folder/id») picked from the keyboard, whose message
+  // box takes the focus once it is on screen (hooks/useConversationFocus)
+  focusConversation: string | null
   // REAL slash commands per session (`${folder}/${sessionId}` → list),
   // captured from each session's chat-init. The composer offers the open
   // conversation's in its '/' menu. With no entry (a new chat with no init
@@ -169,6 +179,10 @@ export interface State {
   // the context column reads it: an open question in a console is answered
   // in Claude's own dialog, so the column doesn't repeat it
   consoleShown: string | null
+  // the KEY of the console the main pane has on screen (ConsoleView writes
+  // it), null with none — a session the server says that console now holds is
+  // followed (applyWs 'session')
+  consoleOnScreen: string | null
   // overwritten every time a turn sent in memory mode finishes (finishTurn)
   // — AgentPage/MemoryDrawer observes it to reload the open file if its
   // path matches the one that was just saved. `ts` (not a boolean) because
@@ -181,6 +195,9 @@ export interface State {
   // installed silo — ⌘K, the rail (rail-granted ones) and the silo pages
   // read them. Empty while none is installed: the whole surface is invisible.
   silos: SiloDescriptor[]
+  // what Silos ships and holds nowhere yet; null = not read yet (nothing to
+  // say of a first run until it is — App.tsx)
+  siloOffers: SiloAvailable[] | null
   // The conversation view: 'console' (the real claude) or 'chat' (our own).
   // Sticky (not reset per session); starts in console by default.
   chatMode: 'chat' | 'console'
@@ -293,14 +310,17 @@ export interface State {
   // project selector), not the dossier. Turns itself off (goes inert) as
   // soon as `selected` is genuinely set — see applyChatEvent/chat-init.
   newChatOpen: boolean
+  // moves whenever the open conversation changes: tells one new chat from the
+  // next (viewKeyOf)
+  newChatSeq: number
   // naming at birth: the title typed on the "New conversation" header
   // before the first message — travels as `title` on the first send (the
   // server applies it as the manual rename at chat-init) and is consumed
   // there. null = the conversation will be named by its content (raw/auto).
   newChatTitle: string | null
-  // the real console's new conversation: the server names the session id
-  // up front (`--session-id` = console key) but nothing persists until the
-  // first message. Remembered here so the session event for THAT id hands
+  // the real console's new conversation: the KEY of the console the open
+  // new chat shows. Nothing persists until the first message. Remembered here
+  // so the event of the session born in it (SessionView.consoleKey) hands
   // the new chat off to its session (selected/detail/title) the way
   // chat-init does for the SDK engine — without it the header stayed on
   // "New conversation" and the sidebar grew a separate "(untitled)" row.
@@ -385,6 +405,8 @@ export interface State {
   // adds to the server's facts («X is on it · <tool> · <n>s ago», TaskLive.tsx)
   turnPulse: Record<string, TurnPulse>
   providers: ProviderView[]
+  // engines whose own login has nothing to run on (GET /api/providers)
+  ownLoginEmpty: string[]
   // the cockpit's selectors: an honest model catalog (GET /api/models —
   // ALWAYS from the SDK via the server, never hardcoded; empty = an honest
   // empty and CockpitChips falls back to "models seen in use") + the
@@ -416,7 +438,7 @@ export interface State {
   removeFromStash(key: string): void
   pinItem(source: string, ref: string): void
   selectAgent(id: string): void
-  openSession(folder: string, id: string, opts?: { exact?: boolean }): Promise<void>
+  openSession(folder: string, id: string, opts?: { exact?: boolean; focus?: boolean }): Promise<void>
   closeSession(): void
   chooseProject(cwd: string): void
   // decides chat vs. exec by the '!' prefix; queues if a turn is in
@@ -463,6 +485,7 @@ export interface State {
   requestComposerFocus(): void
   requestConsoleRestart(): void
   setConsoleShown(key: string | null): void
+  setConsoleOnScreen(key: string | null): void
   // a minimal patch for one axis of the faceted filter — no UI yet, but the
   // contract already demands this binding.
   selectFilter(axis: keyof NavFilter, values: string[]): void
@@ -519,6 +542,9 @@ export interface State {
   // a new chat (composer/project selector) for the already-selected agent —
   // used by "+ New conversation" (the Sidebar and the ⋯ menu).
   startNewConversation(): void
+  // Back to a new chat left behind (`view` = its viewKeyOf): that same one,
+  // with what waits in it — or the conversation it became meanwhile
+  returnToNewConversation(agentId: string, view: string): Promise<void>
   // naming at birth — see State.newChatTitle (null clears the draft name)
   setNewChatTitle(title: string | null): void
   setPendingConsole(id: string | null): void
@@ -536,7 +562,7 @@ export interface State {
   // interactive engine hands that console its own sign-in tools for the
   // waiting server. False: no agent starts there (no door).
   askSignIn(folder: string, draft: string, prefer?: string): boolean
-  // the new console the cue was shown beside got its key (its session id)
+  // the new console the cue was shown beside got its key
   pinConsoleCue(console: string): void
   dropConsoleCue(): void
   // collapses/expands an agent's row in the Sidebar — persisted (see collapsedAgents above).

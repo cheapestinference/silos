@@ -14,7 +14,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, cleanupTempDirs, openNeedsYou, touchTasksLive, type E2EServer, shotsDir } from './helpers'
+import { startServer, openConsole, cleanupTempDirs, openNeedsYou, touchTasksLive, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS = process.env.SILOS_SHOTS ? shotsDir('task-view') : null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
@@ -40,7 +40,8 @@ async function shot(page: Page, name: string): Promise<void> {
 const row = (page: Page, ref: string) => page.locator('main').locator(`[data-task="${ref}"]`)
 
 test('the sidebar switch is the door to Tasks, on Yours; «All tasks» opens Open; the choice is remembered', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
+  await openConsole(page)
   const sw = page.getByTestId('sidebar-list-switch')
   await sw.getByRole('tab', { name: 'Tasks' }).click()
   await expect(page.getByTestId('sidebar-tasks')).toBeVisible()
@@ -196,7 +197,7 @@ test("a file is a sheet over the task, Back closes it; the plan crumb is the pla
 test("the conversation header names its task; Home's gate row says what it unblocks and opens the task", async ({ page }) => {
   await page.goto(`${srv.url}/agent/e2e/c/${encodeURIComponent('-tmp-e2e-tasks')}/tasks-live-1?token=${srv.token}`)
   await expect(page.getByTestId('conversation-task')).toContainText('Write the launch post')
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const gate = inbox.locator('li', { hasText: 'Choose the docs theme' })
   await expect(gate).toContainText('unblocks 1 task of Web')
@@ -275,7 +276,7 @@ test('the folded sidebar, dark and on a phone', async ({ browser }) => {
     window.localStorage.setItem('silos.sidebar.list', 'tasks')
     window.localStorage.setItem('silos.sidebar.tasks.expanded', '[]')
   })
-  await p2.goto(`${srv.url}/?token=${srv.token}`)
+  await p2.goto(`${srv.url}/console?token=${srv.token}`)
   await p2.getByRole('button', { name: 'agents and conversations' }).click()
   await expect(p2.getByTestId('sidebar-tasks-now')).toBeVisible()
   await shot(p2, 'sidebar-folded-phone.png')

@@ -1,6 +1,15 @@
+import { AppFramePage } from './components/silo/AppFramePage'
+import { AddAppHost } from './components/AddAppSheet'
+import { UpdateAppHost } from './components/UpdateAppSheet'
+import { AddPage } from './components/AddPage'
+import { AppRail } from './components/AppRail'
 import { FileViewerHost } from './components/FileViewerHost'
 import { useEffect } from 'react'
 import { useStore } from './store'
+import { hasSidebar, withDoors, consoleOff, goesOffWithConsole } from './lib/rail'
+import { ConsoleOff } from './components/ConsoleOff'
+import { useMinWidth } from './hooks/useMinWidth'
+import { landOnGate, leaveIfSignedOut } from './lib/auth'
 import { WsClient } from './lib/ws'
 import { connectRouter, restoreFromUrl } from './lib/router'
 import { Sidebar } from './components/Sidebar'
@@ -19,8 +28,9 @@ import { SystemPage } from './components/system/SystemPage'
 import { VaultPage } from './components/VaultPage'
 import { SiloPage } from './components/silo/SiloPage'
 import { Welcome } from './components/Welcome'
-import { instanceEmpty } from './lib/first-run'
+import { firstRun } from './lib/first-run'
 import { HomePage } from './components/home/HomePage'
+import { Home } from './components/home/Home'
 import { AgentModal } from './components/AgentModal'
 import { NewProjectModal } from './components/NewProjectModal'
 import { CreateSkillDialog } from './components/CreateSkillDialog'
@@ -42,11 +52,25 @@ function MainPane() {
   // anywhere → the cold-start pane becomes the welcome, until the first
   // agent exists. Never shows once the instance has any life in it.
   const welcomeSkipped = useStore((s) => s.welcomeSkipped)
-  if (page === null && instanceEmpty(agents) && !welcomeSkipped) return <Welcome />
-  // '/' is Home (docs/product.md: the pulse + the inbox). The master's
-  // cold-start chat lives at /agent/master/new, not here.
-  if (page === null && agents.length > 0) return <HomePage />
-  if (page?.kind === 'project') return <ProjectPage />
+  // an install with an app is not one: Home says what runs here. Until the
+  // silos are read neither is painted, so Welcome never shows and goes
+  const apps = useStore((s) => withDoors(s.silos).length)
+  const silosRead = useStore((s) => s.siloOffers !== null)
+  const silos = useStore((s) => s.silos)
+  const off = consoleOff(silos)
+  if (page === null && !welcomeSkipped && firstRun(agents, apps)) return silosRead ? <Welcome /> : null
+  // the Console turned off: its pages say so — and none is painted before
+  // the silos are read, so it never shows and goes
+  if (goesOffWithConsole(page, silos)) {
+    if (!silosRead) return null
+    if (off) return <ConsoleOff />
+  }
+  // '/' is Home (docs/product.md, moment 0: what runs here, and on what);
+  // the Console starts at /console. The master's cold-start chat lives at
+  // /agent/master/new, not here.
+  if (page === null) return <Home />
+  if (page.kind === 'console') return <HomePage />
+  if (page.kind === 'project') return <ProjectPage />
   if (page?.kind === 'settings') return <SettingsPage />
   if (page?.kind === 'automation') return <AutomationsPage />
   if (page?.kind === 'automations') return <AutomationsListPage />
@@ -60,13 +84,22 @@ function MainPane() {
   if (page?.kind === 'files') return <FilesPage />
   if (page?.kind === 'vault') return <VaultPage sign={page.sign} entry={page.entry} add={page.add} />
   if (page?.kind === 'silo') return <SiloPage />
+  if (page?.kind === 'add') return <AddPage />
+  if (page?.kind === 'app') return <AppFramePage key={`${page.silo}/${page.app}`} silo={page.silo} app={page.app} />
   return <AgentPage />
 }
 
 export function App() {
+  const page = useStore((s) => s.page)
   const error = useStore((s) => s.error)
   const mobileView = useStore((s) => s.mobileView)
   const unreadCount = useStore((s) => s.unreadAgentIds.size)
+  // only the Console's pages carry its sidebar; on a phone the list is a screen
+  // of its own, opened on purpose from any page
+  const atDesk = useMinWidth('md')
+  const silos = useStore((s) => s.silos)
+  const off = consoleOff(silos)
+  const sidebar = hasSidebar(page, silos) || (!atDesk && mobileView === 'list' && !off)
 
   // the tab badge: a '● ' prefix while there are finished turns the user
   // hasn't seen yet (see unreadAgentIds in store.ts). No Notification API
@@ -121,6 +154,10 @@ export function App() {
         useStore.setState({ connection: status })
         if (previous === 'reconnecting' && status === 'connected') void useStore.getState().resync()
       },
+      onSignedOut: landOnGate,
+      onRefused: () => {
+        void leaveIfSignedOut()
+      },
     })
     ws.connect()
     // the live clock: nowTick refreshes every 30s here (besides on every
@@ -129,10 +166,11 @@ export function App() {
     // another event (the "zombie live" bug).
     const liveClock = setInterval(() => useStore.setState({ nowTick: Date.now() }), 30_000)
     // a tap on a Silos notification (public/sw.js) while Silos is open: the
-    // worker controls no page, so it says «open Home» and this page goes there
+    // worker controls no page, so it says «open the Console» (where Needs you
+    // is) and this page goes there
     const sw = 'serviceWorker' in navigator ? navigator.serviceWorker : null
     const onWorkerMessage = (e: MessageEvent): void => {
-      if ((e.data as { silos?: unknown } | null)?.silos === 'open-home') useStore.getState().changePage(null)
+      if ((e.data as { silos?: unknown } | null)?.silos === 'open-console') useStore.getState().changePage({ kind: 'console' })
     }
     sw?.addEventListener('message', onWorkerMessage)
     sw?.startMessages()
@@ -146,7 +184,7 @@ export function App() {
   }, [])
 
   return (
-    <div className="app-shell flex h-screen w-screen overflow-hidden bg-canvas text-ink">
+    <div className="app-shell flex max-md:flex-col h-screen w-screen overflow-hidden bg-canvas text-ink">
       {/* the reconnection band, part of the system notices family — amber,
           mono, a subtle pulse, with "Reconnected" fading out on return (see
           ReconnectBand.tsx). */}
@@ -154,27 +192,32 @@ export function App() {
       {/* its calm sibling: "this tab runs an older build — reload?" (see
           UpdateBand.tsx). Below the reconnect band in z so a drop wins. */}
       <UpdateBand />
-      <Sidebar />
-      {/* below md, only one column is visible at a time, governed by
+      {/* the apps rail: a column at the far left, a phone's bottom bar */}
+      <AppRail />
+      <div className="flex min-h-0 min-w-0 flex-1">
+        {sidebar ? <Sidebar /> : null}
+        {/* below md, only one column is visible at a time, governed by
           mobileView ('list' | 'chat' — the unified sidebar absorbed the
           threads column); md:/lg: force flex regardless of the flag — it's
-          inert from md up (CSS-gated by breakpoint). With no bottom bar on
-          the rail, <main> no longer needs the pb-14 gap.
+          inert from md up (CSS-gated by breakpoint).
           min-w-0: without it, a flex-1 <main> inside the root row keeps its
           default min-width:auto and grows to fit its widest inner content
           (e.g. a long conversation title in ConversationHeader, AgentPage.tsx)
           instead of letting THAT content truncate — the app-shell's
           overflow-hidden only clips visually, it doesn't prevent the real
           overflow (a real bug, visible on mobile with long titles). */}
-      <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} md:flex min-w-0 flex-1 flex-col`}>
-        <MainPane />
-      </main>
+        <main className={`${mobileView === 'chat' || off ? 'flex' : 'hidden'} md:flex min-w-0 flex-1 flex-col`}>
+          <MainPane />
+        </main>
+      </div>
       <AgentModal />
       <NewProjectModal />
       <CreateSkillDialog />
       <ShortcutsOverlay />
       <CommandPalette />
       <SessionModal />
+      <AddAppHost />
+      <UpdateAppHost />
       <FileViewerHost />
       {error !== null ? <ErrorStrip /> : null}
     </div>

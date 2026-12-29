@@ -83,7 +83,8 @@ export interface KindDescriptor {
   // «Kernel-verbs»): each with the catalog's word for its door and its
   // guard field; every row then says in `verbs` which of them hold for it
   // (its declared `when`). Absent: the kind declares none.
-  verbs?: Array<{ name: string; says: string; pending: string; guard: string }>
+  // `opens`: the answer carries an address the page opens in a new tab
+  verbs?: Array<{ name: string; says: string; pending: string; guard: string; opens?: true }>
   // the list view's fold (list `fold`): its `label` — what the folded
   // records are, in a few words («ended or another user's») — or null when
   // the view folds without saying (the page says «N more»); the whole
@@ -160,6 +161,7 @@ export interface DeclaredKernelVerb {
   says: string
   pending: string
   guard: string
+  opens?: true
   when: unknown
 }
 export function kernelVerbsOf(manifest: Json, kind: string): DeclaredKernelVerb[] {
@@ -167,7 +169,7 @@ export function kernelVerbsOf(manifest: Json, kind: string): DeclaredKernelVerb[
   return actions.flatMap((a) => {
     if (a.verb !== 'kernel-verb' || a.kind !== kind || !isStr(a.name)) return []
     const kv = kernelVerb(a.name)
-    return kv ? [{ name: a.name, says: kv.says, pending: kv.pending, guard: kv.guard, when: a.when }] : []
+    return kv ? [{ name: a.name, says: kv.says, pending: kv.pending, guard: kv.guard, ...(kv.opens ? { opens: true as const } : {}), when: a.when }] : []
   })
 }
 
@@ -637,7 +639,9 @@ export function recordsPage(
       stateEdit: stateEditOf(manifest, info),
       fold:
         foldWhen !== undefined ? { label: isObj(view?.fold) && isStr(view.fold.label) && view.fold.label.trim() !== '' ? view.fold.label.trim() : null } : null,
-      ...(verbs.length > 0 ? { verbs: verbs.map(({ name, says, pending, guard }) => ({ name, says, pending, guard })) } : {}),
+      ...(verbs.length > 0
+        ? { verbs: verbs.map(({ name, says, pending, guard, opens }) => ({ name, says, pending, guard, ...(opens ? { opens } : {}) })) }
+        : {}),
       ...((kk) => (kk ? { reads: kk.reads } : {}))(kernelKindFor(manifest, info.name)),
     },
     total: all.length,
@@ -814,10 +818,19 @@ export function recordDetail(
           }
         : {}),
       ...(Array.isArray(a.templates) ? { templates: (a.templates as unknown[]).filter(isStr) } : {}),
-      ...((): { name?: string; says?: string; pending?: string; guard?: string; applies?: boolean } => {
+      ...((): { name?: string; says?: string; pending?: string; guard?: string; opens?: true; applies?: boolean } => {
         if (a.verb !== 'kernel-verb' || !isStr(a.name)) return {}
         const kv = kernelVerb(a.name)
-        return kv ? { name: a.name, says: kv.says, pending: kv.pending, guard: kv.guard, applies: !sub && holds(a.when, info, r, extras.voice) } : {}
+        return kv
+          ? {
+              name: a.name,
+              says: kv.says,
+              pending: kv.pending,
+              guard: kv.guard,
+              ...(kv.opens ? { opens: true as const } : {}),
+              applies: !sub && holds(a.when, info, r, extras.voice),
+            }
+          : {}
       })(),
     }))
   return {

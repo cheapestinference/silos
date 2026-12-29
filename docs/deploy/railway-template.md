@@ -9,7 +9,7 @@ auto-updates move an instance to it — the template's service has
 service can still build the repo's `Dockerfile` instead (below: «Without a
 template»); it then updates only when you redeploy.
 
-The image (~1.2 GB) carries everything an instance needs: the built server and web UI,
+The image (about 2 GB on disk, 530 MB to pull) carries everything an instance needs: the built server and web UI,
 the Silos plugin, `tmux` (the real console) and the **Claude Code CLI** pinned
 to the release the Agent SDK is paired with (`CLAUDE_CODE_VERSION` build arg,
 bumped together with `@anthropic-ai/claude-agent-sdk` in `server/package.json`).
@@ -28,17 +28,17 @@ region and size included) applied with `railway config apply` — not a file a
 product shipped to any install can carry. The **template composer** is the
 source of truth. Set these on the service there:
 
-| Setting (composer → service)            | Value                                                                                                                                                            |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Settings → Source                       | **Image** `ghcr.io/cheapestinference/silos:latest`, automatic updates **on** (building from the repo instead: Builder **Dockerfile**, path `Dockerfile`)         |
-| Settings → Deploy → Healthcheck path    | **`/healthz`**                                                                                                                                                   |
-| Settings → Deploy → Healthcheck timeout | **120** s                                                                                                                                                        |
-| Settings → Deploy → Restart policy      | **Always**                                                                                                                                                       |
-| Settings → Deploy → Replicas            | **1** (the resident holds a lock on `/data`)                                                                                                                     |
-| Settings → Deploy → Serverless / sleep  | **off** (the resident runs automations with nobody watching)                                                                                                     |
-| Attach Volume → mount path              | **`/data`** (everything persistent lives there)                                                                                                                  |
-| Variables                               | `SILOS_TOKEN = ${{secret(32)}}` (`SILOS_ID_URL` comes preset in the image; `SILOS_OWNER_EMAIL` optional — without it the first visit claims the instance, below) |
-| Networking                              | a generated domain; the server reads Railway's `PORT` (`SILOS_HOST=0.0.0.0` in the image)                                                                        |
+| Setting (composer → service)            | Value                                                                                                                                                                                                                |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Settings → Source                       | **Image** `ghcr.io/cheapestinference/silos:latest`, automatic updates **on** (building from the repo instead: Builder **Dockerfile**, path `Dockerfile`)                                                             |
+| Settings → Deploy → Healthcheck path    | **`/healthz`**                                                                                                                                                                                                       |
+| Settings → Deploy → Healthcheck timeout | **120** s                                                                                                                                                                                                            |
+| Settings → Deploy → Restart policy      | **Always**                                                                                                                                                                                                           |
+| Settings → Deploy → Replicas            | **1** (the resident holds a lock on `/data`)                                                                                                                                                                         |
+| Settings → Deploy → Serverless / sleep  | **off** (the resident runs automations with nobody watching)                                                                                                                                                         |
+| Attach Volume → mount path              | **`/data`** (everything persistent lives there)                                                                                                                                                                      |
+| Variables                               | `SILOS_APPS = orca` (_Starting with Orca_, below) · `SILOS_TOKEN = ${{secret(32)}}` (`SILOS_ID_URL` comes preset in the image; `SILOS_OWNER_EMAIL` optional — without it the first visit claims the instance, below) |
+| Networking                              | a generated domain; the server reads Railway's `PORT` (`SILOS_HOST=0.0.0.0` in the image)                                                                                                                            |
 
 **Without a template** (a plain `railway up` or a GitHub-linked service), the
 service starts with Railway's defaults: set the same values **once** in the
@@ -57,6 +57,7 @@ against an explicit builder setting. Set the builder to Dockerfile explicitly.
 
 | Variable            | Required            | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SILOS_APPS`        | no                  | Apps a new Silos starts with, by id: `orca`, `roam`, comma-separated. Read at the first start only (_Starting with Orca_). The template sets `orca`.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `SILOS_TOKEN`       | recommended         | The owner's access token. Template it as `${{secret(32)}}` so every deploy gets its own and it never appears in the deploy logs. Unset: Silos generates one on first boot and prints it in the logs (see below).                                                                                                                                                                                                                                                                                                                              |
 | `SILOS_ID_URL`      | preset in the image | The Silos ID broker (`https://auth.silosplatform.com`): turns on **Continue with Google** for this instance on whatever domain Railway gives it (see _Google login_ below). The image carries it as a default — a generated template cannot carry a literal default value, only `${{…}}` expressions. Set it empty to turn the broker off.                                                                                                                                                                                                    |
 | `SILOS_OWNER_EMAIL` | no                  | Who may sign in — one email or a comma list; when set it always wins. Unset, the instance starts **unclaimed**: the first visit shows the claim page — paste `SILOS_TOKEN` (only the deployer sees it in Railway's Variables), sign in with Google or an email link, and that verified email becomes the owner, kept in `/data/home/.silos/owner.json` on the volume. One claim, ever: there is no "first login claims the instance" — without the token nobody can even start a sign-in, and after the claim only the claimed email gets in. |
@@ -68,6 +69,36 @@ Nothing else. In particular **no `ANTHROPIC_API_KEY`**: Silos removes every
 inherited `ANTHROPIC_*` / `CLAUDE_CODE_*` variable at boot
 (`server/src/inherited-env.ts`) — which account an engine runs on is Silos'
 decision, made inside the app (see _Logging into Claude_ below).
+
+## Starting with Orca
+
+`SILOS_APPS=orca` makes a new Silos come up with Orca added, installed and
+started, the same as pressing «Add and start», so the first screen after
+signing in is Home with Orca on it: first «starting» (downloading, with how
+much of it it has), then «running» and **Open**. It takes about half a minute
+on a fast connection: Silos downloads Orca (about 350 MB) and the Node it needs
+into the volume, not into the image.
+
+- It is read **once, at the first start of an empty volume**. Retiring or
+  uninstalling Orca later stays that way across redeploys, and adding the
+  variable to a Silos that already ran does nothing but log a line: add the
+  app from **Add** instead.
+- Only apps Silos ships can be named. Anything else is refused and said in the
+  deploy log (`SILOS_APPS: … refused`).
+- Orca starts with no account of yours: each engine signs in inside Orca, or
+  you give it one on Orca's page once you have signed one in to Silos.
+- Orca's publisher ships files for Linux x64 and arm64. On macOS the app is
+  added and does not start.
+
+### What it needs
+
+Measured with Orca running and no agent working in it: a container limited to
+**1 GB of memory and 1 CPU** installs and runs it (about 420 MB in use once it
+settles, with the limit reached while installing). Give it **2 GB or more**
+for agents to work in. On disk: the image, plus a volume with **at least 3 GB**
+(Silos and Orca take about 550 MB when new; an upgrade keeps the previous
+release beside the new one, and your projects and transcripts grow on top).
+A volume smaller than 1 GB cannot hold the install.
 
 ## The volume
 
@@ -166,6 +197,23 @@ A request is treated as the local owner only when the socket peer is loopback,
 the `Host` is loopback and no forwarding header is present — i.e. a process
 inside the container. Other services on the project's private network reach
 the container directly but are not loopback peers, so they need the token too.
+
+**Behind your own proxy.** Sign-in attempts are limited to 10 a minute per
+visitor. In a container the proxy's address is not loopback, so until you name
+it every visitor counts as one and a stranger can use up your attempts: write
+it in Settings › Access › Trusted proxy (IPs or CIDR ranges; with Docker's
+published port it is the network's gateway, `docker network inspect`). Name
+only an address nothing but the proxy connects from. The proxy must append the
+address it saw to `X-Forwarded-For`, which is what proxies do by default: the
+visitor is the last hop that is not one of yours, so anything a visitor writes
+there themselves is never read, nor is any other header. With several proxies
+in a row, name them all, or the visitors of the one left out count as one. It
+changes nothing about who gets in.
+
+A reverse proxy on the same machine that is not a Cloudflare tunnel (Caddy,
+nginx over loopback) is declared as `127.0.0.1`: a declared range is read by
+the `X-Forwarded-For` rule alone, so a visitor's own `CF-Connecting-IP` is
+never believed.
 
 ## Google login (Silos ID)
 
@@ -280,6 +328,22 @@ redeploys. Every later console and chat turn uses it.
 The CLI's auto-updater is off (`DISABLE_AUTOUPDATER=1`): it is installed
 root-owned in the image, and a new Claude Code release ships as a new image
 with the paired SDK.
+
+## With Docker, in one command
+
+The released image, one volume, Orca added:
+
+```bash
+T=$(openssl rand -hex 32); docker run -d --name silos --restart unless-stopped \
+  -p 127.0.0.1:3210:3210 -v silos-data:/data \
+  -e SILOS_TOKEN=$T -e SILOS_APPS=orca ghcr.io/cheapestinference/silos:latest \
+  && echo "open http://127.0.0.1:3210/?token=$T"
+```
+
+On a server, put HTTPS in front (a reverse proxy or a tunnel) and open the
+same `/?token=` link on its address. With Docker Compose the variable goes in
+`.env` beside `SILOS_TOKEN` (`deploy/docker-compose.yml`), and without Docker
+it goes before the command: `SILOS_APPS=orca npx silosplatform`.
 
 ## Verify an image locally
 

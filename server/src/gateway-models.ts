@@ -10,8 +10,10 @@
 //     host name, or the auto name of the PREVIOUS list) — a name the
 //     operator typed is never touched.
 // A gateway that does not answer leaves the row as it was: a stale list
-// beats no list, and the next tick tries again. Coalesced (one refresh at a
-// time), never throws, logs one line per change.
+// beats no list, and the next tick tries again — and so does a row deleted, or
+// moved to another endpoint or key, while its gateway answered: the answer is
+// dropped (ProvidersStore.unmoved). Coalesced (one refresh at a time), logs
+// one line per change; a timer's refresh that fails is logged, never thrown.
 import type { ProvidersStore, StoredProvider } from './providers-store.js'
 import { fetchGatewayModels, gatewayAutoLabel, isBareGatewayLabel } from './provider-models.js'
 
@@ -22,6 +24,8 @@ export interface GatewayModelsDeps {
   providers: ProvidersStore
   fetch?: typeof fetch
   log?: (line: string) => void
+  /** a key's list moved: what was written from it is written again (the apps' choices) */
+  onChange?: () => void
   now?: () => Date
 }
 
@@ -43,14 +47,16 @@ export class GatewayModelsRefresher {
   /** boot read after a short delay (let the server come up first), then every GATEWAY_REFRESH_MS */
   start(): void {
     if (this.timer) return
-    this.bootTimer = setTimeout(() => {
-      void this.refreshAll()
-    }, GATEWAY_BOOT_DELAY_MS)
+    this.bootTimer = setTimeout(() => this.refreshInBackground(), GATEWAY_BOOT_DELAY_MS)
     this.bootTimer.unref?.()
-    this.timer = setInterval(() => {
-      void this.refreshAll()
-    }, GATEWAY_REFRESH_MS)
+    this.timer = setInterval(() => this.refreshInBackground(), GATEWAY_REFRESH_MS)
     this.timer.unref?.()
+  }
+
+  private refreshInBackground(): void {
+    this.refreshAll().catch((err: unknown) =>
+      (this.deps.log ?? console.warn)(`gateway-models: refresh failed — ${err instanceof Error ? err.message : String(err)}`),
+    )
   }
 
   stop(): void {
@@ -71,16 +77,19 @@ export class GatewayModelsRefresher {
 
   private async doRefreshAll(): Promise<RefreshOutcome[]> {
     const out: RefreshOutcome[] = []
-    for (const p of this.deps.providers.list()) {
-      if (p.kind !== 'anthropic-compatible' || p.apiKey === '') continue
+    for (const { id } of this.deps.providers.list()) {
+      // read at its turn: the gateways before it took their time
+      const p = this.deps.providers.get(id)
+      if (p?.kind !== 'anthropic-compatible' || p.apiKey === '') continue
       out.push(await this.refreshOne(p))
     }
     return out
   }
 
-  async refreshOne(p: KeyProvider): Promise<RefreshOutcome> {
-    const listing = await fetchGatewayModels(this.deps.fetch ?? fetch, p.baseUrl, p.apiKey)
-    if (listing === null) return { id: p.id, label: p.label, changed: false, models: null }
+  async refreshOne(asked: KeyProvider): Promise<RefreshOutcome> {
+    const listing = await fetchGatewayModels(this.deps.fetch ?? fetch, asked.baseUrl, asked.apiKey)
+    const p = this.deps.providers.unmoved(asked)
+    if (listing === null || p === null) return { id: asked.id, label: p?.label ?? asked.label, changed: false, models: null }
     const before = p.models ?? []
     const sameIds = before.length === listing.ids.length && before.every((m, i) => m === listing.ids[i])
     const sameLimits = JSON.stringify(p.modelLimits ?? {}) === JSON.stringify(listing.limits)
@@ -90,6 +99,7 @@ export class GatewayModelsRefresher {
     const modelsAt = (this.deps.now ?? (() => new Date()))().toISOString()
     this.deps.providers.update(p.id, { models: listing.ids, modelLimits: listing.limits, modelsAt, ...(label !== p.label ? { label } : {}) })
     const changed = !sameIds || !sameLimits || label !== p.label
+    if (!sameIds) this.deps.onChange?.()
     if (changed)
       this.deps.log?.(
         `gateway-models: ${label} now lists ${listing.ids.join(', ')}${sameIds ? ' (limits changed)' : ` (was ${before.join(', ') || 'nothing'})`}`,

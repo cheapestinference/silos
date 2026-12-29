@@ -27,6 +27,7 @@ const consequences = (over: Partial<SiloConsequences> = {}, derived: Partial<Sil
   submittedBy: 'finance',
   at: '2026-10-31T10:00:00Z',
   source: 'draft',
+  digest: 'd1',
   kind: 'install',
   version: { from: null, to: '0.1.0' },
   authorSays: {
@@ -136,7 +137,9 @@ describe('the install dialog', () => {
     expect(card.textContent).toContain('It would ask: «Run the Ledgerly sync of the silo Invoices (invoices) now.»')
     expect((within(card).getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Install Invoices' }))
-    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', { producers: ['finance'], automation: false, slotsOff: [] }))
+    await waitFor(() =>
+      expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', { digest: 'd1', producers: ['finance'], automation: false, slotsOff: [] }),
+    )
     await waitFor(() => expect(useStore.getState().page).toEqual({ kind: 'silo', id: 'invoices' }))
   })
 
@@ -163,7 +166,9 @@ describe('the install dialog', () => {
     expect(offs).toHaveLength(1)
     expect(offs[0]!.textContent).toBe('starts off — turn it on from its page')
     fireEvent.click(screen.getByRole('button', { name: /^\w+ Invoices$/ }))
-    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', { producers: ['finance'], automation: false, slotsOff: ['pulse'] }))
+    await waitFor(() =>
+      expect(mockedApi.silos.approve).toHaveBeenCalledWith('invoices', { digest: 'd1', producers: ['finance'], automation: false, slotsOff: ['pulse'] }),
+    )
   })
 
   // a conduct slot another silo fills: the owner picks, «keep» unless changed
@@ -225,6 +230,13 @@ describe('the install dialog', () => {
             from: '0.1.0',
             lines: ['every record on disk still reads'],
             loosening: ['asks for a new slot: rail', 'set-field may now write description'],
+            summary: {
+              widens: true,
+              lines: [
+                { effect: 'widens', says: 'Asks for a new slot: rail.' },
+                { effect: 'widens', says: 'Set-field may now write description.' },
+              ],
+            },
           },
         },
       ),
@@ -233,8 +245,9 @@ describe('the install dialog', () => {
     expect(await screen.findByRole('heading', { name: /0\.1\.0.*0\.2\.0/ })).toBeTruthy()
     const loosening = screen.getAllByTestId('silo-review-loosening')
     expect(loosening).toHaveLength(2)
-    expect(loosening[0]).toHaveTextContent('asks for a new slot: rail')
-    expect(loosening[1]).toHaveTextContent('set-field may now write description')
+    expect(loosening[0]).toHaveTextContent(/asks for a new slot: rail/i)
+    expect(loosening[1]).toHaveTextContent(/set-field may now write description/i)
+    expect(screen.queryByText('nothing it may do widens')).toBeNull()
     expect(screen.getByRole('button', { name: 'Update Invoices' })).toBeTruthy()
   })
 
@@ -321,6 +334,6 @@ describe('a kernel source', () => {
     const install = screen.getByRole('button', { name: 'Install System' }) as HTMLButtonElement
     expect(install.disabled).toBe(false)
     fireEvent.click(install)
-    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('system', { producers: [], automation: false, slotsOff: [] }))
+    await waitFor(() => expect(mockedApi.silos.approve).toHaveBeenCalledWith('system', { digest: 'd1', producers: [], automation: false, slotsOff: [] }))
   })
 })

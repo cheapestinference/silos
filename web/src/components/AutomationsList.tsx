@@ -31,26 +31,41 @@ import { CollapseIcon, CommandIcon, ExpandIcon } from '../lib/icons'
 import { useStore } from '../store'
 import { api } from '../lib/api'
 import { MASTER_ID } from '../lib/constants'
+import { heldByArchive } from '../lib/beat-home'
 import { relTime } from '../lib/rel-time'
 import { automationRunsOnLabel } from '../lib/runs-on'
-import { argvLine, argvShort, commandOf, endedLabel, isEnded, lastRunLine, needsALook, nextRunWhen, promptGist, triggerSummary } from '../lib/automations'
+import {
+  argvLine,
+  argvShort,
+  commandOf,
+  endedLabel,
+  isEnded,
+  isPaused,
+  lastRunLine,
+  needsALook,
+  nextRunWhen,
+  promptGist,
+  triggerSummary,
+} from '../lib/automations'
 import { isBeatAutomation } from '../lib/automations-signal'
 import type { AgentView, Automation } from '../lib/types'
 import { Tile, TileGrid, PREVIEW_MAX } from './Tile'
 import { UsageSpark, monthMeta } from './automation/AutomationUsage'
+import { agentNameIn } from '../lib/agent-name'
 
 function agentLabel(agents: readonly AgentView[], agentId: string): { name: string; emoji: string } {
   const a = agents.find((x) => x.id === agentId)
-  if (!a) return { name: agentId, emoji: '❔' }
+  if (!a) return { name: agentNameIn(agents, agentId), emoji: '❔' }
   return agentId === MASTER_ID ? { name: 'Anywhere', emoji: '✳' } : { name: a.name, emoji: a.emoji }
 }
 
 // the plain word after the name — only when the row is not simply armed.
 // An ended once has none: it sits under «Ended», which says it once.
-function stateWord(a: Automation, pending: boolean, live: boolean): { word: string; alert: boolean } | null {
+function stateWord(a: Automation, pending: boolean, live: boolean, archived: boolean): { word: string; alert: boolean } | null {
+  if (archived && !live) return { word: 'archived', alert: false }
   if (pending) return { word: 'needs your approval', alert: true }
   if (live) return { word: 'running', alert: false }
-  if (a.paused) return { word: 'paused', alert: false }
+  if (isPaused(a)) return { word: 'paused', alert: false }
   if (a.lastRun?.status === 'failed') return { word: 'failed', alert: true }
   if (a.approval) return { word: 'asks first', alert: false }
   return null
@@ -58,10 +73,10 @@ function stateWord(a: Automation, pending: boolean, live: boolean): { word: stri
 
 // "next tomorrow 06:30 · ran 8h ago" / "never ran" — nothing for an ended
 // once: its outcome and day (endedLabel) already say when it ran
-function whenLine(a: Automation, nowMs: number, done: boolean): string {
+function whenLine(a: Automation, nowMs: number, done: boolean, archived: boolean): string {
   if (done) return ''
   // a once's trigger already says when; `next` would repeat it
-  const next = a.paused || a.trigger.kind === 'once' ? null : nextRunWhen(a, nowMs)
+  const next = a.paused || archived || a.trigger.kind === 'once' ? null : nextRunWhen(a, nowMs)
   const last = a.lastRun ? `ran ${relTime(Date.parse(a.lastRun.at), nowMs)}` : 'never ran'
   return [next ? `next ${next}` : null, last].filter(Boolean).join(' · ')
 }
@@ -74,7 +89,8 @@ function Row({ automation, pending, nowMs, whose }: { automation: Automation; pe
   const catalog = useStore((s) => s.catalog)
   const live = useStore((s) => s.automationsLive[automation.id] !== undefined)
   const done = isEnded(automation, nowMs, live)
-  const state = done ? null : stateWord(automation, pending, live)
+  const archived = useStore((s) => heldByArchive(s.agents, automation.agentId, automation.agentArchived))
+  const state = done ? null : stateWord(automation, pending, live, archived)
   const did = lastRunLine(automation)
   // a command reads what it runs (paths by their last name), never a prompt
   // it may not even have; and it runs on no model — a terminal glyph stands
@@ -92,9 +108,9 @@ function Row({ automation, pending, nowMs, whose }: { automation: Automation; pe
       >
         <div className="w-full min-w-0 flex-1 sm:w-auto">
           <div className="flex items-baseline gap-2">
-            <span className={`truncate text-sm ${done ? 'text-ink-2' : 'text-ink'}`}>{automation.name}</span>
+            <span className={`min-w-0 text-sm max-md:line-clamp-2 md:truncate ${done ? 'text-ink-2' : 'text-ink'}`}>{automation.name}</span>
             {whose ? <span className="shrink-0 text-xs text-ink-3">{whose}</span> : null}
-            {state ? <span className={`shrink-0 text-xs ${state.alert ? 'text-terracotta' : 'text-ink-2'}`}>{state.word}</span> : null}
+            {state ? <span className={`shrink-0 text-xs ${state.alert ? 'text-terracotta-strong' : 'text-ink-2'}`}>{state.word}</span> : null}
           </div>
           {did ? (
             <p data-testid="automation-row-did" className="mt-0.5 max-w-[62ch] truncate text-xs leading-relaxed text-ink-2" title={did.text}>
@@ -126,7 +142,7 @@ function Row({ automation, pending, nowMs, whose }: { automation: Automation; pe
               {on ? <span data-testid="automation-row-runs-on"> · on {on}</span> : null}
             </span>
           </div>
-          <div>{whenLine(automation, nowMs, done)}</div>
+          <div>{whenLine(automation, nowMs, done, archived)}</div>
         </div>
       </button>
     </li>
@@ -217,13 +233,13 @@ function EndedFold({ ended, nowMs, named }: { ended: Automation[]; nowMs: number
     cleared.length > 0 ? (
       <p role="status" data-testid="automations-ended-cleared" className="mt-1.5 px-1 text-xs text-ink-2">
         {`${cleared.length} ended ${cleared.length === 1 ? 'automation' : 'automations'} moved to the trash.`}
-        <button type="button" onClick={() => void undo()} data-testid="automations-ended-undo" className="ml-2 text-terracotta hover:underline">
+        <button type="button" onClick={() => void undo()} data-testid="automations-ended-undo" className="ml-2 text-terracotta-strong hover:underline">
           Undo
         </button>
       </p>
     ) : null
   const alert = failed ? (
-    <p role="alert" className="mt-1.5 px-1 text-xs text-terracotta">
+    <p role="alert" className="mt-1.5 px-1 text-xs text-terracotta-strong">
       {failed}
     </p>
   ) : null
@@ -259,7 +275,7 @@ function EndedFold({ ended, nowMs, named }: { ended: Automation[]; nowMs: number
             data-testid="automations-ended-clear"
             disabled={clearing}
             onClick={() => setConfirming(true)}
-            className="text-xs text-ink-2 hover:text-terracotta disabled:opacity-50"
+            className="text-xs text-ink-2 hover:text-terracotta-strong disabled:opacity-50"
           >
             {clearing ? 'Clearing…' : 'Clear ended'}
           </button>
@@ -282,7 +298,7 @@ function EndedFold({ ended, nowMs, named }: { ended: Automation[]; nowMs: number
               disabled={clearing}
               onClick={() => void clearEnded()}
               data-testid="automations-ended-clear-confirm"
-              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[11px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
             >
               {clearing ? 'Clearing…' : `Move ${n} to trash`}
             </button>
@@ -330,7 +346,7 @@ function AgentTile({
   const changePage = useStore((s) => s.changePage)
   const { name, emoji } = agentLabel(agents, agentId)
   const paused = standing.filter((a) => a.paused).length
-  const st = (a: Automation) => stateWord(a, pendingIds.has(a.id), liveIds[a.id] !== undefined)
+  const st = (a: Automation) => stateWord(a, pendingIds.has(a.id), liveIds[a.id] !== undefined, heldByArchive(agents, a.agentId, a.agentArchived))
   const off = standing.filter((a) => st(a)?.alert).length
   const counts = [
     `${standing.length} ${standing.length === 1 ? 'automation' : 'automations'}`,
@@ -362,7 +378,7 @@ function AgentTile({
           text: (
             <>
               {a.name}
-              {word ? <span className={word.alert ? 'text-terracotta' : 'text-ink-2'}> · {word.word}</span> : null}
+              {word ? <span className={word.alert ? 'text-terracotta-strong' : 'text-ink-2'}> · {word.word}</span> : null}
             </>
           ),
           meta: month ? (
@@ -386,7 +402,10 @@ function AgentTile({
 function NeedsALook({ automations, pendingIds, nowMs }: { automations: readonly Automation[]; pendingIds: ReadonlySet<string>; nowMs: number }) {
   const agents = useStore((s) => s.agents)
   const openAutomation = useStore((s) => s.openAutomation)
-  const items = needsALook(automations, pendingIds)
+  const items = needsALook(
+    automations.filter((a) => !heldByArchive(agents, a.agentId, a.agentArchived)),
+    pendingIds,
+  )
   if (items.length === 0) return null
   return (
     <section
@@ -394,16 +413,16 @@ function NeedsALook({ automations, pendingIds, nowMs }: { automations: readonly 
       data-testid="automations-needs-a-look"
       className="mb-7 rounded-lg border border-terracotta/30 bg-terracotta-soft/40 px-3 pb-1 pt-2"
     >
-      <h2 className="text-xs font-medium text-terracotta">Needs a look</h2>
+      <h2 className="text-xs font-medium text-terracotta-strong">Needs a look</h2>
       <ul>
         {items.map(({ automation: a, text, at }) => (
           <li key={a.id}>
             <button
               type="button"
               onClick={() => openAutomation(a.id)}
-              className="flex w-full flex-col items-start gap-0.5 py-1.5 text-left text-sm hover:text-terracotta focus-visible:outline focus-visible:outline-2 focus-visible:outline-terracotta sm:flex-row sm:items-baseline sm:gap-3"
+              className="flex w-full flex-col items-start gap-0.5 py-1.5 text-left text-sm hover:text-terracotta-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-terracotta sm:flex-row sm:items-baseline sm:gap-3"
             >
-              <span className="min-w-0 flex-1 truncate">
+              <span className="min-w-0 max-w-full flex-1 max-sm:line-clamp-3 sm:truncate">
                 <span className="text-ink">{a.name}</span>
                 <span className="text-ink-2"> · {agentLabel(agents, a.agentId).name}</span>
                 <span className="text-ink-2"> — {text}</span>

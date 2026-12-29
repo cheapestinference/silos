@@ -1,6 +1,7 @@
 // One resolver for conduct (conduct/resolve.ts): one unit per slot and
 // agent, the operator's order, a slot off gives the next, an archived agent
 // reads none, an uninstall gives the slot back.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -126,7 +127,7 @@ describe('the operator and the installer keep the order', () => {
     })
     const install = (id: string, wake: string, producers: string[], conduct?: Json): void => {
       expect(installer.submit({ manifest: silo(id, 'task-agent', [turn(wake)]).manifest }, 'owner').code).toBe(201)
-      const r = installer.approve(id, { producers, ...(conduct ? { conduct } : {}) })
+      const r = approveSeen(installer, id, { producers, ...(conduct ? { conduct } : {}) })
       expect(r.code, JSON.stringify(r.body)).toBe(200)
     }
     return { operator, registry, installer, install }

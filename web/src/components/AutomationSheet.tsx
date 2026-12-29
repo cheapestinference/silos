@@ -21,6 +21,7 @@ import { PeriodEditor } from './PeriodEditor'
 import { ScheduleBuilder } from './automation/ScheduleBuilder'
 import { NEW_PERIOD, SwitchRow, seedNextEditor, useStaggerMinute } from './automation/AutomationEditor'
 import type { Automation, Thread } from '../lib/types'
+import { knownAgentName } from '../lib/agent-name'
 
 export interface AutomationSheetContext {
   agentId: string
@@ -36,7 +37,7 @@ function Label({ children }: { children: ReactNode }) {
 export function AutomationSheet({ ctx, onClose, onSaved }: { ctx: AutomationSheetContext; onClose: () => void; onSaved: (a: Automation) => void }) {
   const isMaster = ctx.agentId === MASTER_ID
   const nowTick = useStore((s) => s.nowTick)
-  const agentName = useStore((s) => (isMaster ? ANYWHERE_LABEL : (s.agents.find((a) => a.id === ctx.agentId)?.name ?? 'the agent')))
+  const agentName = useStore((s) => (isMaster ? ANYWHERE_LABEL : (knownAgentName(s.agents, ctx.agentId) ?? 'the agent')))
   const stagger = useStaggerMinute(ctx.agentId)
 
   const [prompt, setPrompt] = useState(ctx.defaultPrompt)
@@ -144,7 +145,7 @@ export function AutomationSheet({ ctx, onClose, onSaved }: { ctx: AutomationShee
     }
   })()
 
-  const switchLink = 'mt-2 rounded text-[12.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta'
+  const switchLink = 'mt-2 rounded text-[12.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong'
 
   return (
     <div
@@ -154,7 +155,7 @@ export function AutomationSheet({ ctx, onClose, onSaved }: { ctx: AutomationShee
       // an in-flow sheet, not an overlay — border+panel like every other
       // dossier surface, no shadow (shadows are reserved for scrimmed
       // overlays elsewhere in the app).
-      className="mx-auto mb-2 flex max-h-[min(36rem,70vh)] w-full max-w-[48rem] flex-col rounded-2xl border border-line bg-panel"
+      className="mx-auto mb-2 flex max-h-[min(36rem,70vh)] w-[calc(100%-2rem)] max-w-[48rem] flex-col rounded-2xl border border-line bg-panel"
     >
       <div className="flex items-center justify-between gap-2 px-3 pt-3">
         <input
@@ -264,12 +265,12 @@ export function AutomationSheet({ ctx, onClose, onSaved }: { ctx: AutomationShee
       </div>
 
       {error ? (
-        <p role="alert" className="border-t border-line px-3 pt-2 text-xs text-terracotta">
+        <p role="alert" className="border-t border-line px-3 pt-2 text-xs text-terracotta-strong">
           {error}
         </p>
       ) : null}
       <div className={`flex flex-wrap items-center gap-2 px-3 py-2.5 ${error ? '' : 'border-t border-line'}`}>
-        <button type="button" data-testid="sheet-more-options" onClick={moreOptions} className="mr-auto text-[12.5px] text-ink-2 hover:text-terracotta">
+        <button type="button" data-testid="sheet-more-options" onClick={moreOptions} className="mr-auto text-[12.5px] text-ink-2 hover:text-terracotta-strong">
           More options ›
         </button>
         <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm text-ink-2 hover:text-ink">
@@ -280,7 +281,7 @@ export function AutomationSheet({ ctx, onClose, onSaved }: { ctx: AutomationShee
           onClick={() => void save()}
           disabled={saving || !ready}
           title={problem ?? undefined}
-          className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
+          className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
         >
           {saving ? 'Saving…' : 'Schedule'}
         </button>

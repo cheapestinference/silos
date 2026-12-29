@@ -7,8 +7,14 @@ import { FileViewer } from '../src/components/FileViewer'
 import { api, ApiError } from '../src/lib/api'
 import type { FileMeta } from '../src/lib/types'
 import { planRecordOf } from './plan-records'
+import { bridgeVersionedReads } from './versioned-reads'
 
-vi.mock('../src/lib/api')
+// the REAL ApiError: the editors read a refusal's .status and .body
+vi.mock('../src/lib/api', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/api')>()
+  const { vi: v } = await import('vitest')
+  return { ...v.mockObject(real), ApiError: real.ApiError }
+})
 const mockedApi = vi.mocked(api, { deep: true })
 
 function meta(overrides: Partial<FileMeta> = {}): FileMeta {
@@ -17,6 +23,7 @@ function meta(overrides: Partial<FileMeta> = {}): FileMeta {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   // jsdom does not implement objectURL — a stub for the blob branches (img/pdf/download)
   URL.createObjectURL = vi.fn(() => 'blob:mock')
   URL.revokeObjectURL = vi.fn()
@@ -26,7 +33,7 @@ describe('FileViewer — markdown', () => {
   it('renders the markdown and allows editing and saving', async () => {
     mockedApi.file.meta.mockResolvedValue(meta())
     mockedApi.file.text.mockResolvedValue('# hello\n')
-    mockedApi.file.write.mockResolvedValue({ ok: true, backup: '/b/note.md.bak' })
+    mockedApi.file.write.mockResolvedValue({ ok: true, backup: '/b/note.md.bak', version: 'v2' })
     render(<FileViewer path="/p/note.md" onClose={() => {}} />)
 
     // the rendered view
@@ -37,7 +44,7 @@ describe('FileViewer — markdown', () => {
     expect(ta.value).toBe('# hello\n')
     fireEvent.change(ta, { target: { value: '# bye\n' } })
     fireEvent.click(screen.getByText('Save'))
-    await waitFor(() => expect(mockedApi.file.write).toHaveBeenCalledWith('/p/note.md', '# bye\n'))
+    await waitFor(() => expect(mockedApi.file.write).toHaveBeenCalledWith('/p/note.md', '# bye\n', 'v1'))
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     // back to the view with the new content
     await screen.findByText('bye')
@@ -114,6 +121,52 @@ describe('FileViewer — download and Esc', () => {
 // in the tree clips it), a full-screen scrim above everything (z-[100]),
 // closes on Esc and a click on the background, and locks the body's
 // scroll behind it.
+describe('FileViewer — the file moved while it was open', () => {
+  // the disk as the server judges it: a save must name the version it holds
+  function disk(text: string): { now: { text: string; version: string } } {
+    const d = { now: { text, version: 'v1' } }
+    mockedApi.file.meta.mockResolvedValue(meta())
+    mockedApi.file.open.mockImplementation(async () => ({ ...d.now }))
+    mockedApi.file.write.mockImplementation(async (_p, content, version) => {
+      if (version !== d.now.version) throw new ApiError('changed', 409, { code: 'file-changed', version: d.now.version })
+      d.now = { text: content, version: `${version}+` }
+      return { ok: true, backup: null, version: d.now.version }
+    })
+    return d
+  }
+  async function editAndSave(d: ReturnType<typeof disk>): Promise<HTMLElement> {
+    render(<FileViewer path="/p/note.md" onClose={() => {}} />)
+    fireEvent.click(await screen.findByLabelText('Edit'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'mine' } })
+    d.now = { text: 'the agent wrote', version: 'v9' }
+    fireEvent.click(screen.getByText('Save'))
+    return screen.findByRole('group', { name: 'The file changed on disk' })
+  }
+
+  it('Save asks and writes nothing; Overwrite replaces what the refusal named, and asks again if it moved again', async () => {
+    const d = disk('hello')
+    await editAndSave(d)
+    expect(d.now.text).toBe('the agent wrote')
+    d.now = { text: 'and once more', version: 'v10' }
+    fireEvent.click(screen.getByRole('button', { name: 'Overwrite it' }))
+    await waitFor(() => expect(mockedApi.file.write).toHaveBeenCalledTimes(2))
+    expect(d.now.text).toBe('and once more')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Overwrite it' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Overwrite it' }))
+    await waitFor(() => expect(d.now.text).toBe('mine'))
+  })
+
+  it("Reload takes the disk's text, and the next save goes through from there", async () => {
+    const d = disk('hello')
+    await editAndSave(d)
+    fireEvent.click(screen.getByRole('button', { name: 'Reload the file' }))
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('the agent wrote'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'the agent wrote, and me' } })
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(d.now.text).toBe('the agent wrote, and me'))
+  })
+})
+
 describe('FileViewer — a root-level modal', () => {
   it("portals to document.body and locks the body's scroll", async () => {
     mockedApi.file.meta.mockResolvedValue(meta())

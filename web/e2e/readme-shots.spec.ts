@@ -6,7 +6,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Page } from '@playwright/test'
-import { test, expect, startServer, cleanupTempDirs, type E2EServer } from './helpers'
+import { test, expect, startServer, openConsole, cleanupTempDirs, type E2EServer } from './helpers'
 import { DEMO_AGENT_ID, DEMO_CONVERSATION_TITLE } from './readme-demo'
 
 const OUT = process.env.SILOS_README_SHOTS_DIR ?? join(import.meta.dirname, '..', 'test-results', 'readme-shots')
@@ -63,6 +63,7 @@ for (const dark of [true, false]) {
   test(`conversation${dark ? '-dark' : ''}`, async ({ browser }) => {
     const { page, close } = await open(browser, '/', dark)
     await expect(page.getByText('Silos').first()).toBeVisible()
+    await openConsole(page)
     await page.locator('aside').first().getByText(DEMO_CONVERSATION_TITLE).first().click()
     await expect(page.locator('main').getByText(DEMO_CONVERSATION_TITLE)).toBeVisible()
     await settle(page)

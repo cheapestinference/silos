@@ -13,7 +13,8 @@
 //
 // URL schema — exactly what parses (no aliases; a retired address is
 // an unknown path, and an unknown path lands on Home):
-//   /                  ?sheet=<sheet>         Home; with a sheet, one tile's list open over it (HOME_SHEETS)
+//   /                                          Home: what runs on this server
+//   /console           ?sheet=<sheet>         the Console's start page; with a sheet, one list open over it (HOME_SHEETS)
 //   /tasks?view=&layout=&agent=&project=&plan=&from=  Tasks — every plan task. The URL names the view
 //                                              (view: TaskPreset — mine|open|untouched|done, and the
 //                                              tab-less idle|start that narrow Open; layout; facets,
@@ -34,7 +35,8 @@
 //   /files[?path=<file>][&folder=<folder>]    Files, optionally with one file open or rooted at a folder
 //   /vault[?sign=<taskKey>|?entry=<id>]       the Vault (the fleet's keyring); sign = a task whose
 //                                              binding ask opens prefilled; entry = one entry open
-//   /settings         /settings/<tab>         Settings (tab: SettingsTab — its label in kebab-case;
+//   /settings         /settings/<tab>[/<part>] Settings (tab: SettingsTab — its label in kebab-case;
+//                                              a part of a tab that lists several: its title in kebab-case;
 //                                              /settings/silos manages the silos: their one address)
 //   /silo/<id>                                an installed silo's page (its `list` archetype, or its
 //                                              tree when it holds only a relation)
@@ -56,6 +58,8 @@
 //                                                 landing 'now' omitted); /files/artifacts = Files on Artifacts
 //   /project/<folder>?sheet=<sheet>           a tile's list over a project's Now — a sheet is an
 //                                              address, so Back from a task lands on its list
+//   /app                                      Add an app: the ones on offer, the ones already here
+//   /app/<silo>/<app>                         an app, open inside Silos
 //   <any page but Files>?file=<path>          a file open in the one viewer over that page
 //
 // Notes:
@@ -72,6 +76,7 @@ export function basename(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path
 }
 
+import { PAGE_SEGMENTS } from '../../../server/src/page-segments'
 import type { Page, Tab, ProjectTab, FilesPart, SettingsTab } from '../store'
 import type { TaskLayout, TaskPreset } from './tasks'
 
@@ -114,6 +119,8 @@ const PROJECT_TABS: readonly ProjectTab[] = ['now', 'memory', 'files', 'skills',
 const ARTIFACTS = 'artifacts'
 const SETTINGS_TABS: readonly SettingsTab[] = [
   'access',
+  'people',
+  'projects',
   'appearance',
   'notifications',
   'accounts',
@@ -293,8 +300,10 @@ export function stateToRoute(s: RouteSnapshot): string {
 
 function placeRoute(s: RouteSnapshot): string {
   const p = s.page
-  if (p === null) return s.sheet ? `/?sheet=${s.sheet}` : '/'
+  if (p === null) return '/'
   switch (p.kind) {
+    case 'console':
+      return s.sheet ? `/console?sheet=${s.sheet}` : '/console'
     case 'agent': {
       const base = `/agent/${enc(p.id)}`
       // nothing covers a conversation any more:
@@ -313,7 +322,7 @@ function placeRoute(s: RouteSnapshot): string {
       return s.sheet ? `${base}?sheet=${s.sheet}` : base
     }
     case 'settings':
-      return p.tab ? `/settings/${p.tab}` : '/settings'
+      return p.tab ? `/settings/${p.tab}${p.section ? `/${p.section}` : ''}` : '/settings'
     case 'automation':
       // /automation/new is the editor creating one; the agent it starts
       // with rides as a query value (?agent=<id>), like Files' open file.
@@ -347,7 +356,7 @@ function placeRoute(s: RouteSnapshot): string {
       )
     case 'map':
       // an absent `view` is Uses, the landing — Org gets a segment
-      return p.view === 'org' ? '/map/org' : '/map'
+      return p.view === 'org' ? '/map/org' : p.view === 'apps' ? '/map/apps' : '/map'
     case 'system':
       return '/system'
     case 'files':
@@ -372,6 +381,10 @@ function placeRoute(s: RouteSnapshot): string {
           : p.view
             ? `/silo/${enc(p.id)}/v/${enc(p.view)}`
             : `/silo/${enc(p.id)}`
+    case 'app':
+      return `/app/${enc(p.silo)}/${enc(p.app)}`
+    case 'add':
+      return '/app'
   }
 }
 
@@ -405,9 +418,14 @@ function placeIntent(path: string): RouteIntent {
     })
   const sheetParam = query?.get('sheet')
   const sheet = isHomeSheet(sheetParam) ? { sheet: sheetParam } : {}
-  if (segments.length === 0) return { ...HOME, ...sheet }
+  if (segments.length === 0) return HOME
+  // a page whose first segment is not in the shared list does not open: the
+  // list is also the kernel's — no app's door may hold one (server/src/page-segments.ts)
+  if (!(PAGE_SEGMENTS as readonly string[]).includes(segments[0]!)) return HOME
 
   switch (segments[0]) {
+    case 'console':
+      return segments.length === 1 ? { page: { kind: 'console' }, ...sheet } : HOME
     case 'agent': {
       const id = segments[1]
       if (!id) return HOME
@@ -445,6 +463,9 @@ function placeIntent(path: string): RouteIntent {
       const rest = segments.slice(1)
       if (rest.length === 0) return { page: { kind: 'settings' } }
       if (rest.length === 1 && isSettingsTab(rest[0]!)) return { page: { kind: 'settings', tab: rest[0] } }
+      // a part of a long section (its sub-menu): /settings/<tab>/<part>
+      if (rest.length === 2 && isSettingsTab(rest[0]!) && /^[a-z0-9][a-z0-9-]{0,47}$/.test(rest[1]!))
+        return { page: { kind: 'settings', tab: rest[0], section: rest[1] } }
       return HOME
     }
     case 'automation': {
@@ -498,6 +519,7 @@ function placeIntent(path: string): RouteIntent {
       const rest = segments.slice(1)
       if (rest.length === 0) return { page: { kind: 'map' } }
       if (rest.length === 1 && rest[0] === 'org') return { page: { kind: 'map', view: 'org' } }
+      if (rest.length === 1 && rest[0] === 'apps') return { page: { kind: 'map', view: 'apps' } }
       return HOME
     }
     case 'system':
@@ -523,6 +545,11 @@ function placeIntent(path: string): RouteIntent {
       if (segments.length === 4 && segments[2] === 'r' && segments[3]) return { page: { kind: 'silo', id, recordKey: segments[3] } }
       if (segments.length === 4 && segments[2] === 'v' && segments[3]) return { page: { kind: 'silo', id, view: segments[3] } }
       return HOME
+    }
+    case 'app': {
+      if (segments.length === 1) return { page: { kind: 'add' } }
+      if (segments.length !== 3 || !segments[1] || !segments[2]) return HOME
+      return { page: { kind: 'app', silo: segments[1], app: segments[2] } }
     }
     default:
       return HOME
@@ -572,8 +599,10 @@ export function contextKey(path: string): string {
 
 function placeContextKey(i: RouteIntent): string {
   const p = i.page
-  if (p === null) return i.sheet ? `home:${i.sheet}` : 'home'
+  if (p === null) return 'home'
   switch (p.kind) {
+    case 'console':
+      return i.sheet ? `console:${i.sheet}` : 'console'
     case 'agent':
       // a conversation is one stop whichever agent the URL names (the
       // canonicalization to its real owner is the same stop)
@@ -616,6 +645,10 @@ function placeContextKey(i: RouteIntent): string {
       // the record page is a real stop (list → record → Back returns to
       // the list). The dialog too: Back from it returns to where it was opened
       return p.recordKey ? `silo:${p.id}:${p.recordKey}` : p.review ? `silo:${p.id}:review` : p.view ? `silo:${p.id}:v:${p.view}` : `silo:${p.id}`
+    case 'app':
+      return `app:${p.silo}:${p.app}`
+    case 'add':
+      return 'add'
   }
 }
 
@@ -666,7 +699,7 @@ export function taskOriginRoute(o: TaskOrigin | undefined): string {
       return stateToRoute({ ...base, page: { kind: 'tasks' } })
     case 'needs-you':
     case 'yours':
-      return stateToRoute({ ...base, page: o.folder !== undefined ? { kind: 'project', folder: o.folder } : null, sheet: o.kind })
+      return stateToRoute({ ...base, page: o.folder !== undefined ? { kind: 'project', folder: o.folder } : { kind: 'console' }, sheet: o.kind })
     case 'tasks':
       return stateToRoute({ ...base, page: { kind: 'tasks', ...o.query } })
     case 'org':

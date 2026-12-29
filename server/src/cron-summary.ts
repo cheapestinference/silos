@@ -9,6 +9,12 @@
 // Lives on the server since 01-11 (automation proposals): the inbox says a
 // proposed trigger in these same words, and the web re-exports this file
 // (web/src/lib/cron-summary.ts) — one reading of a cron for both sides.
+//
+// It never says what the scheduler does not do: an expression cron.ts would
+// refuse is shown raw, and «every N» is only said of an interval that is
+// really even (see evenly).
+import { isValidCron } from './cron.js'
+
 export type EveryPreset = 'weekdays' | 'daily' | 'weekly' | 'custom'
 
 export interface EveryFields {
@@ -59,36 +65,54 @@ export function defaultEveryFields(): EveryFields {
 
 // a human summary: "weekdays 09:00" · "daily 03:05" · "weekly Mon 09:00" —
 // falls back to the raw expr if it matches none of the three recognized presets.
-export function humanCron(expr: string): string {
+export function humanCron(raw: string): string {
+  if (!isValidCron(raw)) return raw
+  const expr = raw.trim().replace(/\s+/g, ' ')
   const f = everyFromCron(expr)
   if (f.preset === 'daily') return `daily ${f.time}`
   if (f.preset === 'weekdays') return `weekdays ${f.time}`
   if (f.preset === 'weekly') return `weekly ${DAYS[f.weekday] ?? ''} ${f.time}`.trim()
   // interval crons the presets don't cover — the raw expression read as
   // noise in the column ("0 */4 * * *"): say what it means instead.
-  let m = /^(\d{1,2}) \*\/(\d{1,2}) \* \* \*$/.exec(expr.trim())
-  if (m) return m[1] === '0' ? `every ${m[2]}h` : `every ${m[2]}h at :${m[1]!.padStart(2, '0')}`
-  m = /^\*\/(\d{1,2}) \* \* \* \*$/.exec(expr.trim())
-  if (m) return `every ${m[1]}min`
+  // «*/n» and «a/n» (from a on), in the hours and in the minutes
+  let m = /^(\d{1,2}) (\*|\d{1,2})\/(\d{1,2}) \* \* \*$/.exec(expr)
+  if (m) {
+    const [minute, from, step] = [Number(m[1]), m[2] === '*' ? 0 : Number(m[2]), Number(m[3])]
+    if (!evenly(from, step, 24)) return `every ${step}h at :${pad(minute)}, ${pad(from)}–23`
+    if (from > 0) return `every ${step}h from ${pad(from)}:${pad(minute)}`
+    return minute === 0 ? `every ${step}h` : `every ${step}h at :${pad(minute)}`
+  }
+  m = /^(\*|\d{1,2})\/(\d{1,2}) \* \* \* \*$/.exec(expr)
+  if (m) {
+    const [from, step] = [m[1] === '*' ? 0 : Number(m[1]), Number(m[2])]
+    if (evenly(from, step, 60)) return from > 0 ? `every ${step}min from :${pad(from)}` : `every ${step}min`
+    return raw
+  }
   // an interval over a window of hours: "58 1-23/2 * * *" → every 2h at :58, 01–23
-  m = /^(\d{1,2}) (\d{1,2})-(\d{1,2})\/(\d{1,2}) \* \* \*$/.exec(expr.trim())
+  m = /^(\d{1,2}) (\d{1,2})-(\d{1,2})\/(\d{1,2}) \* \* \*$/.exec(expr)
   if (m) return `every ${m[4]}h at :${m[1]!.padStart(2, '0')}, ${m[2]!.padStart(2, '0')}–${m[3]!.padStart(2, '0')}`
   // a day of every month: "7 6 5 * *" → monthly on the 5th, 06:07
-  m = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) \* \*$/.exec(expr.trim())
+  m = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) \* \*$/.exec(expr)
   if (m) return `monthly on the ${ordinal(Number.parseInt(m[3]!, 10))}, ${m[2]!.padStart(2, '0')}:${m[1]!.padStart(2, '0')}`
   // a list or range of weekdays: "0 9 * * 1,3,5" → Mon, Wed, Fri 09:00
-  m = /^(\d{1,2}) (\d{1,2}) \* \* ([0-6](?:[,-][0-6])+)$/.exec(expr.trim())
+  m = /^(\d{1,2}) (\d{1,2}) \* \* ([0-6](?:[,-][0-6])+)$/.exec(expr)
   if (m) {
     const days = weekdayList(m[3]!)
     if (days) return `${days} ${m[2]!.padStart(2, '0')}:${m[1]!.padStart(2, '0')}`
   }
   // one date a year: "10 9 28 9 *" → yearly Sep 28 09:10
-  m = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) (\d{1,2}) \*$/.exec(expr.trim())
+  m = /^(\d{1,2}) (\d{1,2}) (\d{1,2}) (\d{1,2}) \*$/.exec(expr)
   if (m) {
     const month = MONTHS[Number.parseInt(m[4]!, 10) - 1]
     if (month) return `yearly ${month} ${Number.parseInt(m[3]!, 10)} ${m[2]!.padStart(2, '0')}:${m[1]!.padStart(2, '0')}`
   }
-  return expr
+  return raw
+}
+
+// from `from`, every `step`, the gap across the end of the field (`size`
+// values) is the same as the others: 5/10 minutes is, 0/45 and 5/25 are not
+function evenly(from: number, step: number, size: number): boolean {
+  return size % step === 0 && from < step
 }
 
 function ordinal(n: number): string {

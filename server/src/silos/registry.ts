@@ -23,6 +23,8 @@
 // session parser, the session index or CACHE_VERSION — this store is its own,
 // outside the transcripts cache (SupportStore pattern). A test keeps this
 // folder's imports away from them.
+import { partOf, type PartApp } from '../apps/part.js'
+import { doorOf, type DoorSpec } from '../apps/door.js'
 import { EventEmitter } from 'node:events'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
@@ -159,6 +161,13 @@ export interface SiloDescriptor {
   // the first is its page's default; several over different kinds (System:
   // Processes · Worktrees) are what its page switches between, by `label`
   lists: Array<{ id: string; kind: string; label: string | null }>
+  // its apps that answer on Silos' own address (spec.apps, the `door` step):
+  // what each holds and where its page is — the one source the web's frame
+  // reads, never the URL. Absent: none
+  doors?: Array<{ app: string } & DoorSpec>
+  // its app is part of Silos itself (spec.apps[].part): a page of Silos' own,
+  // turned off and on, never installed or removed
+  part?: PartApp
 }
 
 export interface SiloRegistryOptions extends ReadOptions {
@@ -467,6 +476,13 @@ function describeEntry(e: SiloEntry): SiloDescriptor {
     isObj(spec.producer) && typeof spec.producer.role === 'string'
       ? { role: spec.producer.role, sync: isObj(spec.producer.sync) ? str(spec.producer.sync.service) : null }
       : null
+  const doors = (Array.isArray(spec.apps) ? spec.apps : []).filter(isObj).flatMap((a) =>
+    Object.values(isObj(a.targets) ? a.targets : {}).flatMap((t) => {
+      const d = doorOf(t)
+      return d ? [{ app: String(a.id), ...d }] : []
+    }),
+  )
+  const part = partOf(m)
   const kss = (Array.isArray(spec.sources) ? spec.sources : []).filter((x): x is Json => isObj(x) && x.root === 'kernel')
   const ks = kss[0]
   const kk = ks ? kernelKind(String(ks.kind)) : null
@@ -501,6 +517,8 @@ function describeEntry(e: SiloEntry): SiloDescriptor {
     tree: treeOf(spec),
     lens: lensOf(spec),
     lists: listsOf(spec),
+    ...(doors.length > 0 ? { doors } : {}),
+    ...(part ? { part } : {}),
   }
 }
 

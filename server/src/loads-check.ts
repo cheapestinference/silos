@@ -16,7 +16,7 @@
 import type { Agent } from './types.js'
 import type { HarnessLoads, LoadsCheckReading } from './harnesses/contract.js'
 import type { QueryFn } from './harnesses/claude-code/sdk-types.js'
-import type { ResolvedProvider } from './providers-store.js'
+import { providerRefusal, type ResolvedProvider } from './providers-store.js'
 import type { ToolHealthLedger } from './tool-health.js'
 import { fallbackHarness, findHarness, harnessOf } from './harnesses/registry.js'
 
@@ -233,6 +233,8 @@ export class LoadsChecks {
             : 'name the login to check',
         groups.length === 0 ? 409 : 400,
       )
+    const noKey = providerRefusal(g.provider)
+    if (noKey !== null) throw new CheckRefused(noKey, 409)
     const withoutLocal = opts.withoutLocal === true
     if (
       withoutLocal &&

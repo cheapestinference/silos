@@ -80,7 +80,7 @@ export function TrashedFiles() {
                         </span>
                         {f.type === 'link' ? <span className="shrink-0 rounded border border-line px-1 font-mono text-[10px]">link</span> : null}
                         {f.changed ? (
-                          <span className="shrink-0 text-[11px] text-terracotta" title="What is in the trash is not the file that was approved">
+                          <span className="shrink-0 text-[11px] text-terracotta-strong" title="What is in the trash is not the file that was approved">
                             not what was approved
                           </span>
                         ) : null}
@@ -97,7 +97,7 @@ export function TrashedFiles() {
                             <button
                               type="button"
                               onClick={() => void openSession(f.sessionFolder!, f.session!)}
-                              className="underline decoration-line underline-offset-2 hover:text-terracotta"
+                              className="underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                             >
                               its conversation ›
                             </button>
@@ -108,7 +108,7 @@ export function TrashedFiles() {
                       </p>
                       <p className="italic leading-snug">“{f.reason}”</p>
                       {said?.id === f.id ? (
-                        <p className="mt-0.5 text-terracotta" role="alert">
+                        <p className="mt-0.5 text-terracotta-strong" role="alert">
                           {said.text}
                         </p>
                       ) : null}
@@ -121,7 +121,7 @@ export function TrashedFiles() {
                         type="button"
                         disabled={busy === f.id}
                         onClick={() => void restore(f)}
-                        className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
                       >
                         <RotateCcw size={11} aria-hidden="true" />
                         {busy === f.id ? 'Restoring…' : 'Restore'}

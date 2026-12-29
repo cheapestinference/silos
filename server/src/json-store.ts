@@ -1,24 +1,21 @@
-import { existsSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
+import { replaceOwnFile } from './replace-file.js'
 import { sealHooks } from './seal-hooks.js'
 
 // Shared JSON-store primitives. Before this, ~13 stores hand-rolled the same
 // tmp+rename atomic write and 7 carried a byte-identical corrupt-backup method
 // (a fix to either had to be made in every copy). One implementation here.
 
-// Atomic write: write a tmp file then rename over the target (rename is atomic
-// on the same filesystem, so a crash mid-write never leaves a truncated file).
-// `mode` applies only on creation of the tmp file — callers that must guarantee
-// perms on an existing file still chmod separately.
+// Atomic write of a record of Silos' own (replace-file.ts replaceOwnFile):
+// the file always ends with `mode`, 0600 unless the store says otherwise.
 // A file under a restore seal (seals.ts) is written BY
 // the seal, in its contract order (copy → file → cache); any other file as
 // always.
 export function atomicWriteJson(file: string, data: unknown, opts?: { mode?: number }): void {
   const text = JSON.stringify(data, null, 2) + '\n'
   if (sealHooks().write?.(file, text, opts?.mode)) return
-  const tmp = file + '.tmp'
-  writeFileSync(tmp, text, opts?.mode !== undefined ? { mode: opts.mode } : undefined)
-  renameSync(tmp, file)
+  replaceOwnFile(file, text, opts?.mode)
 }
 
 // Preserve a corrupt file before it's replaced: copy its raw text to a

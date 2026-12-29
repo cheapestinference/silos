@@ -170,27 +170,85 @@ describe('condition 1 — drafts survive', () => {
 describe('condition 2 — Esc stays where it belongs (turnOnScreen)', () => {
   it('the turn of the conversation on screen', () => {
     expect(
-      turnOnScreen({ active: turn({ sessionKey: 'f/s1' }), page: { kind: 'agent', id: 'a1' }, selected: { folder: 'f', id: 's1' }, newChatOpen: false }),
+      turnOnScreen({
+        active: turn({ sessionKey: 'f/s1' }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: { folder: 'f', id: 's1' },
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: false,
+      }),
     ).toBe(true)
   })
   it('never on the agent page (the conversation is not on screen)', () => {
-    expect(turnOnScreen({ active: turn({ sessionKey: 'f/s1' }), page: { kind: 'agent', id: 'a1' }, selected: null, newChatOpen: false })).toBe(false)
+    expect(
+      turnOnScreen({
+        active: turn({ sessionKey: 'f/s1' }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: null,
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: false,
+      }),
+    ).toBe(false)
   })
   it('never for another conversation', () => {
     expect(
-      turnOnScreen({ active: turn({ sessionKey: 'f/s1' }), page: { kind: 'agent', id: 'a1' }, selected: { folder: 'f', id: 's2' }, newChatOpen: false }),
+      turnOnScreen({
+        active: turn({ sessionKey: 'f/s1' }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: { folder: 'f', id: 's2' },
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: false,
+      }),
     ).toBe(false)
   })
   it('never on another page', () => {
-    expect(turnOnScreen({ active: turn({ sessionKey: 'f/s1' }), page: { kind: 'settings' }, selected: { folder: 'f', id: 's1' }, newChatOpen: false })).toBe(
-      false,
-    )
+    expect(
+      turnOnScreen({
+        active: turn({ sessionKey: 'f/s1' }),
+        page: { kind: 'settings' },
+        selected: { folder: 'f', id: 's1' },
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: false,
+      }),
+    ).toBe(false)
   })
   it("a new chat's turn (no session yet) while that new chat is open", () => {
-    expect(turnOnScreen({ active: turn({ sessionKey: null }), page: { kind: 'agent', id: 'a1' }, selected: null, newChatOpen: true })).toBe(true)
-    expect(turnOnScreen({ active: turn({ sessionKey: null, agentId: 'b2' }), page: { kind: 'agent', id: 'a1' }, selected: null, newChatOpen: true })).toBe(
-      false,
-    )
+    expect(
+      turnOnScreen({
+        active: turn({ sessionKey: null }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: null,
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: true,
+      }),
+    ).toBe(true)
+    expect(
+      turnOnScreen({
+        active: turn({ sessionKey: null, agentId: 'b2' }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: null,
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
+        newChatOpen: true,
+      }),
+    ).toBe(false)
+  })
+  it('never in a new chat opened after the one it was sent from', () => {
+    expect(
+      turnOnScreen({
+        active: turn({ sessionKey: null, target: 'new:a1#0' }),
+        page: { kind: 'agent', id: 'a1' },
+        selected: null,
+        selectedAgentId: 'a1',
+        newChatSeq: 1,
+        newChatOpen: true,
+      }),
+    ).toBe(false)
   })
   it('a finished turn is nothing to cancel', () => {
     expect(
@@ -198,6 +256,8 @@ describe('condition 2 — Esc stays where it belongs (turnOnScreen)', () => {
         active: turn({ sessionKey: 'f/s1', status: 'done' }),
         page: { kind: 'agent', id: 'a1' },
         selected: { folder: 'f', id: 's1' },
+        selectedAgentId: 'a1',
+        newChatSeq: 0,
         newChatOpen: false,
       }),
     ).toBe(false)

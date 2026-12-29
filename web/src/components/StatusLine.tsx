@@ -78,7 +78,7 @@ export function ReceiptLine({ receipt, stillRunning = 0 }: { receipt: TurnReceip
   // Never the success verb: a failed turn didn't "brew".
   if (receipt.error !== undefined) {
     return (
-      <div className="flex min-w-0 items-center gap-2 text-sm text-terracotta">
+      <div className="flex min-w-0 items-center gap-2 text-sm text-terracotta-strong">
         <Asterisk />
         <span className="shrink-0">Failed after {formatLongDuration(receipt.elapsedMs)}</span>
         <span aria-hidden="true">·</span>
@@ -192,7 +192,7 @@ function MiniPlanLine() {
         type="button"
         onClick={openContext}
         aria-expanded={contextOpen}
-        className="hidden items-center gap-1.5 pl-5 text-left text-[11px] text-ink-2 hover:text-terracotta lg:flex"
+        className="hidden items-center gap-1.5 pl-5 text-left text-[11px] text-ink-2 hover:text-terracotta-strong lg:flex"
       >
         {body}
       </button>
@@ -264,7 +264,7 @@ export function StatusLine() {
           type="button"
           aria-label="stop"
           onClick={() => void cancel()}
-          className="ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-terracotta text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+          className="ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-terracotta-strong text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
         >
           <Square size={12} fill="currentColor" />
         </button>

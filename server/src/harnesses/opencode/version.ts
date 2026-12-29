@@ -5,6 +5,7 @@
 // is the adapter's `versions` member: its row in `others` and its updater.
 import { minimumVerdict, VERSION_MS, versionOf, type EngineCompat, type OtherHarnessStatus, type RunFn } from '../../harness-run.js'
 import type { HarnessVersions, VersionsContext } from '../contract.js'
+import { globalConfigFile, readGlobalUpdate, writeGlobalUpdate } from './global-config.js'
 
 export class OpenCodeVersions {
   private readonly run: RunFn
@@ -54,6 +55,7 @@ export class OpenCodeVersions {
 export interface OpenCodeVersionOptions {
   cmd?: string
   probe?: { version(): Promise<string | null>; invalidate?(): void }
+  /** the machine's home: its global config holds `update` */ home?: string
 }
 
 /** The words of its update command (the update error, Settings › Engines). */
@@ -95,5 +97,22 @@ export function opencodeVersions(ctx: VersionsContext): HarnessVersions {
     updateCommand: () => v.updateCommand(),
     updateLabel: OPENCODE_UPDATE_LABEL,
     invalidate: () => v.invalidate(),
+    // its own updater, by its documented setting: `update` in the global
+    // config — "auto" installs by itself, "notify" (its default) tells,
+    // "disable" skips the check (opencode.ai/docs/config «Updates»)
+    ...(opts.home ? { selfUpdate: opencodeSelfUpdate(opts.home) } : {}),
+  }
+}
+
+export function opencodeSelfUpdate(home: string): NonNullable<HarnessVersions['selfUpdate']> {
+  return {
+    where: `"update" in ${globalConfigFile(home).shown}`,
+    read() {
+      const u = readGlobalUpdate(home)
+      return u === null ? null : u === 'disable' ? 'off' : u
+    },
+    write(to) {
+      writeGlobalUpdate(home, to === 'off' ? 'disable' : to)
+    },
   }
 }

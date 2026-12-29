@@ -578,6 +578,42 @@ export function fieldValueProblem(name: string, spec: Json, v: unknown): string 
   return checkType(name, spec, v, false)
 }
 
+// An IDENTITY sub-kind's id field (append-item's rule): its only field is its
+// id and its lift reads a bare string as that id — a task's conversations[].
+// Its id is a REFERENCE to something elsewhere, not the entry's own name.
+export function identityIdField(subSpec: Json): string | null {
+  const envl = isObj(subSpec.envelope) ? subSpec.envelope : {}
+  const fields = isObj(subSpec.fields) ? subSpec.fields : {}
+  const idField = isObj(envl.id) && isStr(envl.id.field) ? envl.id.field : null
+  const synth = isObj(subSpec.lift) && isObj(subSpec.lift.synthesize) ? subSpec.lift.synthesize : null
+  return idField && synth && Object.keys(synth).length === 1 && isStr(synth[idField]) && Object.keys(fields).every((f) => f === idField) ? idField : null
+}
+
+// The ids more than one entry of a collection carries → where each is, in the
+// RAW list (an entry unreadable for another reason still owns its id). Two
+// conversations each writing «the next free id» into the same file make one:
+// a key then names two entries, and no reader or write may pick. Entries with
+// no id of their own (notes: their position) and identity children (the same
+// conversation listed twice is one reference) are never repeated.
+export function repeatedIds(subSpec: Json, items: unknown): Map<string, number[]> {
+  const at = new Map<string, number[]>()
+  const envl = isObj(subSpec.envelope) ? subSpec.envelope : {}
+  const idField = isObj(envl.id) && isStr(envl.id.field) ? envl.id.field : null
+  if (!idField || !Array.isArray(items) || identityIdField(subSpec) !== null) return at
+  for (const [i, x] of items.entries()) {
+    const id = isObj(x) ? x[idField] : undefined
+    if (isStr(id) && id !== '') at.set(id, [...(at.get(id) ?? []), i])
+  }
+  for (const [id, where] of at) if (where.length < 2) at.delete(id)
+  return at
+}
+
+// …said once, for the reading's remark and every refused write alike
+export function repeatedIdWhy(subSpec: Json, coll: string, id: string, where: readonly number[]): string {
+  const field = ((subSpec.envelope as Json).id as Json).field as string
+  return `${field} ${show(id)} is on ${where.length} entries (${where.map((i) => `${coll}[${i}]`).join(', ')}) and Silos never guesses which one is meant — give the later one a new ${field} above every ${field} the file holds (retired ones too), or take it out if it is the same entry twice`
+}
+
 // `carried`: what a child's own build said about ITS children (a task's note
 // that could not be read — depth 2), named with the child so the record's
 // remarks say it; it does not make this collection partial (the child reads)
@@ -598,7 +634,15 @@ function buildChildren(ctx: KindCtx, coll: string, raw: Json, parentRecord: Json
   const partialOf: string[][] = []
   const skipped: string[] = []
   const carried: string[] = []
+  // an id on several entries: none of them is read — see repeatedIds
+  const repeated = repeatedIds(ctx.spec, items)
+  const whyRepeated = new Map([...repeated].flatMap(([id, where]) => where.map((i) => [i, repeatedIdWhy(ctx.spec, coll, id, where)] as const)))
   for (const [i, item] of items.entries()) {
+    const twice = whyRepeated.get(i)
+    if (twice !== undefined) {
+      skipped.push(`${coll}[${i}] is not read: ${twice}`)
+      continue
+    }
     const b = build(ctx, item, null, i, env)
     if (!b.ok) {
       skipped.push(`${coll}[${i}] is not read: ${b.reason}`)
@@ -830,7 +874,7 @@ export class SiloReader {
       out.problems.push(`source ${sourceId}: this Silos publishes no kernel kind ${JSON.stringify(kk)}`)
       return
     }
-    const src = this.kernel?.(kk) ?? null
+    const src = this.kernel?.(kk, siloId) ?? null
     if (!src) {
       out.sources[sourceId] = { lastWrite: null, newestAt: null }
       return
@@ -903,7 +947,7 @@ export const OUTSIDE_LOCATION = 'outside'
 // read goes through safe-file.ts like any record's (no link at the name, the
 // size cap). null when no source's pattern names it or no such file exists; an unreadable file says
 // why. The caller decides who may ask (the record route: the owner only).
-export function readOutside(siloId: string, manifest: Json, file: string, env: ReadEnv = {}): SiloRecord | { unreadable: string } | null {
+export function readOutside(siloId: string, manifest: Json, file: string, env: ReadEnv = {}): SiloRecord | { unreadable: string; id: string | null } | null {
   const slash = file.lastIndexOf('/')
   if (slash <= 0 || !file.startsWith('/')) return null
   const dir = file.slice(0, slash)
@@ -915,7 +959,7 @@ export function readOutside(siloId: string, manifest: Json, file: string, env: R
     .filter(isObj)
     .find((s) => s.type !== 'kernel' && s.root !== 'kernel' && isStr(s.glob) && segmentRe(s.glob.split('/').pop()!).test(name))
   if (!source) return null
-  const pattern = String(source.glob).split('/').pop()!
+  const id = stemOf(String(source.glob).split('/').pop()!, name)
   let parsed: { value: unknown } | { error: string }
   let mtimeMs = 0
   try {
@@ -924,11 +968,11 @@ export function readOutside(siloId: string, manifest: Json, file: string, env: R
     mtimeMs = r.stat.mtimeMs
     parsed = parseFile(r.data.toString('utf8'), source.parser === 'md-frontmatter' ? 'md-frontmatter' : 'json')
   } catch (err) {
-    return { unreadable: err instanceof ContainmentError ? err.message : `could not be read: ${err instanceof Error ? err.message : String(err)}` }
+    return { unreadable: err instanceof ContainmentError ? err.message : `could not be read: ${err instanceof Error ? err.message : String(err)}`, id }
   }
-  if ('error' in parsed) return { unreadable: parsed.error }
-  const b = readRecordValue(manifest, kind, parsed.value, stemOf(pattern, name), env)
-  if (!b.ok) return { unreadable: b.reason }
+  if ('error' in parsed) return { unreadable: parsed.error, id }
+  const b = readRecordValue(manifest, kind, parsed.value, id, env)
+  if (!b.ok) return { unreadable: b.reason, id }
   return {
     silo: siloId,
     kind,

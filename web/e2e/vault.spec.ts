@@ -4,7 +4,7 @@
 // does not list it. Also the evidence screenshots for the frontend-design pass (light/dark desktop + ~400px).
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { test, expect, startServer, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { test, expect, startServer, openConsole, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('vault-ux')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -24,6 +24,7 @@ test('System › Vault opens /vault: pulse line, collision group, override in pl
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   // the rail's one door to the machine, then its Vault tab
   await page.locator('aside').getByLabel('System', { exact: true }).click()
   await page.getByRole('tab', { name: 'Vault' }).click()

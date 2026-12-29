@@ -283,6 +283,10 @@ describe('export', () => {
   it('ids come from the name, free of taken ones', () => {
     expect(templateIdFrom('Month-end café — day 5', () => false)).toBe('month-end-cafe-day-5')
     expect(templateIdFrom('Watch', (id) => id === 'watch')).toBe('watch-2')
+    expect(templateIdFrom('財務', () => false)).toBe('template')
+    // the suffix never takes it past the cut
+    const long = 'a'.repeat(80)
+    expect(templateIdFrom(long, (id) => id === long.slice(0, 50))).toBe(`${'a'.repeat(48)}-2`)
   })
 })
 
@@ -327,6 +331,11 @@ describe('the routes', () => {
     const exported = await owner('POST', `/api/automations/${made.id}/template`, { name: 'VAT close' })
     expect(exported.statusCode).toBe(201)
     expect(exported.json().template).toMatchObject({ id: 'vat-close', source: 'user' })
+    // a name that is mostly symbols makes no id: refused, nothing saved
+    const before = (await owner('GET', '/api/automations/templates')).json().templates.length
+    const stub = await owner('POST', `/api/automations/${made.id}/template`, { name: 'C++' })
+    expect([stub.statusCode, stub.json().field]).toEqual([400, 'name'])
+    expect((await owner('GET', '/api/automations/templates')).json().templates).toHaveLength(before)
     const file = await owner('GET', '/api/automations/templates/vat-close/file')
     expect(file.headers['content-disposition']).toContain('vat-close.silos-template.json')
     const travelled = JSON.parse(file.body)

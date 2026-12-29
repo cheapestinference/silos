@@ -11,17 +11,26 @@
 // rules (reader.ts readOutside — the name must match the source's pattern,
 // safe-file containment, the size cap) and filed under the project's
 // LOCATION key, so its record and task keys are exactly the keys they had
-// while the plan was open. Parsed once per file mtime.
-import { readdirSync, statSync } from 'node:fs'
+// while the plan was open. EVERY file is read, however many: each is parsed
+// once per change, so a folder of years costs a question one lstat per file.
+//
+// An id on two tasks of such a file names neither, as in a live one
+// (reader.ts repeatedIds): the tasks stay out of the record, and that is SAID
+// — by key (repeatedWhy), in the listing (`unread`), and per file for Needs
+// you (unreadable), the monthly archives included. A file that can't be read
+// at all — not JSON, not a plan, a link, no permission — is said by the same
+// two: whatever the reason, a plan-shaped file is never left out in silence.
+import { lstatSync, readdirSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
-import { readOutside, type ReadEnv, type SiloRecord } from './silos/reader.js'
+import { readOutside, type ReadEnv, type SiloRecord, type UnreadableRecord } from './silos/reader.js'
+import { repeatedIn } from './silos/actions.js'
+import { kindsOf } from './silos/voice.js'
+import { unreadableTasksOf, type UnreadablePlanTasks } from './task-mode/engine.js'
 
 type Json = Record<string, unknown>
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export const CLOSED_DIR = 'closed'
-// a bound on what one question reads (a folder of years of closed plans)
-const MAX_FILES_PER_DIR = 500
 
 // the static folder a project source's glob names ('plans/*.plan.json' →
 // ['plans']); null when the glob has no fixed folder, or is not a project's
@@ -55,51 +64,67 @@ export interface ClosedPlanEntry {
   done: number
   dropped: number
   open: number // a closed plan still holding open tasks (the inbox's row says it)
+  unread: number // tasks its file holds that can't be read: in none of the counts
 }
 
 export class ClosedPlans {
-  private cache = new Map<string, { mtimeMs: number; rec: SiloRecord | null }>()
+  private cache = new Map<string, { stamp: string; read: ReturnType<typeof readOutside> }>()
   constructor(private deps: ClosedPlansDeps) {}
 
   // every closed plan, under its project's location key
   records(env: ReadEnv = {}): SiloRecord[] {
+    return this.read(env).records
+  }
+
+  // the same, with the files that could not be read and why
+  private read(env: ReadEnv): { records: SiloRecord[]; unreadable: UnreadableRecord[] } {
+    const out: { records: SiloRecord[]; unreadable: UnreadableRecord[] } = { records: [], unreadable: [] }
     const manifest = this.deps.manifest()
-    if (!manifest) return []
+    if (!manifest) return out
     const prefix = projectConventionDir(manifest)
-    if (!prefix) return []
-    const out: SiloRecord[] = []
+    if (!prefix) return out
     const seen = new Set<string>()
     for (const dir of new Set(this.deps.conventionDirs())) {
       const tail = sep + prefix.join(sep)
       if (!dir.endsWith(tail)) continue
       const folder = dir.slice(0, dir.length - tail.length)
       const closed = join(dir, CLOSED_DIR)
+      const location = `folder:${folder}`
+      const fail = (file: string, rel: string, id: string | null, reason: string): void => {
+        out.unreadable.push({ silo: this.deps.siloId, kind: 'plan', source: '', file, rel, location, id, reason })
+      }
       let names: string[]
       try {
-        names = readdirSync(closed).sort().slice(0, MAX_FILES_PER_DIR)
-      } catch {
+        names = readdirSync(closed)
+          .filter((n) => !n.startsWith('.'))
+          .sort()
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') fail(closed, [...prefix, CLOSED_DIR].join('/'), null, `the folder can't be listed (${code})`)
         continue
       }
       for (const name of names) {
         const file = join(closed, name)
         seen.add(file)
-        let mtimeMs: number
+        // ctime too: a permission given back changes no mtime
+        let stamp: string
         try {
-          const st = statSync(file)
-          if (!st.isFile()) continue
-          mtimeMs = st.mtimeMs
+          const st = lstatSync(file)
+          stamp = `${st.mtimeMs} ${st.ctimeMs}`
         } catch {
           continue
         }
+        const rel = [...prefix, CLOSED_DIR, name].join('/')
         const hit = this.cache.get(file)
-        let rec: SiloRecord | null
-        if (hit && hit.mtimeMs === mtimeMs) rec = hit.rec
-        else {
-          const r = readOutside(this.deps.siloId, manifest, file, env)
-          rec = r && !('unreadable' in r) ? { ...r, location: `folder:${folder}`, anchors: { folder } } : null
-          this.cache.set(file, { mtimeMs, rec })
+        let r = hit?.read ?? null
+        if (hit?.stamp !== stamp) {
+          r = readOutside(this.deps.siloId, manifest, file, env) // null: not a plan's name
+          if (r && !('unreadable' in r)) r = { ...r, rel, location, anchors: { folder } }
+          this.cache.set(file, { stamp, read: r })
         }
-        if (rec) out.push(rec)
+        if (r === null) continue
+        if ('unreadable' in r) fail(file, rel, r.id, r.unreadable)
+        else out.records.push(r)
       }
     }
     for (const k of this.cache.keys()) if (!seen.has(k)) this.cache.delete(k)
@@ -130,6 +155,7 @@ export class ClosedPlans {
           done: count((s) => s === 'done'),
           dropped: count((s) => s === 'cancelled'),
           open: count((s) => s !== 'done' && s !== 'cancelled'),
+          unread: (isObj(r.raw) && Array.isArray(r.raw.tasks) ? r.raw.tasks.length : tasks.length) - tasks.length,
         }
       })
       .sort((a, b) => b.mtime - a.mtime)
@@ -158,15 +184,54 @@ export class ClosedPlans {
       const location = key.slice(0, at)
       const childId = key.slice(at + mid.length)
       if (childId === '' || childId.includes('/')) continue
-      // the newest archive holding it (names sort by month)
+      // the newest archive holding it (names sort by month) — one that holds
+      // it twice is that one still: an older copy never answers in its place
       const hit = recs
         .filter((r) => r.location === location && rot.archive.test(basename(r.file)))
         .sort((a, b) => basename(a.file).localeCompare(basename(b.file)))
         .reverse()
-        .find((r) => Array.isArray(r.record[rot.children]) && (r.record[rot.children] as unknown[]).some((c) => isObj(c) && c.id === childId))
+        .find(
+          (r) =>
+            (Array.isArray(r.record[rot.children]) && (r.record[rot.children] as unknown[]).some((c) => isObj(c) && c.id === childId)) ||
+            this.repeatedAt(manifest, r, rot.children, childId) !== null,
+        )
       if (hit) return { ...hit, record: { ...hit.record, id: rot.id } }
     }
     return null
+  }
+
+  // why a closed record or a child of it can't be shown by its key: its file
+  // can't be read, or has the id on several entries — a live file's own words
+  // (actions.ts) — or null
+  unreadWhy(key: string, env: ReadEnv = {}): string | null {
+    const manifest = this.deps.manifest()
+    if (!manifest) return null
+    const rec = this.resolve(key, env)
+    if (!rec) {
+      const u = this.read(env).unreadable.find((x) => {
+        const k = `${x.location}/${x.id}`
+        return x.id !== null && (key === k || key.startsWith(`${k}/`))
+      })
+      return u ? `${u.rel} can't be read: ${u.reason}` : null
+    }
+    const [children, id] = key.slice(`${rec.location}/${rec.record.id}/`.length).split('/')
+    return children && id ? this.repeatedAt(manifest, rec, children, id) : null
+  }
+
+  private repeatedAt(manifest: Json, rec: SiloRecord, children: string, id: string): string | null {
+    const info = [...kindsOf(manifest).values()].find((k) => k.parent?.name === rec.kind && k.coll === children)
+    return info ? repeatedIn(rec.raw, { sr: rec, child: { coll: children, id, info } }) : null
+  }
+
+  // the closed files — the rotation's archives too — that can't be read, or
+  // with an id on several tasks: what Needs you says, like a live plan's. A
+  // TASK's other reasons stay out (one long closed in an old shape is
+  // history, not work): Done's line counts it
+  unreadable(env: ReadEnv = {}): UnreadablePlanTasks[] {
+    return unreadableTasksOf(this.read(env)).flatMap((p) => {
+      const tasks = p.tasks.filter((t) => t.twice)
+      return p.whole !== undefined || tasks.length > 0 ? [{ ...p, closed: true as const, tasks }] : []
+    })
   }
 }
 

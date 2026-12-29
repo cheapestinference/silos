@@ -9,7 +9,7 @@ import type { SessionOwners } from '../session-owner.js'
 import type { SessionIndex } from '../session-index.js'
 import type { PendingResumesStore } from '../pending-resumes-store.js'
 import type { AgentStateStore } from '../agent-state.js'
-import type { Agent } from '../types.js'
+import type { Agent, SessionMeta } from '../types.js'
 import type { PacketInput } from '../heartbeat-packet.js'
 import type { HeartbeatStore } from '../heartbeat-store.js'
 import type { HeartbeatBlocks } from '../heartbeat-prompt.js'
@@ -63,8 +63,9 @@ export interface ResidentDeps {
   fetchFn?: typeof fetch
   // the fetch of an http watch an AGENT wrote (check.publicOnly) — default
   // net-guard.ts guardedFetch; injectable for tests
-  guardedFetchFn?: (url: string, o: { method?: string; headers?: Record<string, string> }) => Promise<{ status: number; body: string }>
-  execFn?: (command: string, cwd: string) => Promise<{ stdout: string; code: number }>
+  guardedFetchFn?: (url: string, o: { method?: string; headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{ status: number; body: string }>
+  // a watch's check command; `signal` ends it (its deadline, the server's stop)
+  execFn?: (command: string, cwd: string, signal: AbortSignal) => Promise<{ stdout: string; code: number }>
   tickIntervalMs?: number
   runTimeoutMs?: number // injectable for tests (default RUN_TIMEOUT_MS, 30 min)
   // Auto-resume caps, injectable for tests (default RESUME_BATCH_PER_TICK /
@@ -152,6 +153,10 @@ export interface ResidentDeps {
   // When an agent's account comes off its usage limit (plan-usage reading),
   // ISO — a task turn refused on its limit says when it goes. Optional.
   accountResetOf?: (agentId: string) => string | null
+  // Whether a console Silos runs is writing this conversation (its thread's
+  // tmux is alive) — whose turn ends then are «conversation finished» too
+  // (resident/watchers.ts). Absent: no console is known, only chat turns end.
+  inConsole?: (meta: SessionMeta) => boolean
   // Why the agent's engine refuses its chat turns right now (harness.ts
   // peekRefusal — outdated, missing), or null. The unattended lanes HOLD on
   // it, spending nothing: an automation's due beat (it stays due and runs once when the engine is ok). Absent:

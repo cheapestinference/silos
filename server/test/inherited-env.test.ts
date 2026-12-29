@@ -93,7 +93,10 @@ describe('scrubDevRunEnv — the dev run never reaches an agent', () => {
       process.env.PATH = `/home/u/silos/node_modules/.bin:${saved.PATH ?? '/usr/bin'}`
       // a server started from a briefed console: the flag is that launch's, never a child's
       process.env.SILOS_BRIEFING = 'system-prompt'
+      // the deploy's declaration is this Silos' alone (silos/declared-apps.ts)
+      process.env.SILOS_APPS = 'orca'
       const env = cleanEnv()
+      expect(env.SILOS_APPS).toBeUndefined()
       expect(env.SILOS_BRIEFING).toBeUndefined()
       expect(env.npm_package_name).toBeUndefined()
       expect(env.INIT_CWD).toBeUndefined()

@@ -119,7 +119,7 @@ export function HoldCard({
           <button
             type="button"
             onClick={door.onClick}
-            className="min-h-11 rounded-[10px] px-1 text-left text-[13px] text-ink-2 hover:text-terracotta sm:min-h-10 sm:px-2"
+            className="min-h-11 rounded-[10px] px-1 text-left text-[13px] text-ink-2 hover:text-terracotta-strong sm:min-h-10 sm:px-2"
           >
             {door.label} ›
           </button>
@@ -157,7 +157,7 @@ export function ListRow({
         {mark}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
-        <span className="line-clamp-2 min-w-0 flex-1 text-[14.5px] leading-snug text-ink group-hover/r:text-terracotta">{text}</span>
+        <span className="line-clamp-2 min-w-0 flex-1 text-[14.5px] leading-snug text-ink group-hover/r:text-terracotta-strong">{text}</span>
         <span className={`min-w-0 shrink-0 truncate text-[12.5px] sm:max-w-[40%] text-ink-2`}>{word}</span>
       </span>
     </>

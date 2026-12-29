@@ -178,7 +178,7 @@ describe('CommandPalette — search and keyboard navigation', () => {
     for (let i = 0; i < target; i++) fireEvent.keyDown(document, { key: 'ArrowDown' })
     fireEvent.keyDown(document, { key: 'Enter' })
     expect(selectAgent).toHaveBeenCalledWith('a1')
-    expect(openSession).toHaveBeenCalledWith('f', 's2')
+    expect(openSession).toHaveBeenCalledWith('f', 's2', { focus: true })
     expect(useStore.getState().modal).toBeNull()
   })
 
@@ -209,7 +209,7 @@ describe('CommandPalette — search and keyboard navigation', () => {
     render(<CommandPalette />)
     fireEvent.click(screen.getByText('Fix the parser'))
     expect(selectAgent).toHaveBeenCalledWith('a1')
-    expect(openSession).toHaveBeenCalledWith('f', 's1')
+    expect(openSession).toHaveBeenCalledWith('f', 's1', { focus: true })
   })
 })
 

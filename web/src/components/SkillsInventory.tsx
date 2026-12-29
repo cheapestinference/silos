@@ -20,6 +20,7 @@ import { useStore } from '../store'
 import { api } from '../lib/api'
 import { MASTER_ID } from '../lib/constants'
 import type { SkillCatalogEntry, SkillReadme } from '../lib/types'
+import { ListDetail } from './ListDetail'
 import { Markdown } from './Turn'
 import { useGoHome } from './knows/go-home'
 
@@ -128,53 +129,62 @@ export function SkillsCatalogTab() {
       .join(' · ')
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-      <div className="max-h-44 w-full shrink-0 overflow-y-auto border-b border-line px-2 py-3 md:max-h-none md:w-60 md:border-b-0 md:border-r">
-        <div className="mb-1 flex items-center justify-between px-1">
-          <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-2">On this machine</span>
-          <button type="button" onClick={() => setModal('create-skill')} className="rounded-full px-1.5 text-[11px] text-ink-2 hover:bg-canvas hover:text-ink">
-            + Create
-          </button>
-        </div>
-        {!rows ? (
-          <p className="px-2 py-2 text-xs text-ink-2">Reading the disk…</p>
-        ) : rows.length === 0 ? (
-          <p className="px-2 py-2 text-xs text-ink-2">No skills on disk yet.</p>
-        ) : (
-          <ul className="space-y-0.5">
-            {rows.map((s) => (
-              <li key={s.name}>
-                <button
-                  type="button"
-                  aria-current={selection === s.name ? 'true' : undefined}
-                  onClick={() => setSelection(s.name)}
-                  className={`flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left ${selection === s.name ? 'bg-canvas' : 'hover:bg-canvas/60'}`}
-                >
-                  <span className="w-full truncate font-mono text-[12.5px] text-ink">{s.name}</span>
-                  {s.description ? <span className="w-full truncate text-[11px] text-ink-2">{s.description}</span> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      <div className="flex-1 overflow-y-auto px-6 py-5 md:px-8">
-        {!open ? (
-          <div className="max-w-[62ch] text-sm text-ink-2">
-            <p>Select a skill to see where it sits on disk.</p>
-            <p className="mt-2 text-[12.5px]">
-              This is the inventory. A skill is turned on, off or added per folder — in that project’s Skills, where the switch says which agents it reaches.
-            </p>
-            {/* what Welcome recommended with commands, said here in one line
-                (Welcome has no commands) */}
-            <p data-testid="skills-recommended" className="mt-2 text-[12.5px]">
-              If your agents write code, Claude Code&rsquo;s <span className="font-mono text-ink">security-guidance</span> plugin reviews what they commit — add
-              it from Claude Code&rsquo;s plugin list; it then shows in each project&rsquo;s Tools.
-            </p>
+    <ListDetail
+      title={open?.name ?? null}
+      onClose={() => setSelection(null)}
+      list={
+        <>
+          <div className="mb-1 flex items-center justify-between px-1">
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-2">On this machine</span>
+            <button
+              type="button"
+              onClick={() => setModal('create-skill')}
+              className="rounded-full px-1.5 text-[11px] text-ink-2 hover:bg-canvas hover:text-ink"
+            >
+              + Create
+            </button>
           </div>
-        ) : (
+          {!rows ? (
+            <p className="px-2 py-2 text-xs text-ink-2">Reading the disk…</p>
+          ) : rows.length === 0 ? (
+            <p className="px-2 py-2 text-xs text-ink-2">No skills on disk yet.</p>
+          ) : (
+            <ul className="space-y-0.5">
+              {rows.map((s) => (
+                <li key={s.name}>
+                  <button
+                    type="button"
+                    aria-current={selection === s.name ? 'true' : undefined}
+                    onClick={() => setSelection(s.name)}
+                    className={`flex w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left ${selection === s.name ? 'bg-canvas' : 'hover:bg-canvas/60'}`}
+                  >
+                    <span className="w-full truncate font-mono text-[12.5px] text-ink">{s.name}</span>
+                    {s.description ? <span className="line-clamp-2 w-full text-[11px] leading-snug text-ink-2">{s.description}</span> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      }
+      intro={
+        <div className="max-w-[62ch] text-sm text-ink-2">
+          <p className="max-md:hidden">Select a skill to see where it sits on disk.</p>
+          <p className="text-[12.5px] md:mt-2">
+            This is the inventory. A skill is turned on, off or added per folder — in that project’s Skills, where the switch says which agents it reaches.
+          </p>
+          {/* what Welcome recommended with commands, said here in one line
+                (Welcome has no commands) */}
+          <p data-testid="skills-recommended" className="mt-2 text-[12.5px]">
+            If your agents write code, Claude Code&rsquo;s <span className="font-mono text-ink">security-guidance</span> plugin reviews what they commit — add
+            it from Claude Code&rsquo;s plugin list; it then shows in each project&rsquo;s Tools.
+          </p>
+        </div>
+      }
+      detail={
+        open ? (
           <>
-            <h2 className="mb-1 font-mono text-[15px] text-ink">{open.name}</h2>
+            <h2 className="mb-1 font-mono text-[15px] max-md:hidden text-ink">{open.name}</h2>
             {(readme?.description ?? open.description) ? (
               <p className="mb-4 max-w-[62ch] text-sm text-ink-2">{readme?.description ?? open.description}</p>
             ) : null}
@@ -208,7 +218,7 @@ export function SkillsCatalogTab() {
                         <button
                           type="button"
                           onClick={() => goHome({ kind: 'project', folder: p.folder!, tab: 'skills', item: open.name })}
-                          className="ml-auto text-[12px] text-ink-2 hover:text-terracotta"
+                          className="ml-auto text-[12px] text-ink-2 hover:text-terracotta-strong"
                         >
                           Skills in {basename(p.folder!)} ›
                         </button>
@@ -229,8 +239,8 @@ export function SkillsCatalogTab() {
               )}
             </div>
           </>
-        )}
-      </div>
-    </div>
+        ) : null
+      }
+    />
   )
 }

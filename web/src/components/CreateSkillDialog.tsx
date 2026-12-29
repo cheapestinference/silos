@@ -113,7 +113,7 @@ export function CreateSkillDialog() {
           <button
             type="submit"
             disabled={!canConfirm}
-            className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+            className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
           >
             {agent ? `Start with ${agent.name}` : 'Start'}
           </button>

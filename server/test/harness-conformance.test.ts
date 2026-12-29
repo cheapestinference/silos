@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { bornInConsole } from '../src/console-open.js'
 import { harnesses, harnessForId, registerHarness, registeredHarnesses } from '../src/harnesses/index.js'
 import {
   isFileBacked,
@@ -40,11 +41,13 @@ const fixtures: ConformanceFixture[] = Object.keys(modules)
   .map((p) => modules[p]!.fixture)
 const byId: [HarnessId, ConformanceFixture][] = fixtures.map((f) => [f.harness.id, f])
 
-let unregisterFake: () => void = () => {}
+let unregister: (() => void)[] = []
 beforeAll(() => {
-  unregisterFake = registerHarness(fakeHarness)
+  unregister = [registerHarness(fakeHarness), ...fixtures.filter((f) => f.suiteRegisters).map((f) => registerHarness(f.harness))]
 })
-afterAll(() => unregisterFake())
+afterAll(() => {
+  for (const off of unregister) off()
+})
 
 const CAPS: (keyof HarnessCaps)[] = [
   'compaction',
@@ -139,6 +142,12 @@ describe.each(byId)('harness %s', (id, f) => {
     expect(harnessForId(h.console.newSessionId!())).toBe(id)
   })
 
+  it('a session names the console it was born in: the key its id is bound to, else its own id only where Silos chose it', () => {
+    const born = (key: string | null) => bornInConsole(h, f.sampleId, { keyOfNativeId: () => key, threadFirstId: () => f.sampleId })
+    expect(born('some-key')).toBe('some-key')
+    expect(born(null)).toBe(h.console.idDiscovery === 'silos-chosen' ? f.sampleId : undefined)
+  })
+
   it("deletion 'trash' only over a file-backed reader, and only on the fallback", () => {
     if (h.traits.deletion === 'trash') {
       expect(f.fileBacked).toBe(true)
@@ -174,7 +183,7 @@ describe.each(byId)('harness %s', (id, f) => {
     it('every event a turn yields is emitted to hooks.emit too, in order', async () => {
       const emitted: [string, ChatEvent][] = []
       const hooks: ChatTurnHooks = {
-        providerFor: () => ({ provider: null, onFallback: null }),
+        runsOn: () => ({ provider: null, model: null, lost: null, unplaced: false, refusal: null, onFallback: null }),
         appendFor: () => '',
         onRateLimit: () => {},
         onErrorText: () => {},

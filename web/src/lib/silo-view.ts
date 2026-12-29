@@ -17,6 +17,7 @@ import {
 } from './icons'
 import type { ActiveFilter, Facet } from './facets'
 import type { SiloDescriptor, SiloEventView, SiloJournalLine, SiloKindDescriptor, SiloProposalView, SiloRecordDetail, SiloStateWord } from './types'
+import { agentNameIn } from './agent-name'
 
 // ── descriptors: what is visible where ──────────────────────────────────────
 
@@ -148,7 +149,7 @@ export function columnHeader(column: string, kindName: string, labels?: Record<s
 // An agent anchor in words: the agent's NAME, never its id (shared by every
 // silo page — the list cells, the facet chips, the record's anchors).
 export function agentWord(agents: ReadonlyArray<{ id: string; name: string }>, id: string): string {
-  return agents.find((a) => a.id === id)?.name ?? id
+  return agentNameIn(agents, id)
 }
 
 // The producer a record's «Make it a task for X ›» names — the server's

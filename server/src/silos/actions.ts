@@ -51,7 +51,18 @@ import { blockedHolds, isSilosWait, reviewerNamed } from './task-flow.js'
 import { RECORD_MAX_BYTES, recordPlace, segmentRe, type SiloLocations } from './files-source.js'
 import type { SiloRegistry, SiloEntry } from './registry.js'
 import type { SiloKernel, SetFieldResult } from './kernel.js'
-import { collectionItems, fieldValueProblem, readRecordValue, rederiveAt, renderTemplate, PLATFORM_LOCATION, type SiloRecord } from './reader.js'
+import {
+  collectionItems,
+  fieldValueProblem,
+  identityIdField,
+  readRecordValue,
+  rederiveAt,
+  repeatedIds,
+  repeatedIdWhy,
+  renderTemplate,
+  PLATFORM_LOCATION,
+  type SiloRecord,
+} from './reader.js'
 import { kernelKind, kernelVerb } from './kernel-kinds.js'
 import { recordKey } from './journal.js'
 import { kindsOf, formatMoney, terminalsOf, type KindInfo } from './voice.js'
@@ -259,7 +270,13 @@ export interface SiloActionsOptions {
 // there (`already: 'released'`), or the verb declares no dispose
 // a kernel-verb's impl (wired by the server: stop-process → the process
 // engine): the kernel record's id and who asked; says what happened in words
-export type KernelVerbImpl = (recordId: string, by: string) => Promise<ActionResult<{ says: string } & Record<string, unknown>>>
+// `local`: the gesture came from this machine (a door that opens a loopback
+// address answers anywhere else that it opens from this machine only)
+export type KernelVerbImpl = (
+  recordId: string,
+  by: string,
+  ctx: { local: boolean; origin?: string },
+) => Promise<ActionResult<{ says: string } & Record<string, unknown>>>
 export type KernelVerbAnswer = { says: string; name: string; key: string } & Record<string, unknown>
 
 export interface ReleaseAnswer {
@@ -380,11 +397,37 @@ function normChild(record: Json, l: Pick<Located, 'child' | 'via'>): Json | null
 // its lift reads a bare string as that id — a task's conversations[]. The
 // id field's name, or null.
 export function identityFieldOf(child: KindInfo): string | null {
-  const env = isObj(child.spec.envelope) ? child.spec.envelope : {}
-  const fields = isObj(child.spec.fields) ? child.spec.fields : {}
-  const idField = isObj(env.id) && isStr(env.id.field) ? env.id.field : null
-  const synth = isObj(child.spec.lift) && isObj(child.spec.lift.synthesize) ? child.spec.lift.synthesize : null
-  return idField && synth && Object.keys(synth).length === 1 && isStr(synth[idField]) && Object.keys(fields).every((f) => f === idField) ? idField : null
+  return identityIdField(child.spec)
+}
+
+// Does the key name an id several entries of the RAW value carry (its own, or
+// at depth 2 the child's it lives in)? The reader's words with the file's
+// name, or null. Every write by key asks it — on the reading (locate) and on
+// the file as it is at the write (writeFile): the first of the two is never
+// taken for the one meant.
+export function repeatedIn(raw: unknown, l: Pick<Located, 'child' | 'via' | 'sr'>): string | null {
+  let at: unknown = raw
+  for (const ref of [l.via, l.child]) {
+    if (!ref) continue
+    const list = isObj(at) ? at[ref.coll] : undefined
+    const where = repeatedIds(ref.info.spec, list).get(ref.id)
+    if (where) return `${l.sr.rel}: ${repeatedIdWhy(ref.info.spec, ref.coll, ref.id, where)}`
+    const env = isObj(ref.info.spec.envelope) ? ref.info.spec.envelope : {}
+    const idField = isObj(env.id) && isStr(env.id.field) ? env.id.field : 'id'
+    at = Array.isArray(list) ? list.filter(isObj).find((c) => c[idField] === ref.id) : undefined
+  }
+  return null
+}
+
+// the next `t<n>` above every id given
+function nextTaskId(ids: ReadonlySet<string>): string {
+  let n = 1
+  for (const x of ids) {
+    const m = /^t(\d+)$/.exec(x)
+    if (m) n = Math.max(n, Number(m[1]) + 1)
+  }
+  while (ids.has(`t${n}`)) n++
+  return `t${n}`
 }
 
 // An identity child appended in the raw value: strings stay strings (never
@@ -459,7 +502,27 @@ export class SiloActions {
     return fail(403, outsideTerritory(agentId, key))
   }
 
+  // The record (or child) a key names. A key whose id several entries carry
+  // names none of them: refused with the reader's why — after one fresh
+  // reading, so a file just fixed is not refused on the old one.
   private locate(id: string, key: string): Located | ActionResult<never> {
+    const l = this.find(id, key)
+    if ('ok' in l || repeatedIn(l.sr.raw, l) === null) return l
+    this.o.kernel.refresh(id)
+    const again = this.find(id, key)
+    if ('ok' in again) return again
+    const twice = repeatedIn(again.sr.raw, again)
+    return twice !== null ? fail(409, twice) : again
+  }
+
+  // Why a key names no record though its id is in the file: the reader's words
+  // for an id several entries carry (the record page's refusal); else null
+  repeatedWhy(id: string, key: string): string | null {
+    const l = this.find(id, key)
+    return 'ok' in l ? null : repeatedIn(l.sr.raw, l)
+  }
+
+  private find(id: string, key: string): Located | ActionResult<never> {
     const a = this.active(id)
     if ('ok' in a) return a
     const kinds = kindsOf(a.manifest)
@@ -742,12 +805,9 @@ export class SiloActions {
     if (envIdField) {
       const v = isStr(values[envIdField]) ? (values[envIdField] as string).trim() : ''
       if (v === '') return fail(400, `${envIdField} is required — a ${sub.child.name} without one is invisible`)
-      const cur = l.child ? normChild(l.sr.record, l) : l.sr.record
-      const siblings = cur && Array.isArray(cur[coll]) ? (cur[coll] as unknown[]) : []
-      if (siblings.some((c) => isObj(c) && c[envIdField] === v)) return fail(409, `${coll} already has ${envIdField} «${v}» — ids are never reused`)
-      // a standing record's rotated children left their ids behind (retired)
-      if (!l.child && this.retiredOf(l.manifest, l.info.name, coll, l.sr.record).has(v))
-        return fail(409, `${envIdField} «${v}» belonged to a ${sub.child.name} that rotated out — ids are never reused`)
+      // whether it is free is judged inside the write, on the file as it is
+      // then (idTakenIn) — two writers that read the same «next free id»
+      // never both land it
       item[envIdField] = v
     }
     const envState = isObj(env.state) && isStr(env.state.field) ? env.state.field : null
@@ -823,6 +883,8 @@ export class SiloActions {
         const lifted = l.child ? collectionItems(sub.child.spec, coll, target, target) : null
         const list = l.child ? (lifted && lifted.ok ? lifted.items : null) : this.rawCollection(l.manifest, l.sr, raw, coll, sub.child)
         if (!list) return `${coll} in the file is not a list the kernel can append to`
+        const taken = envIdField ? this.idTakenIn(l, sub.child, coll, envIdField, String(item[envIdField]), list, raw) : null
+        if (taken) return taken
         target[coll] = [...list, item]
         this.stampOwner(l.info, raw, now)
         if (owned) this.ownWriteIn(id, key, target, held)
@@ -1832,6 +1894,41 @@ export class SiloActions {
     return new Set(Array.isArray(list) ? list.filter(isStr) : [])
   }
 
+  // Every id a collection of a record's FILE owns, as it is now: the ones its
+  // entries carry, readable or not, and — a collection that rotates — the
+  // retired ones and those its archives hold (an agent's stale write may have
+  // dropped `retired`; the sweep mends it once a day). What a new id is judged
+  // and allocated against, inside the write.
+  private ownedIds(l: Located, coll: string, idField: string, list: readonly unknown[], raw: Json): { live: Set<string>; retired: Set<string> } {
+    const live = new Set(
+      list
+        .filter(isObj)
+        .map((c) => c[idField])
+        .filter(isStr),
+    )
+    const retired = l.child ? new Set<string>() : this.retiredOf(l.manifest, l.info.name, coll, raw)
+    const standing = l.child
+      ? undefined
+      : this.actionsOf(l.manifest, 'ensure-record').find(
+          (x) => x.kind === l.info.name && x.id === l.sr.record.id && isObj(x.rotate) && x.rotate.children === coll,
+        )
+    const into = standing && isObj(standing.rotate) && isStr(standing.rotate.into) ? standing.rotate.into : ''
+    if (into.includes('{{month}}') && l.sr.location.startsWith('folder:')) {
+      for (const a of this.archivesOf(l.sr.location.slice('folder:'.length), into, coll, idField)) for (const x of a.ids) retired.add(x)
+    }
+    return { live, retired }
+  }
+
+  // Why `v` can't be a new entry's id — null when it is free
+  private idTakenIn(l: Located, child: KindInfo, coll: string, idField: string, v: string, list: readonly unknown[], raw: Json): string | null {
+    const { live, retired } = this.ownedIds(l, coll, idField, list, raw)
+    if (!live.has(v) && !retired.has(v)) return null
+    const next = /^t\d+$/.test(v) ? ` (${nextTaskId(new Set([...live, ...retired]))} is free)` : ''
+    return live.has(v)
+      ? `${coll} already has ${idField} «${v}» — ids are never reused${next}`
+      : `${idField} «${v}» belonged to a ${child.name} that rotated out — ids are never reused${next}`
+  }
+
   // ensure-record: ONE reserved record (the action's `id`) of a top kind, in
   // a project folder the source reads (plans 0.5.0: «a task never needs a
   // plan» — New task in a project with no plans appends into its standing
@@ -2057,6 +2154,11 @@ export class SiloActions {
             .map((k) => String(k.id)),
         )
       : new Set<string>()
+    // an entry the reader left out (an id on two of them, a shape it refuses)
+    // stays in the file, and what it names stays with it
+    const read = new Set(kids.map((k) => String(k.id)))
+    const rawKids = isObj(l.sr.raw) && Array.isArray(l.sr.raw[coll]) ? (l.sr.raw[coll] as unknown[]).filter(isObj) : []
+    for (const k of rawKids) if (!read.has(String(k[idField]))) for (const n of named(k)) leaving.delete(n)
     // a child that stays keeps every child it names — to a fixpoint (a kept
     // done parent keeps its own parent)
     for (let changed = true; changed;) {
@@ -2073,6 +2175,8 @@ export class SiloActions {
       const cur = this.readCurrent(l, null)
       if (!cur.ok) return cur
       const list = Array.isArray(cur.value.raw[coll]) ? (cur.value.raw[coll] as unknown[]) : []
+      const twice = [...repeatedIds(child.spec, list)].find(([x]) => leaving.has(x))
+      if (twice) return fail(409, `${l.sr.rel}: ${repeatedIdWhy(child.spec, coll, twice[0], twice[1])} — the rotation waits (nothing moved)`)
       const moving = list.filter((c) => isObj(c) && leaving.has(String(c[idField]))) as Json[]
       // the archive: inside the location, never a name the source reads
       const path = archPath.split('/')
@@ -2096,6 +2200,9 @@ export class SiloActions {
           }
           if (!isObj(v)) return fail(409, `${archPath} holds no record — the rotation waits (nothing moved)`)
           const have = Array.isArray(v[coll]) ? (v[coll] as unknown[]) : []
+          // an id the archive has on two entries: neither is the older copy
+          const both = [...repeatedIds(child.spec, have)].find(([x]) => leaving.has(x))
+          if (both) return fail(409, `${archPath}: ${repeatedIdWhy(child.spec, coll, both[0], both[1])} — the rotation waits (nothing moved)`)
           // the live one wins: a child leaving again replaces its archived copy
           const byId = new Map(moving.map((c) => [String(c[idField]), c]))
           const kept = have.map((c) => (isObj(c) && byId.has(String(c[idField])) ? byId.get(String(c[idField]))! : c))
@@ -2106,7 +2213,7 @@ export class SiloActions {
           const title = basename(folder) || (isStr(cur.value.raw.title) && cur.value.raw.title !== '' ? cur.value.raw.title : String(l.sr.record.id))
           arch = { title: `${title} — closed ${closed}`, rotatedFrom: String(l.sr.record.id), [coll]: moving }
         }
-        writeContained(dir, archName, JSON.stringify(arch, null, 2) + '\n', { mode: 0o600 })
+        writeContained(dir, archName, JSON.stringify(arch, null, 2) + '\n', { mode: 0o600, keepMode: true })
       } catch (err) {
         if (err instanceof ContainmentError) return fail(409, err.message)
         throw err
@@ -2117,6 +2224,8 @@ export class SiloActions {
       (raw) => {
         if (leaving.size > 0) {
           const list = Array.isArray(raw[coll]) ? (raw[coll] as unknown[]) : []
+          const twice = [...repeatedIds(child.spec, list)].find(([x]) => leaving.has(x))
+          if (twice) return `${l.sr.rel}: ${repeatedIdWhy(child.spec, coll, twice[0], twice[1])}`
           raw[coll] = list.filter((c) => !(isObj(c) && leaving.has(String(c[idField]))))
         }
         const had = Array.isArray(raw[retiredField]) ? (raw[retiredField] as unknown[]).filter(isStr) : []
@@ -2190,6 +2299,8 @@ export class SiloActions {
     if (!fromList) return fail(409, `${child.coll} in ${recordKey(l.sr)} is not a list the kernel can write`)
     const current = fromList.find((c) => isObj(c) && c[idField] === child.id)
     if (!isObj(current)) return fail(409, `${child.coll}/${child.id} is no longer in ${recordKey(l.sr)} — read it again`)
+    const twice = repeatedIn(src.value.raw, l) ?? repeatedIn(dst.value.raw, { ...l, sr: to.sr })
+    if (twice !== null) return fail(409, twice)
     const moving: Json = { ...current }
     const now = new Date().toISOString()
     const rederive = (sr: SiloRecord, raw: Json): void => {
@@ -2280,6 +2391,9 @@ export class SiloActions {
     } catch {
       return fail(409, 'the file no longer holds valid JSON')
     }
+    // an id written twice since the reading: neither is the one meant
+    const twice = repeatedIn(raw, l)
+    if (twice !== null) return fail(409, twice)
     const err = mutate(raw)
     if (err) return fail(409, err)
     const check = readRecordValue(l.manifest, l.sr.kind, raw, l.sr.record.id)
@@ -2290,7 +2404,7 @@ export class SiloActions {
     if (!again.ok) return again
     if (sha(again.value.bytes) !== sha(bytes)) return fail(409, 'the record changed while it was being written — read it again')
     try {
-      writeContained(place.dir, place.name, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 })
+      writeContained(place.dir, place.name, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600, keepMode: true })
     } catch (err) {
       if (err instanceof ContainmentError) return fail(409, err.message)
       throw err
@@ -2311,7 +2425,7 @@ export class SiloActions {
     key: string,
     name: string,
     impls: Readonly<Record<string, KernelVerbImpl>>,
-    opts: { by?: string } = {},
+    opts: { by?: string; local?: boolean; origin?: string } = {},
   ): Promise<ActionResult<KernelVerbAnswer>> {
     const l = this.locate(id, key)
     if ('ok' in l) return l
@@ -2333,7 +2447,7 @@ export class SiloActions {
     const impl = impls[name]
     if (!impl) return fail(503, `this Silos can't ${verb.says.toLowerCase()} here — the kernel has no ${name} on this machine`)
     const by = opts.by ?? 'owner'
-    const r = await impl(String(l.sr.record.id), by)
+    const r = await impl(String(l.sr.record.id), by, { local: opts.local === true, ...(opts.origin ? { origin: opts.origin } : {}) })
     if (r.ok) this.noteKernelVerb(id, String(l.sr.record.id), name, by, r.value.says, key)
     try {
       this.o.kernel.refresh(id)
@@ -2571,7 +2685,6 @@ export class SiloActions {
     if (session && !conv) return fail(400, `${taskInfo.name} lists no conversations`)
     const fields = isObj(taskInfo.spec.fields) ? taskInfo.spec.fields : {}
     const now = (this.o.now ?? (() => new Date()))().toISOString()
-    const rot = this.rotationOf(l.manifest, l.info.name, coll)
     const out: { key: string; id: string; item: Json | null; noted: Json | null; refusal: { code: number; error: string } | null; undo: (() => void) | null } =
       { key: '', id: '', item: null, noted: null, refusal: null, undo: null }
     const held: { undo: (() => void) | null } = { undo: null }
@@ -2582,17 +2695,8 @@ export class SiloActions {
         // the id, from the RAW file: every id a task holds, read or not, and the retired ones
         const list = Array.isArray(raw[coll]) ? (raw[coll] as unknown[]) : raw[coll] === undefined || raw[coll] === null ? [] : null
         if (list === null) return `${coll} in the file is not a list the kernel can append to`
-        const ids = new Set<string>()
-        for (const x of list) if (isObj(x) && isStr(x[idField])) ids.add(x[idField] as string)
-        const retired = rot && isStr(rot.retired) ? raw[rot.retired] : undefined
-        for (const x of Array.isArray(retired) ? retired : []) if (isStr(x)) ids.add(x)
-        let n = 1
-        for (const x of ids) {
-          const m = /^t(\d+)$/.exec(x)
-          if (m) n = Math.max(n, Number(m[1]) + 1)
-        }
-        while (ids.has(`t${n}`)) n++
-        out.id = `t${n}`
+        const owned = this.ownedIds(l, coll, idField, list, raw)
+        out.id = nextTaskId(new Set([...owned.live, ...owned.retired]))
         out.key = `${planKey}/${coll}/${out.id}`
         // the birth stamp, with THAT key — refused: nothing written, nothing registered
         let values: unknown = { [idField]: out.id, title, owner: d.owner }

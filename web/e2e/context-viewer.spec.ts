@@ -7,7 +7,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('context-viewer')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -25,6 +25,7 @@ test.afterAll(async () => {
 
 async function openFilesSession(page: Page): Promise<void> {
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page
     .getByRole('button', { name: agentRow('Files') })

@@ -512,6 +512,16 @@ describe('the record page — a kernel-verb', () => {
     expect(await screen.findByTestId('silo-verb-said')).toHaveTextContent('Stopped npm run dev — 2 processes.')
   })
 
+  it('starting an app destroys nothing: one click, no second confirm', async () => {
+    mockedApi.silos.record.mockResolvedValue(
+      detailOf({ actions: [{ verb: 'kernel-verb', name: 'start-instance', says: 'Start', guard: 'startable', applies: true }] }),
+    )
+    mockedApi.silos.kernelVerb.mockResolvedValue({ says: 'starting', name: 'start-instance', key: 'k', outcome: 'starting' })
+    render(<SiloRecordPage siloId="invoices" recordKey="agent:finance/a1" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    expect(mockedApi.silos.kernelVerb).toHaveBeenCalledWith('invoices', { key: 'agent:finance/a1', name: 'start-instance' })
+  })
+
   it('no door where its when does not hold', async () => {
     mockedApi.silos.record.mockResolvedValue(withVerb(false))
     render(<SiloRecordPage siloId="invoices" recordKey="agent:finance/a1" />)

@@ -9,6 +9,7 @@ import type { ProvidersStore, ResolvedProvider } from '../providers-store.js'
 import type { PermissionConfig } from './fence-rules.js'
 import type { EngineCompat, OtherHarnessStatus, RunFn } from '../harness-run.js'
 import type { ChatEvent } from '../chat-types.js'
+import type { RunsOn, RunsOnLevel } from '../runs-on.js'
 import type { ChatDeps, ChatSendInput } from '../chat-service.js'
 import type { FallbackState } from '../fallback.js'
 import type { AgentRegistry } from '../agent-registry.js'
@@ -213,7 +214,26 @@ export interface LaunchSpec {
 }
 
 export interface HarnessConsole {
+  /** Who names a new console's session. 'silos-chosen': Silos, and the
+   *  console key IS the id. 'reported-by-plugin': the engine — its hooks MUST
+   *  call terminals.bindNativeId(key, id) once the id is known: that is what
+   *  tells the web which console the session was born in
+   *  (SessionView.consoleKey, console-open.ts bornInConsole). Nothing else
+   *  may take a key for an id. */
   idDiscovery: 'silos-chosen' | 'reported-by-plugin'
+  /** How long a prompt Silos types must sit in the TUI before its Enter
+   *  (ms). For a TUI that reads keys arriving in one burst as a paste, where
+   *  the Enter would be a line of the text instead of the send. Default 0. */
+  submitDelayMs?: number
+  /** Which session a LIVE console of this engine is on now (Silos' id for
+   *  it), from what the engine lets Silos observe; null: not known. For an
+   *  engine where a person can start or reopen another session inside the
+   *  console and whose hooks do not call terminals.bindNativeId then: the
+   *  server asks it every few seconds (console-moves.ts) and binds the
+   *  answer, which is what emits `session-left`. Sync and cheap (one small
+   *  file). Every engine with a console has one of the two, or records the
+   *  move as a rotation of the thread (lineage). */
+  sessionNow?(rec: ConsoleRecord): string | null
   /** The id a new console of this engine is born with ('silos-chosen'
    *  only; console-open.ts genericOpenNew). It must satisfy the harness's
    *  own ownsId, or the session would route to the fallback. Default:
@@ -265,6 +285,10 @@ export interface Harness {
   readonly folderKeys?: { key(cwd: string): string; within(key: string, cwd: string): boolean }
   readonly traits: HarnessTraits
   readonly providers: HarnessProviderRules
+  /** Only where `ui.ownLogin`: true when the engine's own login has nothing
+   *  to run on (no saved login, no models of its own) — an agent on the
+   *  default would start with no model. Absent = never known empty. */
+  ownLoginEmpty?(): boolean
   readonly ui: HarnessUiFacts
   /** caps.outputStyles: the styles a conversation in `cwd` (null = no
    *  folder) can answer in — read-only, from the engine's own places. */
@@ -1790,7 +1814,8 @@ export interface HarnessServerHooks {
    *  (several questions, or one that takes several answers). */
   answer?(meta: SessionMeta, id: string, index: number, answers?: string[][]): RouteResult | Promise<RouteResult>
   /** PATCH …/prefs with a model or provider: push the pick to a live console.
-   *  `key` = the conversation's live console, or null. Default: key ? 'next-turn' : null. */
+   *  `key` = the conversation's live console, or null. Default: key ? 'restart' : null
+   *  (the console relaunches on the pin). */
   pushPin?(id: string, key: string | null, patch: Record<string, unknown>, prefs: CockpitOverrides): Promise<'live' | 'restart' | 'next-turn' | null>
   /** GET /api/models?harness=<id>: narrow the view to what an agent or a
    *  provider reaches (a RouteResult = an error reply). Default: the view as is. */
@@ -1830,6 +1855,9 @@ export interface HarnessBootContext {
   ephemeral: readonly string[] | null
   /** SILOS_NO_MODEL_CATALOG=1 → false: the runtime returns no modelFetcher. */
   modelCatalog: boolean
+  /** The providers Silos holds, resolved with their keys, read when called —
+   *  for a model source that must ask the engine once per key. Absent: none. */
+  providers?: () => ResolvedProvider[]
   log(line: string): void
 }
 
@@ -1881,9 +1909,13 @@ export interface ConversationRef {
  *  provider resolution, the system-prompt append, and the fallback and event
  *  bookkeeping it owns. */
 export interface ChatTurnHooks {
-  /** `turnId`: the turn it resolves for — the router records what each turn
+  /** Provider and model, resolved together (runs-on.ts): launch exactly
+   *  these. `levels`: the turn's overrides and the conversation's prefs when
+   *  the turn reads them; the agent's own is known. An engine that, given no
+   *  model, would start on another login takes it through modelToLaunch.
+   *  `turnId`: the turn it resolves for — the router records what each turn
    *  ran on (its chat-done says whether that provider prices). */
-  providerFor(agent: Agent, pinnedId?: string, turnId?: string): { provider: ResolvedProvider | null; onFallback: FallbackState | null }
+  runsOn(agent: Agent, levels: { turn?: RunsOnLevel | null; conversation?: RunsOnLevel | null }, turnId?: string): RunsOn & { onFallback: FallbackState | null }
   /** `has`: the skills the launch loads (its briefing's set).
    *  `conv`: the conversation the append is for, when one is known — its
    *  thread's own context files and queued news join the note; a `turnId`
@@ -1951,6 +1983,14 @@ export interface HarnessVersions {
   /** The words the update error uses ('claude update', 'opencode upgrade'). */
   readonly updateLabel: string
   invalidate?(): void
+  /** The engine's OWN auto-update setting, through what the engine
+   *  documents — Silos never runs an updater of its own against an engine.
+   *  `read`: 'auto' (it updates itself), 'notify' (it does not install by
+   *  itself), 'off' (it does not even check), null (unreadable). `write`
+   *  sets it (throws in words when the file can't be written); an engine
+   *  that cannot tell notify from off writes the same for both. `where`:
+   *  the setting, in the owner's words. Absent: none Silos may set. */
+  selfUpdate?: { read(): 'auto' | 'notify' | 'off' | null; write(to: 'auto' | 'notify' | 'off'): void; readonly where: string }
 }
 
 export interface HarnessTraits {
@@ -2003,11 +2043,42 @@ export interface HarnessTraits {
 
 export type ProviderKind = ResolvedProvider['kind'] // 'claude-account' | 'anthropic-compatible' | 'harness-provider' | 'harness-native'
 
+/** An account's login: it stands, it needs signing in again, or nothing answered. */
+export type LoginState = 'ok' | 'signed-out' | 'unknown'
+
 export interface HarnessProviderRules {
   /** Kinds it can run. 'default' is always allowed; harness-* only when p.harness === id. */
   kinds: readonly ProviderKind[]
   /** "Copy config": the export route's ?target= value and the snippet. */
   export?: { target: string; snippet(p: ResolvedProvider): string | null }
+  /** The environment that makes this engine's UNMODIFIED binary run on `p`,
+   *  started by another program (an app the operator gives it to,
+   *  apps/engines.ts). An account is pointed at — no credential, the
+   *  machine's own login included (`home`: the operator's); a keyed
+   *  provider HANDS its key, named in `key` so the kernel masks it in the
+   *  app's log and says so where the operator picks. `models`: the ones the
+   *  operator may pick the main one of; `model` is their pick (absent, or not
+   *  one of them: the provider's first). null = not one to give.
+   *  `files` (name → text): for an engine that reads its account from a
+   *  file — the kernel keeps them private in a folder of the choice's own,
+   *  written in this order before the engine can be started on it, and
+   *  `{dir}` in a text or in a value of `env` is that folder. A key such an
+   *  engine can read from a file is a file's WHOLE text, named after its
+   *  provider so two are never mistaken, and is not in `env`.
+   *  Absent = none is. */
+  accountEnv?(
+    p: ResolvedProvider,
+    home: string,
+    model?: string,
+  ): { env: Record<string, string>; files?: Readonly<Record<string, string>>; key?: string; models?: readonly string[] } | null
+  /** Whether the login behind `p` stands: said where the operator picks an
+   *  account. Never says whose it is, nor anything of its credential.
+   *  null = `p` is no login (a key). Absent = this engine cannot tell. */
+  loginState?(p: ResolvedProvider, home: string): Promise<LoginState | null>
+  /** The variables that, already set (and not empty) when an app starts this
+   *  engine, mean the app chose an account of its own: the operator's choice
+   *  is then left out of that launch. Absent = no variable says so. */
+  appChoiceEnv?: readonly string[]
 }
 
 export interface HarnessUiFacts {
@@ -2031,4 +2102,28 @@ export interface HarnessUiFacts {
   providerIdPlaceholder?: string | null // the provider-id field's placeholder in "<label> provider"
   loginCommand?: string | null // the command that adds a login ("Run <loginCommand>, then come back.")
   givenFilesNote?: string | null // beside «give this conversation a file» when the engine is not told of it
+}
+
+// ---- Engines added as data ---------------------------------------------------
+
+/** An engine the operator can add: an entry of a public list, with the
+ *  command an add would run. */
+export interface AddableEngineRow {
+  id: string
+  label: string
+  description: string
+  version: string | null
+  homepage: string | null
+  /** what an add runs at every turn, or null when Silos cannot run it as it stands */
+  command: string[] | null
+  env?: Record<string, string>
+  /** why it is not offered, when `command` is null */
+  unavailable?: string
+  added: boolean
+}
+/** The door behind Settings › Engines: what can be added, add, remove. */
+export interface AddedEngines {
+  list(): Promise<{ engines: AddableEngineRow[]; stale: boolean; error?: string }>
+  add(id: string): Promise<{ ok: true; id: string } | { ok: false; status: number; error: string }>
+  remove(id: string): { ok: true } | { ok: false; status: number; error: string }
 }

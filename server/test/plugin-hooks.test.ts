@@ -74,6 +74,9 @@ function run(env: Record<string, string>, cwd?: string): Promise<string> {
       if (err) return reject(err)
       resolve(JSON.parse(out).hookSpecificOutput.additionalContext)
     })
+    child.stdin!.on('error', () => {
+      /* a hook that exits without reading its stdin: EPIPE is not the test's failure */
+    })
     child.stdin!.end(cwd ? JSON.stringify({ cwd, source: 'startup', hook_event_name: 'SessionStart' }) : undefined) // Claude Code closes stdin after its JSON
   })
 }
@@ -195,6 +198,8 @@ describe('plugin recipes: the bearer, always', () => {
     'plugin/context/recipes/release.sh',
     'plugin/hooks/pre-cron.sh',
     'docs/product.md',
+    'docs/product/tasks.md',
+    ...readdirSync(fileURLToPath(new URL('../../docs/product/surfaces/', import.meta.url))).map((f) => `docs/product/surfaces/${f}`),
   ]) {
     it(`${rel}: every bearer is unconditional`, () => {
       // pre-cron.sh carries the recipe inside JSON: quotes are \" there.
@@ -243,6 +248,9 @@ describe('session-start hook: birth marker', () => {
           }
         },
       )
+      child.stdin!.on('error', () => {
+        /* a hook that exits without reading its stdin: EPIPE is not the test's failure */
+      })
       child.stdin!.end(stdin)
     })
   }
@@ -302,6 +310,9 @@ describe('session-start hook: birth marker', () => {
         { env: { PATH: process.env.PATH ?? '', SILOS_AGENT_STATE: state, SILOS_AGENT_ID: 'builder' } },
         (err) => (err ? reject(err) : resolve()),
       )
+      child.stdin!.on('error', () => {
+        /* a hook that exits without reading its stdin: EPIPE is not the test's failure */
+      })
       child.stdin!.end(input())
     })
     expect(existsSync(sentinel)).toBe(false)
@@ -372,9 +383,38 @@ describe("session-start hook: the agent's unread messages (inbox.py, the server'
     expect(ctx).not.toMatch(/URGENT|urgent\)/)
     // changed on purpose: the asks other agents left it are a second GET, same credentials
     expect(inboxAsks).toEqual([
-      { url: '/api/agents/builder/messages?state=new', auth: 'Bearer tok', turn: 'f'.repeat(32) },
+      { url: '/api/agents/builder/messages?state=new&preview=1', auth: 'Bearer tok', turn: 'f'.repeat(32) },
       { url: '/api/agents/builder/asks', auth: 'Bearer tok', turn: 'f'.repeat(32) },
     ])
+  })
+
+  it('prompt-inbox.sh (every prompt of a console): the new messages only — no asks, nothing when there is none, silent when Silos is down or the session has no identity', async () => {
+    const { spawn } = await import('node:child_process')
+    const PROMPT = fileURLToPath(new URL('../../plugin/hooks/prompt-inbox.sh', import.meta.url))
+    // async: the fake Silos answers from this same process
+    const prompt = (env: Record<string, string>) =>
+      new Promise<string>((res) => {
+        const c = spawn('sh', [PROMPT], { env: { PATH: process.env.PATH ?? '', ...env } })
+        let out = ''
+        c.stdout.on('data', (d) => {
+          out += String(d)
+        })
+        c.on('close', () => res(out))
+        c.stdin.on('error', () => {
+          /* a hook that exits without reading its stdin: EPIPE is not the test's failure */
+        })
+        c.stdin.end('{}')
+      })
+    const api = await startSilos([m({ id: 'a1', at: '2026-10-27T09:00:00.000Z', text: 'mid-conversation' })])
+    const id = { SILOS_AGENT_ID: 'builder', SILOS_AGENT_TOKEN: 'tok', SILOS_TURN: 'f'.repeat(32) }
+    expect(await prompt({ ...id, SILOS_API: api })).toContain('from finance (a1): mid-conversation')
+    expect(inboxAsks).toEqual([{ url: '/api/agents/builder/messages?state=new&preview=1', auth: 'Bearer tok', turn: 'f'.repeat(32) }])
+    expect(await prompt({ SILOS_API: api })).toBe('')
+    expect(inboxAsks).toHaveLength(1)
+    expect(await prompt({ ...id, SILOS_API: 'http://127.0.0.1:9' })).toBe('')
+    await new Promise<void>((r) => server!.close(() => r()))
+    server = null
+    expect(await prompt({ ...id, SILOS_API: await startSilos([]) })).toBe('')
   })
 
   it('caps the list at 5 and trims long texts', async () => {
@@ -543,6 +583,9 @@ describe('session-start hook: /clear proof of life', () => {
       const child = execFile('sh', [HOOK], { env: { PATH: process.env.PATH ?? '', HOME: home, ...env }, encoding: 'utf8' }, (err, out) => {
         if (err) return reject(err)
         resolve(JSON.parse(out).hookSpecificOutput.additionalContext)
+      })
+      child.stdin!.on('error', () => {
+        /* a hook that exits without reading its stdin: EPIPE is not the test's failure */
       })
       child.stdin!.end(JSON.stringify({ session_id: 'rotated-native-id', cwd: '/p/builder', source, hook_event_name: 'SessionStart' }))
     })

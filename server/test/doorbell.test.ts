@@ -88,7 +88,7 @@ describe('the payload: counts and kinds, never names or row text', () => {
       title: 'Silos',
       body: '2 new things need you: a question · a failed run · 3 waiting in all',
       tag: 'silos-inbox',
-      url: '/',
+      url: '/console',
       counts: { blocking: 2, due: 1 },
       urgency: 'high',
     })
@@ -222,6 +222,35 @@ describe('InboxBell — the ring rule', () => {
     await after.observe([ask('1'), ask('2')], T0)
     expect(fake.rings.map((r) => r.body)).toEqual(['Something new needs you: a question · 2 waiting in all'])
     expect(JSON.parse(readFileSync(join(dir, 'doorbell.json'), 'utf8')).loud).toEqual([ask('1').key, ask('2').key])
+  })
+
+  it('a restart loses no batch and rings none twice', async () => {
+    const start = (): InboxBell => new InboxBell({ dataDir: dir, bell: fake })
+    bell.baseline([])
+    const rows = [failed('a', 'r1'), plan('t', 'due')]
+    await bell.observe(rows, T0)
+    let next = start()
+    await next.flush(T0 + DUE_BATCH_MS) // no composition seen yet: nothing is judged, nothing dropped
+    expect(fake.rings).toEqual([])
+    next.baseline(rows)
+    await next.flush(T0 + DUE_BATCH_MS - 1) // the batch is counted from when it entered
+    expect(fake.rings).toEqual([])
+    await next.flush(T0 + DUE_BATCH_MS)
+    expect(fake.rings.map((r) => r.body)).toEqual(['2 new things need you: a failed run · a task'])
+    next = start()
+    next.baseline(rows)
+    await next.observe(rows, T0 + DUE_BATCH_MS * 3)
+    await next.flush(T0 + DUE_BATCH_MS * 5)
+    expect(fake.rings).toHaveLength(1)
+  })
+
+  it('a restart keeps a blocking key held by the gap, and drops one that left while down', async () => {
+    bell.baseline([])
+    await bell.observe([ask('1')], T0)
+    await bell.observe([ask('1'), ask('2'), ask('3')], T0 + 1000)
+    const next = new InboxBell({ dataDir: dir, bell: fake })
+    await next.observe([ask('1'), ask('3')], T0 + MIN_GAP_MS)
+    expect(fake.rings.map((r) => r.body)).toEqual(['Something new needs you: a question', 'Something new needs you: a question · 2 waiting in all'])
   })
 
   it('the morning push counts as a ring for the gap', async () => {

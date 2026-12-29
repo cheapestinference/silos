@@ -46,6 +46,14 @@ export interface OperatorSilo {
   // conduct slots the operator turned off for this silo: its unit for
   // that slot reaches nobody, the next silo in the order takes it
   conductOff?: string[]
+  // each app instance's upgrade switch, by instance id — only the ones the
+  // owner moved off `manual` (catalogs.md `instance`: the operator's, never
+  // a manifest's). Kept across an uninstall, like the rest of the entry.
+  upgrades?: Record<string, 'auto' | 'pinned'>
+  // the silo's own upgrade switch — how it follows its upstream (today: the
+  // release of Silos, for the silos it ships). Absent: the kernel's default
+  // (auto). Never declared by a manifest.
+  versionSwitch?: 'manual' | 'auto' | 'pinned'
 }
 
 // the owner's order per conduct slot: silo ids, first in force first
@@ -100,6 +108,13 @@ export class SiloOperatorStore implements SiloOperatorView {
           if (typeof silos[id]!.keptRecords !== 'number' || !Number.isFinite(silos[id]!.keptRecords!) || silos[id]!.keptRecords! < 0)
             delete silos[id]!.keptRecords
           if (v.conductOff !== undefined) silos[id]!.conductOff = strings(v.conductOff)
+          if (v.versionSwitch !== 'manual' && v.versionSwitch !== 'auto' && v.versionSwitch !== 'pinned') delete silos[id]!.versionSwitch
+          if (v.upgrades !== undefined) {
+            const ups: Record<string, 'auto' | 'pinned'> = {}
+            if (v.upgrades && typeof v.upgrades === 'object') for (const [k, m] of Object.entries(v.upgrades)) if (m === 'auto' || m === 'pinned') ups[k] = m
+            if (Object.keys(ups).length > 0) silos[id]!.upgrades = ups
+            else delete silos[id]!.upgrades
+          }
         }
         const order: Record<string, string[]> = {}
         const rawOrder =
@@ -145,6 +160,26 @@ export class SiloOperatorStore implements SiloOperatorView {
     this.state.silos[id] = next
     this.save()
     return next
+  }
+
+  // an app instance's upgrade switch (null: never moved — `manual`)
+  instanceSwitch(id: string, instance: string): 'auto' | 'pinned' | null {
+    return this.state.silos[id]?.upgrades?.[instance] ?? null
+  }
+
+  // false: the silo has no entry (not installed) — nothing written
+  setInstanceSwitch(id: string, instance: string, mode: 'manual' | 'auto' | 'pinned'): boolean {
+    const cur = this.state.silos[id]
+    if (!cur) return false
+    const ups = { ...(cur.upgrades ?? {}) }
+    if (mode === 'manual') delete ups[instance]
+    else ups[instance] = mode
+    const next: OperatorSilo = { ...cur }
+    if (Object.keys(ups).length > 0) next.upgrades = ups
+    else delete next.upgrades
+    this.state.silos[id] = next
+    this.save()
+    return true
   }
 
   // SiloOperatorView — what the registry asks

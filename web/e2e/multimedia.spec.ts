@@ -8,7 +8,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Page, type Locator } from '@playwright/test'
-import { test, expect, startServer, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { test, expect, startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('multimedia')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -33,6 +33,7 @@ async function openMediaSession(page: Page): Promise<void> {
     }
   })
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page
     .getByRole('button', { name: agentRow('Media') })

@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
 
 let srv: E2EServer
 
@@ -58,6 +58,7 @@ test('census: Working over live background agents, nested block, transcript on c
   )
 
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page
     .getByRole('button', { name: agentRow('E2E') })

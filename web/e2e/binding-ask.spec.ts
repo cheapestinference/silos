@@ -39,7 +39,7 @@ const taskKey = (id: string): string => `folder:${agentFolder}/${BINDING_ASK_PLA
 
 test('Needs you → Review and sign → the editor prefilled → the save unblocks the task', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${srv.url}/?sheet=needs-you&token=${srv.token}`)
+  await page.goto(`${srv.url}/console?sheet=needs-you&token=${srv.token}`)
   const card = page.getByTestId('binding-ask').filter({ hasText: 'LEDGER_API_KEY' })
   await expect(card).toBeVisible()
   await expect(card.getByTestId('host-hero')).toContainText('ledgerly.example')
@@ -78,7 +78,7 @@ test('Needs you → Review and sign → the editor prefilled → the save unbloc
 
 test('phone width: the card keeps the host whole and readable', async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 860 })
-  await page.goto(`${srv.url}/?sheet=needs-you&token=${srv.token}`)
+  await page.goto(`${srv.url}/console?sheet=needs-you&token=${srv.token}`)
   await expect(page.getByTestId('binding-ask').filter({ hasText: 'PAYROLL_KEY' })).toBeVisible()
   await shot(page, 'needs-you-phone.png')
 })

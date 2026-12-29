@@ -22,7 +22,7 @@ const ZONES = [
     name: 'tasks',
     paths: [
       /^server\/src\/(silos\/(task-flow|turn|plans|executions)|task-|task-mode\/|tasks|owner-notes|own-turns)/,
-      /^web\/src\/(components\/tasks\/|components\/PlanView|lib\/(tasks|team-plan|task-|executions?\.)|hooks\/useTasks)/,
+      /^web\/src\/(components\/tasks\/|components\/PlanView|lib\/(tasks|agent-name|team-plan|task-|executions?\.)|hooks\/useTasks)/,
       /^plugin\/.*team-plan/,
     ],
     specs: [
@@ -43,10 +43,10 @@ const ZONES = [
   {
     name: 'live-and-home',
     paths: [
-      /^server\/src\/(work-live|board|inbox|conversation-live|digest|heartbeat|doorbell|quiet-turns|trash-(door|files|requests)|routes\/trash)/,
+      /^server\/src\/(work-live|board|inbox|conversation-live|digest|heartbeat|doorbell|quiet-turns|trash-(door|files|requests|purge)|routes\/trash)/,
       /^web\/src\/lib\/digest\./,
-      /^web\/src\/(components\/BackgroundPage|lib\/sidebar-show)/,
-      /^web\/src\/(lib\/(live|home|inbox|vitals|folder-key)|components\/home\/)/,
+      /^web\/src\/(components\/BackgroundPage|lib\/sidebar-show|lib\/(apps|adds)\.|hooks\/useAppsGiven\.)/,
+      /^web\/src\/(lib\/(live|home|inbox|vitals|folder-key)|components\/home\/|components\/(Berth|ReachedBy)\.|hooks\/useNeedsYouCount\.)/,
     ],
     specs: [
       'home-board-views',
@@ -69,8 +69,9 @@ const ZONES = [
   {
     name: 'transcripts',
     paths: [
-      /^server\/src\/(harnesses\/|session-index|session-owner|routes\/sessions|terminal|chat-service|overview-cap|session-counts)/,
-      /^web\/src\/lib\/conversation-refs\./,
+      /^server\/src\/(harnesses\/|harness-descriptor|session-index|session-owner|routes\/sessions|terminal|chat-service|overview-cap|session-counts)/,
+      /^web\/src\/lib\/(conversation-refs|task-brief|harnesses)\./,
+      /^web\/src\/components\/(Chat|Turn)\.tsx$/,
     ],
     specs: [
       'home-board-views',
@@ -83,16 +84,21 @@ const ZONES = [
       'context-viewer',
       'executions',
       'tasks',
+      'task-mode',
+      'engine-handoff',
     ],
   },
   {
     name: 'silos',
     paths: [
       /^server\/src\/silos\/(?!task-flow|turn|plans|executions)/,
+      /^server\/src\/apps\//,
+      /^web\/src\/lib\/(verb-tab|frame-src)\.ts$/,
       /^server\/src\/conduct\//,
       /^server\/src\/routes\/silos\.ts$/,
       /^web\/src\/components\/silo\//,
       /^web\/src\/lib\/silo-/,
+      /^web\/src\/(components\/(Add|AppStages|AppUpdate|AppOffer|AppMachines|UpdateAppSheet)|hooks\/useMachinesCurrent|lib\/add-app)/,
       /^docs\/standard\//,
     ],
     specs: ['silo', 'silo-install', 'silo-settings', 'plans-silo', 'hierarchy'],
@@ -107,7 +113,7 @@ const ZONES = [
   },
   {
     name: 'map',
-    paths: [/^server\/src\/(routes\/map|uses)/, /^web\/src\/(components\/(MapPage|UsesView)|lib\/(map-views|uses|org)\.)/],
+    paths: [/^server\/src\/(routes\/map|uses)/, /^web\/src\/(components\/(MapPage|UsesView|AppsView)|lib\/(map-views|uses|org|apps)\.|hooks\/useAppsGiven\.)/],
     specs: ['uses', 'hierarchy', 'nav-menu'],
   },
   {
@@ -118,7 +124,7 @@ const ZONES = [
   {
     name: 'settings-and-accounts',
     paths: [
-      /^server\/src\/(accounts|providers|fallback|owner-store|server-env|session-tokens|silos-id|territory|routes\/providers\.ts$)/,
+      /^server\/src\/(accounts|providers|fallback|owner-store|server-env|session-tokens|silos-id|ip-range|platform-settings|territory|self-update|harnesses\/[\w-]+\/version|routes\/providers\.ts$)/,
       /^web\/src\/components\/(SettingsPage|settings\/|SkillsInventory|ProviderPanel|ProvidersTab|RunOn|AuthGate|LoginView|FenceScope)/,
       /^web\/src\/lib\/(auth|catalog)\.ts$/,
     ],
@@ -128,11 +134,14 @@ const ZONES = [
   {
     name: 'first-run',
     paths: [
+      /^server\/src\/slug\.ts$/,
       /^web\/src\/(components\/(Welcome|welcome\/|ClaudeSignIn|EngineSignIn|AgentModal|NewProjectModal|agent\/(FirstMeeting|GiveContext))|lib\/(first-run|new-agent|birth|first-meeting|starting-set|projects-folder)\.)/,
       /^server\/src\/(starting-set|platform-settings|birth-project|project-folder)\.ts$/,
     ],
     specs: ['first-run', 'providers'],
   },
+  // a conversation carried over to the engine its agent runs on now
+  { name: 'engine-handoff', paths: [/^web\/src\/(components\/EngineMoved|lib\/handoff)\./], specs: ['engine-handoff'] },
   // the machine's vitals: the sampler, GET /api/system and System's page
   { name: 'system', paths: [/^server\/src\/(machine-sampler|routes\/system)\.ts$/, /^web\/src\/(components\/system\/|lib\/vitals\.ts$)/], specs: ['system'] },
   {
@@ -143,8 +152,11 @@ const ZONES = [
   {
     name: 'navigation',
     paths: [
-      /^web\/src\/(lib\/routes|store\/|components\/(Sidebar|SessionDot|CommandPalette|PageHeader|HeaderTabs|SystemTabs|FilesPage|FacetBar|App)|lib\/system-house)/,
-      /^web\/src\/(App|main|theme)\./,
+      /^server\/src\/(page-segments|waits-on-owner)\.ts$/,
+      /^web\/src\/hooks\/useTurnOn\./,
+      /^web\/src\/(lib\/routes|lib\/icons|lib\/rail|lib\/agent-name|store\/|components\/(Sidebar|AppRail|AppPanel|AppFacts|ConsoleOff|Welcome|SessionDot|CommandPalette|PageHeader|HeaderTabs|segmented|SystemTabs|FilesPage|FacetBar|App)|lib\/system-house)/,
+      /^web\/src\/(App|main|theme|store)\./,
+      /^web\/src\/lib\/router\./,
       /^web\/src\/lib\/(dark-mode|look|themes|theme-contrast)\./,
     ],
     specs: ['routing', 'nav-menu', 'layout', 'facets', 'task-navigation', 'dossier', 'tasks'],
@@ -174,7 +186,7 @@ const ZONES = [
   // the real console (tmux + pty): NO spec drives it — Playwright never
   // spawns tmux or an engine. Its guard is the real-tmux integration test
   // (server/test/console-palette-tmux.test.ts), not the e2e suite.
-  { name: 'real-console-machinery', paths: [/^server\/src\/(terminal-service|console-palette)\.ts$/], specs: [] },
+  { name: 'real-console-machinery', paths: [/^server\/src\/(terminal-service|console-palette|console-open|console-registrar)\.ts$/], specs: [] },
   {
     name: 'console-and-task-routes',
     paths: [/^server\/src\/routes\/console\.ts$/, /^server\/src\/escalation\//],
@@ -183,10 +195,13 @@ const ZONES = [
   {
     name: 'conversation',
     paths: [
-      /^web\/src\/components\/(Composer|Cockpit|Transcript|ContextColumn|FileViewer|StartedWith|StatusLine|PlanProposal)/,
+      /^web\/src\/components\/(Composer|Cockpit|Transcript|ContextColumn|FileViewer|ChangedOnDisk|StartedWith|StatusLine|PlanProposal|WaitingDock)/,
+      /^web\/src\/hooks\/use(BottomLock|MinWidth)\.ts$/,
       /^server\/src\/context-(service|news)\.ts$/,
+      /^server\/src\/list-prices\.ts$/,
       /^server\/src\/routes\/files\.ts$/,
       /^server\/src\/(routes\/chat|console-handover)\.ts$/,
+      /^web\/src\/(lib\/active-trim|store\/engine)\.ts$/,
     ],
     specs: [
       'selectors',

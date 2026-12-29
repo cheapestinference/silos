@@ -127,6 +127,8 @@ test('g h, g t, and ? with Esc closing only the list of keys', async ({ page }) 
   await expect(page).toHaveURL(/\/tasks\?/)
   await page.keyboard.press('g')
   await page.keyboard.press('h')
+  await expect(page.getByTestId('home-title')).toBeVisible()
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByTestId('home-needs-you')).toBeVisible()
   const inbox = await openNeedsYou(page)
   await expect(inbox).toBeVisible()
@@ -183,7 +185,7 @@ test('new to you: every surface, cleared by opening, and the mark outlives the b
 
 test("new to you reaches Needs you, and the owner's own note does not count", async ({ page }) => {
   agentNote('public-launch', 'e2e', 'l3', 'The draft is ready for you.')
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const tile = page.getByTestId('home-needs-you')
   await expect(tile.locator('[data-task-words][data-new="true"]', { hasText: 'Proofread the post' })).toBeVisible({ timeout: 15_000 })
   const inbox = await openNeedsYou(page)
@@ -203,7 +205,7 @@ test("new to you reaches Needs you, and the owner's own note does not count", as
 })
 
 test('the Needs you sheet: j and k walk its rows, Esc closes the sheet', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   await expect(inbox.locator('li').first()).toBeVisible()
   await page.keyboard.press('j')
@@ -281,7 +283,7 @@ test("d settles a task of yours, the row keeps its gap and the cursor goes on; n
 })
 
 test("in the sheet, d is the row's own Done; a row with no Done settles nothing", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await openNeedsYou(page)
   const sheet = page.getByTestId('sheet-needs-you')
   const total = await sheet.locator('[data-nav-row]').count()

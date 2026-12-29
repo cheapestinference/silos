@@ -1,11 +1,9 @@
 // resident/helpers.ts — the resident's small pure helpers and its default
 // process probes (moved verbatim from resident.ts).
 import { timingSafeEqual } from 'node:crypto'
-import { exec as execCb } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import type { Run } from '../automations-types.js'
-
-const pexec = promisify(execCb)
+import { CHECK_OUTPUT_MAX_BYTES } from './constants.js'
 
 export function contextWindowFor(model?: string): number {
   // Cheap heuristic: "[1m]" models (Fable 5 with a 1M window) vs. the 200k
@@ -90,12 +88,66 @@ export function defaultIsPidAlive(pid: number): boolean {
   }
 }
 
-export async function defaultExecFn(command: string, cwd: string): Promise<{ stdout: string; code: number }> {
-  try {
-    const { stdout } = await pexec(command, { cwd })
-    return { stdout, code: 0 }
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; code?: number }
-    return { stdout: (e.stdout ?? '') + (e.stderr ?? ''), code: typeof e.code === 'number' ? e.code : 1 }
+/** A watch's check command, in the shell. It leads its own process group, so
+ *  ending it — `signal`, or an output over the cap — kills everything it
+ *  started. Those two throw: the check failed, it has no exit code. */
+export function defaultExecFn(command: string, cwd: string, signal: AbortSignal, maxBytes = CHECK_OUTPUT_MAX_BYTES): Promise<{ stdout: string; code: number }> {
+  return new Promise((ok, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let size = 0
+    const child = spawn(command, { cwd, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const kill = (why: unknown): void => {
+      signal.removeEventListener('abort', onAbort)
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      // a grandchild that left the group may hold the pipes open
+      child.stdout.destroy()
+      child.stderr.destroy()
+      reject(why)
+    }
+    const onAbort = (): void => kill(signal.reason)
+    const keep =
+      (into: Buffer[]) =>
+      (b: Buffer): void => {
+        size += b.length
+        if (size > maxBytes) kill(new Error(`its output is over ${maxBytes} bytes`))
+        else into.push(b)
+      }
+    const done = (code: number): void => {
+      signal.removeEventListener('abort', onAbort)
+      const stdout = Buffer.concat(out).toString('utf8')
+      ok({ stdout: code === 0 ? stdout : stdout + Buffer.concat(err).toString('utf8'), code })
+    }
+    signal.addEventListener('abort', onAbort)
+    child.stdout.on('data', keep(out))
+    child.stderr.on('data', keep(err))
+    child.on('error', () => done(1)) // never started (its folder is gone)
+    child.on('close', (code) => done(code ?? 1))
+  })
+}
+
+/** An answer's text, never more than `maxBytes` of it in memory. */
+export async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const reader = res.body?.getReader()
+  while (reader) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > maxBytes) {
+      void reader.cancel().catch(() => {})
+      throw new Error(`the answer is over ${maxBytes} bytes`)
+    }
+    chunks.push(value)
   }
+  return new TextDecoder().decode(Buffer.concat(chunks))
 }

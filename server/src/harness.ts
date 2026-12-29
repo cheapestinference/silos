@@ -31,9 +31,11 @@
 // lock.
 // The process runner and version parsing both engines share are in
 // harness-run.ts, a leaf that imports no engine (so no import cycle).
-import { defaultRun, type CompatPart, type EngineCompat, type OtherHarnessStatus, type RunFn } from './harness-run.js'
+import { readFileSync } from 'node:fs'
+import { atomicWriteJson } from './json-store.js'
+import { compareVersions, defaultRun, type CompatPart, type EngineCompat, type OtherHarnessStatus, type RunFn } from './harness-run.js'
 import type { HarnessId, HarnessVersions } from './harnesses/contract.js'
-import { fallbackHarness, harnessOf, registeredHarnesses } from './harnesses/registry.js'
+import { fallbackHarness, harnessById, harnessOf, registeredHarnesses } from './harnesses/registry.js'
 import type { Agent } from './types.js'
 
 export interface HarnessStatus {
@@ -46,7 +48,28 @@ export interface HarnessStatus {
   others: OtherHarnessStatus[]
   /** Every engine's verdict, in registration order. */
   compat: EngineCompat[]
+  /** Each engine's upgrade switch, for an engine whose own auto-update
+   *  setting Silos may set (HarnessVersions.selfUpdate). */
+  switches: EngineSwitch[]
 }
+
+export type UpgradeMode = 'manual' | 'auto' | 'pinned'
+/** mode null: the engine's setting could not be read. */
+export interface EngineSwitch {
+  harness: HarnessId
+  name: string
+  mode: UpgradeMode | null
+  where: string
+}
+/** A newer published engine the owner's switch leaves to the owner (manual). */
+export interface EngineUpdate {
+  harness: HarnessId
+  name: string
+  installed: string
+  latest: string
+}
+
+export class EngineSwitchError extends Error {}
 
 export interface HarnessUpdateResult {
   before: string | null
@@ -101,6 +124,10 @@ export interface HarnessDeps {
   // run before each compatibility reading (engine-path.ts in production:
   // an engine installed while Silos runs is found without a restart)
   completePath?: () => void
+  // Silos' side of the engines' switches (manual vs pinned, which one
+  // engine setting may not tell apart): a JSON file in the data dir;
+  // absent: kept in memory (tests)
+  switchFile?: string
 }
 
 export class HarnessService {
@@ -113,7 +140,11 @@ export class HarnessService {
   private compatCache = new Map<HarnessId, { verdict: EngineCompat; at: number }>()
   private compatInflight = new Map<HarnessId, Promise<EngineCompat>>()
 
+  private readonly switchFile: string | null
+  private memorySwitches: Partial<Record<HarnessId, UpgradeMode>> = {}
+
   constructor(deps: HarnessDeps = {}) {
+    this.switchFile = deps.switchFile ?? null
     this.run = deps.run ?? defaultRun
     this.now = deps.now ?? Date.now
     this.completePath = deps.completePath ?? (() => {})
@@ -146,8 +177,83 @@ export class HarnessService {
       checkedAt: new Date(p.checkedAt).toISOString(),
       others: rows,
       compat,
+      switches: this.switches(),
     }
   }
+
+  private stored(): Partial<Record<HarnessId, UpgradeMode>> {
+    if (this.switchFile === null) return this.memorySwitches
+    try {
+      const raw = JSON.parse(readFileSync(this.switchFile, 'utf8')) as Record<string, unknown>
+      return Object.fromEntries(Object.entries(raw).filter(([, v]) => v === 'manual' || v === 'auto' || v === 'pinned')) as Partial<
+        Record<HarnessId, UpgradeMode>
+      >
+    } catch {
+      return {}
+    }
+  }
+
+  /** The switch, read from the engine's OWN setting first (what the engine
+   *  will do is what it says): it updates itself → auto; it does not even
+   *  check → pinned; it only tells (or cannot say which) → the owner's
+   *  last word between manual and pinned, manual when none. */
+  switchOf(id: HarnessId): EngineSwitch | null {
+    const v = this.versions.get(id)
+    if (!v?.selfUpdate) return null
+    const said = v.selfUpdate.read()
+    const kept = this.stored()[id]
+    const mode: UpgradeMode | null = said === null ? null : said === 'auto' ? 'auto' : said === 'off' ? 'pinned' : kept === 'pinned' ? 'pinned' : 'manual'
+    return { harness: id, name: harnessById(id).label, mode, where: v.selfUpdate.where }
+  }
+
+  switches(): EngineSwitch[] {
+    return this.updatable()
+      .map((id) => this.switchOf(id))
+      .filter((x): x is EngineSwitch => x !== null)
+  }
+
+  /** Sets the engine's own setting (auto → it updates itself; manual → it
+   *  only tells; pinned → it does not check), then Silos' word. Silos runs
+   *  no updater of its own for it. EngineSwitchError in words. */
+  setSwitch(id: HarnessId, mode: UpgradeMode): EngineSwitch {
+    const v = this.versions.get(id)
+    if (!v?.selfUpdate)
+      throw new EngineSwitchError(`${harnessById(id).label} has no update setting Silos may set — update it with ${v?.updateLabel ?? 'its own updater'}`)
+    try {
+      v.selfUpdate.write(mode === 'auto' ? 'auto' : mode === 'manual' ? 'notify' : 'off')
+    } catch (err) {
+      throw new EngineSwitchError((err as Error).message)
+    }
+    const next = { ...this.stored(), [id]: mode }
+    if (this.switchFile === null) this.memorySwitches = next
+    else atomicWriteJson(this.switchFile, next, { mode: 0o600 })
+    return this.switchOf(id)!
+  }
+
+  /** The newer published engines whose switch is manual — the kernel's row
+   *  «X is out». Auto: the engine takes it itself; pinned: no row; an
+   *  engine with no published-latest lookup: nothing to say. */
+  async updates(): Promise<EngineUpdate[]> {
+    const out: EngineUpdate[] = []
+    for (const [id, v] of this.versions) {
+      if (this.switchOf(id)?.mode !== 'manual') continue
+      try {
+        const row = v.primary ? await v.primary().then((p) => ({ version: p.console.version, latest: p.latest })) : v.other ? await v.other() : null
+        if (row?.version && row.latest && compareVersions(row.latest, row.version) > 0)
+          out.push({ harness: id, name: harnessById(id).label, installed: row.version, latest: row.latest })
+      } catch {
+        /* an unreadable engine says nothing here — its verdict does */
+      }
+    }
+    this.lastUpdates = out
+    return out
+  }
+
+  /** The last updates() reading (the board's compose reads it; warmed with the verdicts). */
+  peekUpdates(): EngineUpdate[] {
+    return this.lastUpdates
+  }
+  private lastUpdates: EngineUpdate[] = []
 
   /** One engine's verdict: cached COMPAT_TTL_MS; `fresh` reads it again. */
   async compatOf(id: HarnessId, opts: { fresh?: boolean } = {}): Promise<EngineCompat | null> {
@@ -233,6 +339,7 @@ export class HarnessService {
         this.compatCache.delete(harness)
       }
       const after = await v.version()
+      this.lastUpdates = this.lastUpdates.filter((u) => u.harness !== harness)
       return { before, after, output }
     } finally {
       this.updating = false

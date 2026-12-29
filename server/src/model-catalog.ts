@@ -20,7 +20,8 @@
 // regenerable CACHE — a corrupt JSON is treated as empty with no .corrupt
 // backup (unlike conversation-prefs.json, there's no owner data to lose
 // here: it's re-fetched from the SDK with a refresh).
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { dirname, join } from 'node:path'
 import type { HarnessId } from './harnesses/contract.js'
 import { fallbackHarness, registeredHarnesses } from './harnesses/registry.js'
@@ -112,9 +113,7 @@ class HarnessList {
 
   private save(): void {
     mkdirSync(dirname(this.file), { recursive: true })
-    const tmp = this.file + '.tmp'
-    writeFileSync(tmp, JSON.stringify({ fetchedAt: this.fetchedAt, models: this.models }, null, 2) + '\n')
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, JSON.stringify({ fetchedAt: this.fetchedAt, models: this.models }, null, 2) + '\n')
   }
 }
 

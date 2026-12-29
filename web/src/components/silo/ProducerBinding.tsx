@@ -13,6 +13,7 @@ import { useState } from 'react'
 import { useStore } from '../../store'
 import { api } from '../../lib/api'
 import type { SiloDescriptor } from '../../lib/types'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function ProducerBinding({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'producer' | 'producers' | 'kernel'> }) {
   const agents = useStore((s) => s.agents)
@@ -30,7 +31,7 @@ export function ProducerBinding({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'p
   // by finance») — here only the door to change them, never the names twice
   const named = !protocol && bound.length > 0
   const inPlay = agents.filter((a) => !a.archived)
-  const name = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const name = (id: string): string => agentNameIn(agents, id)
 
   async function save(next: string[]): Promise<void> {
     setBusy(true)
@@ -63,7 +64,7 @@ export function ProducerBinding({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'p
           <button
             type="button"
             onClick={() => setEditing(bound)}
-            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta"
           >
             {bound.length === 0 ? (protocol ? 'Choose agents' : 'Bind ›') : named ? 'Change who writes it' : 'Change'}
           </button>
@@ -103,7 +104,7 @@ export function ProducerBinding({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'p
             <button
               type="submit"
               disabled={busy}
-              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-0.5 text-[12px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+              className="rounded-full border border-terracotta/40 bg-terracotta-soft px-3 py-0.5 text-[12px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
             >
               {busy ? 'Saving…' : 'Save'}
             </button>
@@ -121,7 +122,7 @@ export function ProducerBinding({ silo }: { silo: Pick<SiloDescriptor, 'id' | 'p
         </form>
       )}
       {error ? (
-        <p role="alert" className="mt-1 text-[11.5px] text-terracotta">
+        <p role="alert" className="mt-1 text-[11.5px] text-terracotta-strong">
           {error}
         </p>
       ) : null}

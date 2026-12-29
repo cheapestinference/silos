@@ -12,6 +12,7 @@ import type { FastifyInstance } from 'fastify'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
 import { AgentRegistry, mungePath } from '../src/agent-registry.js'
 import { SessionStore } from '../src/session-store.js'
+import { ProvidersStore } from '../src/providers-store.js'
 import { NativeStore } from '../src/native-store.js'
 import { ChatService } from '../src/chat-service.js'
 import { ExecService } from '../src/exec-service.js'
@@ -580,6 +581,21 @@ describe('POST /api/folders/:folder/loads/check', () => {
     open()
     expect((await first).statusCode).toBe(200)
     expect((await post(`/api/folders/${key()}/loads/check`, {})).statusCode).toBe(200)
+  })
+
+  it('a login whose key was cleared is refused with the reason, the check never starts', async () => {
+    const p = checkProcess([])
+    const providers = new ProvidersStore(join(base, 'data'))
+    const { id } = providers.create({ label: 'Gateway', baseUrl: 'https://a.example.com', apiKey: 'sk-abcdef123456' })
+    providers.update(id, { baseUrl: 'https://b.example.com' })
+    registry.update('writer', { provider: id })
+    await app.close()
+    app = makeApp({ providers })
+    asOwner(app, 't0k')
+    const r = await post(`/api/folders/${key()}/loads/check`, {})
+    expect(r.statusCode).toBe(409)
+    expect((r.json() as { error: string }).error).toMatch(/Gateway has no key/)
+    expect(p.calls).toHaveLength(0)
   })
 
   it('an agent bearer is refused, the check never starts; an unknown folder or login is refused', async () => {

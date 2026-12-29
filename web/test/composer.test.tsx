@@ -19,6 +19,7 @@ const mockedApi = vi.mocked(api, { deep: true })
 // with a mock) — used by tests that want to exercise the real send-failure
 // flow (failedDraft).
 const realSend = useStore.getState().send
+const realOpenSession = useStore.getState().openSession
 // same idea, for the ↑ edit-queued-messages tests: the global beforeEach
 // replaces removeFromQueue with a mock — these tests want the real
 // implementation to verify the item genuinely leaves `queue`.
@@ -84,7 +85,7 @@ beforeEach(() => {
     drafts: {},
     filter: '',
     active: null,
-    execOut: null,
+    execOuts: {},
     modal: null,
     error: null,
     queue: [],
@@ -543,7 +544,7 @@ describe('Composer — a failed send does not lose the message', () => {
 
     await waitFor(() => expect(textarea).toHaveValue('an important message'))
     expect(useStore.getState().error).toBe('the network dropped')
-    expect(useStore.getState().failedDraft).toBeNull()
+    expect(useStore.getState().failedDrafts).toEqual({})
   })
 
   it('if the user retypes a new message while the old send is still in flight and THAT one fails, the old draft does NOT overwrite what was retyped', async () => {
@@ -569,46 +570,68 @@ describe('Composer — a failed send does not lose the message', () => {
     rejectChat(new Error('the network dropped'))
 
     await waitFor(() => expect(useStore.getState().error).toBe('the network dropped'))
-    expect(useStore.getState().failedDraft).toBeNull()
+    expect(useStore.getState().failedDrafts).toEqual({})
     expect(textarea).toHaveValue('new text')
   })
 
-  // a failed queue drain targets the agent it was queued for — almost never
-  // the one being viewed at that instant. Restoring it over the visible
-  // composer would be a silent misdelivery (B's text would appear in A's
-  // textarea). It's only restored once B comes into view with an empty composer.
-  it('a failed queue drain targeting another agent does NOT restore the text in the composer of the agent being viewed; selecting that agent does', async () => {
+  it('a send that fails after the user moved on waits for its own conversation: never in the open composer, even of the same agent', async () => {
+    let rejectChat!: (e: Error) => void
+    mockedApi.chat.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectChat = reject
+        }),
+    )
+    const row = (id: string): SessionView => ({ ...makeDetail().meta, folder: 'f', id, agentId: 'a1' })
     useStore.setState({
       send: realSend,
       selectedAgentId: 'a1',
-      agents: [makeAgent({ id: 'a1' }), makeAgent({ id: 'a2', name: 'Beto' })],
-      active: { turnId: 't1', agentId: 'a1', text: '', tools: [], status: 'streaming', userText: '', thinkingText: '', lastEvent: 'init' },
-      queue: [{ text: 'for B', agentId: 'a2', session: null }],
+      agents: [makeAgent({ id: 'a1', sessions: [row('A'), row('B')] })],
+      selected: { folder: 'f', id: 'A' },
     })
-    mockedApi.chat.mockRejectedValueOnce(new Error('drain failed'))
-    mockedApi.sessionDetail.mockResolvedValue(makeDetail())
 
     render(<Composer />)
-    const textarea = screen.getByLabelText('message') as HTMLTextAreaElement
+    const textarea = screen.getByLabelText('message')
+    fireEvent.change(textarea, { target: { value: 'for A' } })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    act(() => {
+      useStore.setState({ selected: { folder: 'f', id: 'B' } })
+    })
+    await act(async () => {
+      rejectChat(new Error('409'))
+    })
+    await waitFor(() => expect(useStore.getState().failedDrafts).toEqual({ 'f/A': 'for A' }))
     expect(textarea).toHaveValue('')
 
-    // the in-progress turn's chat-done fires finishTurn → drains the queue
-    // toward a2 → fails → failedDraft ends up with agentId: 'a2'.
+    // what is typed in B neither blocks nor receives it
+    fireEvent.change(textarea, { target: { value: 'for B' } })
+    act(() => {
+      useStore.setState({ selected: { folder: 'f', id: 'A' } })
+    })
+    await waitFor(() => expect(textarea).toHaveValue('for A'))
+    expect(useStore.getState().failedDrafts).toEqual({})
+    expect(useStore.getState().drafts['f/B']).toBe('for B')
+  })
+
+  it('a queued message that fails goes back to the queue ONLY, not into its composer too', async () => {
+    useStore.setState({
+      send: realSend,
+      selectedAgentId: 'a1',
+      agents: [makeAgent({ id: 'a1' })],
+      active: { turnId: 't1', agentId: 'a1', text: '', tools: [], status: 'streaming', userText: '', thinkingText: '', lastEvent: 'init' },
+      queue: [{ text: 'queued', agentId: 'a1', session: null }],
+      error: null,
+    })
+    mockedApi.chat.mockRejectedValueOnce(new Error('drain failed'))
+
+    render(<Composer />)
     act(() => {
       useStore.getState().applyWs({ ev: 'chat-done', turnId: 't1', subtype: 'result', costUsd: 0 })
     })
-    await waitFor(() => expect(useStore.getState().failedDraft).toEqual({ agentId: 'a2', text: 'for B' }))
-
-    // we're still viewing a1: the composer must NOT steal B's text
-    expect(textarea).toHaveValue('')
-
-    // now a2 gets selected (composer still empty) — the draft restores
-    act(() => {
-      useStore.setState({ selectedAgentId: 'a2' })
-    })
-
-    await waitFor(() => expect(textarea).toHaveValue('for B'))
-    expect(useStore.getState().failedDraft).toBeNull()
+    await waitFor(() => expect(useStore.getState().error).toBe('drain failed'))
+    await waitFor(() => expect(useStore.getState().queue.map((q) => q.text)).toEqual(['queued']))
+    expect(useStore.getState().failedDrafts).toEqual({})
+    expect(screen.getByLabelText('message')).toHaveValue('')
   })
 })
 
@@ -716,6 +739,26 @@ describe('Composer — ↑ edits the last queued message', () => {
     expect(useStore.getState().queue).toEqual([{ text: 'for a2 (more recent)', agentId: 'a2', session: null }])
   })
 
+  it("only this CONVERSATION's: another one of the same agent keeps its queued message", () => {
+    useStore.setState({
+      selectedAgentId: 'a1',
+      selected: { folder: 'f', id: 'B' },
+      removeFromQueue: realRemoveFromQueue,
+      queue: [
+        { text: 'for B', agentId: 'a1', session: { folder: 'f', id: 'B' } },
+        { text: 'for A', agentId: 'a1', session: { folder: 'f', id: 'A' } },
+      ],
+    })
+    render(<Composer />)
+    const textarea = screen.getByLabelText('message')
+    fireEvent.keyDown(textarea, { key: 'ArrowUp' })
+    expect(textarea).toHaveValue('for B')
+    fireEvent.change(textarea, { target: { value: '' } })
+    fireEvent.keyDown(textarea, { key: 'ArrowUp' })
+    expect(textarea).toHaveValue('')
+    expect(useStore.getState().queue.map((q) => q.text)).toEqual(['for A'])
+  })
+
   // the central flow: pull a message out of the queue, keep working (even
   // switch agents), and resend it — it must go to whoever is selected AT
   // THAT MOMENT, not to whoever it was queued for.
@@ -752,7 +795,7 @@ describe('Composer — ↑ edits the last queued message', () => {
 
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
-    expect(useStore.getState().queue).toEqual([{ text: 'editable message', agentId: 'a2', session: null }])
+    expect(useStore.getState().queue).toEqual([{ text: 'editable message', agentId: 'a2', session: null, target: expect.any(String) }])
   })
 })
 
@@ -1404,5 +1447,39 @@ describe('Composer — the affordances guide row', () => {
     const placeholder = screen.getByLabelText('message').getAttribute('placeholder')!
     expect(placeholder).toMatch(/^Message /)
     expect(placeholder).not.toContain('! for shell')
+  })
+})
+
+// ⌘K and the sidebar open a conversation from the keyboard: the next key
+// typed belongs to its message box (hooks/useConversationFocus.ts)
+describe('a conversation opened from the keyboard takes the focus', () => {
+  beforeEach(() => {
+    mockedApi.sessionDetail.mockResolvedValue(makeDetail())
+    useStore.setState({ openSession: realOpenSession, focusConversation: null, agents: [makeAgent({ id: 'a1', name: 'Ana', sessions: [makeSession()] })] })
+  })
+  it('its composer has it, once, and only when asked', async () => {
+    render(<Chat />)
+    await act(async () => {
+      await useStore.getState().openSession('f', 's1')
+    })
+    expect(screen.getByLabelText('message')).not.toHaveFocus()
+    await act(async () => {
+      await useStore.getState().openSession('f', 's1', { focus: true })
+    })
+    expect(screen.getByLabelText('message')).toHaveFocus()
+    expect(useStore.getState().focusConversation).toBeNull()
+  })
+  it('never takes it from a field the owner has moved on to', async () => {
+    render(
+      <>
+        <Chat />
+        <input aria-label="elsewhere" />
+      </>,
+    )
+    screen.getByLabelText('elsewhere').focus()
+    await act(async () => {
+      await useStore.getState().openSession('f', 's1', { focus: true })
+    })
+    expect(screen.getByLabelText('elsewhere')).toHaveFocus()
   })
 })

@@ -58,7 +58,7 @@ export function Miniature({ t }: { t: Record<string, string> }) {
       <span className="flex w-[31%] flex-col gap-[5px] px-[7%] py-[10%]" style={{ background: t['--panel'] }}>
         {line('55%', t['--ink-3'])}
         <span className="-mx-[18%] flex items-center rounded-[3px] px-[18%] py-[3px]" style={{ background: t['--terracotta-soft'] }}>
-          {line('80%', t['--terracotta'])}
+          {line('80%', t['--terracotta-strong'])}
         </span>
         {line('70%', t['--ink-3'])}
         {line('45%', t['--ink-3'])}
@@ -68,7 +68,7 @@ export function Miniature({ t }: { t: Record<string, string> }) {
         {line('88%', t['--ink-2'])}
         {line('70%', t['--ink-2'])}
         <span className="mt-auto flex items-center gap-[6px]">
-          <span className="flex h-[11px] w-[38%] items-center justify-center rounded-[3px]" style={{ background: t['--terracotta'] }}>
+          <span className="flex h-[11px] w-[38%] items-center justify-center rounded-[3px]" style={{ background: t['--terracotta-strong'] }}>
             {line('50%', t['--on-terracotta'], 2)}
           </span>
           <span className="h-[5px] w-[5px] rounded-full" style={{ background: t['--terracotta'] }} />

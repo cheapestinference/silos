@@ -246,9 +246,10 @@ describe('installing a pack', () => {
   it('a folder no project may have is a problem in the preview and a 400 at install, with no agent made', async () => {
     const pack = await packOf()
     for (const bad of [dataDir, join(folder, 'sub'), base]) {
-      const preview = (await owner('POST', '/api/role-packs/preview', { pack, target: { id: 'finance-two', folder: bad } })).json().consequences
+      const preview = (await owner('POST', '/api/role-packs/preview', { pack, target: { id: 'finance-two', name: 'Finance-two', folder: bad } })).json()
+        .consequences
       expect(preview.problems.join(' '), bad).toMatch(/a project needs a folder of its own|inside the project at|holds/)
-      expect((await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-two', folder: bad } })).statusCode).toBe(400)
+      expect((await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-two', name: 'Finance-two', folder: bad } })).statusCode).toBe(400)
     }
     expect(registry.get('finance-two')).toBeNull()
   })
@@ -326,7 +327,7 @@ describe('installing a pack', () => {
     const pack = await packOf()
     pack.produces.push({ silo: 'own' }, { silo: 'absent' })
     pack.files['silos/own.silo.json'] = JSON.stringify({ apiVersion: 'silos/v0', metadata: { id: 'own' } })
-    const res = await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-b', folder } })
+    const res = await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-b', name: 'Finance-b', folder } })
     expect(res.statusCode).toBe(201)
     const { report } = res.json()
     expect(
@@ -351,11 +352,28 @@ describe('installing a pack', () => {
     expect(res.json().error).toContain('already exists')
     expect(territoryStore.enabled()).toEqual([]) // a refused install fences nobody
   })
+  it('with no id asked, the name gives a free one; a name an agent in play has is refused, in the preview too', async () => {
+    const pack = await packOf()
+    const taken = await owner('POST', '/api/role-packs/preview', { pack, target: { name: ' finance ', folder } })
+    expect(taken.json().consequences.problems.join(' ')).toMatch(/an agent called finance exists/)
+    expect((await owner('POST', '/api/role-packs/install', { pack, target: { name: ' finance ', folder } })).statusCode).toBe(400)
+    const res = await owner('POST', '/api/role-packs/install', { pack, target: { name: 'Finance!', folder } })
+    expect(res.statusCode).toBe(201)
+    expect(res.json().agent).toMatchObject({ id: 'finance-2', name: 'Finance!' })
+  })
+  it('a name that leaves only a stub is a problem in the preview and a 400 at install; an id asked for is enough', async () => {
+    const pack = await packOf()
+    const pre = await owner('POST', '/api/role-packs/preview', { pack, target: { name: 'C++', folder } })
+    expect(pre.statusCode).toBe(200)
+    expect(pre.json().consequences.problems).toHaveLength(1)
+    expect((await owner('POST', '/api/role-packs/install', { pack, target: { name: 'C++', folder } })).statusCode).toBe(400)
+    expect((await owner('POST', '/api/role-packs/preview', { pack, target: { id: 'compiler', name: 'C++', folder } })).json().consequences.problems).toEqual([])
+  })
   // fence at birth is a rule of agent CREATION — the
   // agent a pack installs is born fenced, next to the ones already on
   it('the agent a pack installs is born fenced', async () => {
     territoryStore.setEnabled(['finance'])
-    const res = await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-f', folder } })
+    const res = await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-f', name: 'Finance-f', folder } })
     expect(res.statusCode).toBe(201)
     expect(res.json().warn).toBeUndefined()
     expect(territoryStore.enabled()).toEqual(['finance', 'finance-f'])
@@ -370,7 +388,7 @@ describe('installing a pack', () => {
       if (id === 'finance-x') throw new Error('disk full')
       return update(id, patch)
     }) as typeof registry.update
-    const res = await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-x', folder } })
+    const res = await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-x', name: 'Finance-x', folder } })
     expect(res.statusCode).toBe(400)
     expect(registry.get('finance-x')).not.toBeNull()
     expect(territoryStore.isEnabled('finance-x')).toBe(true)
@@ -379,7 +397,7 @@ describe('installing a pack', () => {
     territoryStore.setEnabled = () => {
       throw new Error('read-only data dir')
     }
-    const res = await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-w', folder } })
+    const res = await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-w', name: 'Finance-w', folder } })
     expect(res.statusCode).toBe(201)
     expect(res.json().warn).toContain('read-only data dir')
     expect(res.json().warn).toContain('Turn it on in its Settings')
@@ -389,12 +407,16 @@ describe('installing a pack', () => {
   it('the agent a pack installs in a new folder gives it its starting set; in a project already, nothing', async () => {
     const fresh = join(base, 'fresh')
     mkdirSync(fresh)
-    expect((await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-n', folder: fresh } })).statusCode).toBe(201)
+    expect(
+      (await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-n', name: 'Finance-n', folder: fresh } })).statusCode,
+    ).toBe(201)
     expect(JSON.parse(readFileSync(join(fresh, '.claude', 'settings.local.json'), 'utf8'))).toEqual({
       syncClaudeAiPlugins: false,
       disableClaudeAiConnectors: true,
     })
-    expect((await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-p', folder } })).statusCode).toBe(201)
+    expect((await owner('POST', '/api/role-packs/install', { pack: await packOf(), target: { id: 'finance-p', name: 'Finance-p', folder } })).statusCode).toBe(
+      201,
+    )
     expect(existsSync(join(folder, '.claude', 'settings.local.json'))).toBe(false)
   })
 })
@@ -414,7 +436,7 @@ describe("skills from the agent's folder travel only when the owner ticks them",
     const pack = (await owner('GET', '/api/agents/finance/role-pack?folderSkills=finance-company,../../etc')).json().pack
     expect(pack.skills.map((s: { name: string }) => s.name).sort()).toEqual(['finance-company', 'quarterly-vat'])
     expect(pack.files['skills/finance-company/SKILL.md']).toContain('how this company keeps its books')
-    await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-z', folder } })
+    await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-z', name: 'Finance-z', folder } })
     expect(readFileSync(join(agentState.dirFor('finance-z'), 'plugin', 'skills', 'finance-company', 'SKILL.md'), 'utf8')).toContain('Body.')
     expect((await asCfo('GET', '/api/agents/finance/role-pack/folder-skills')).statusCode).toBe(403)
   })
@@ -461,19 +483,21 @@ describe('a command in a pack is never scheduled by a plain opt-in', () => {
       run: { kind: 'command', argv: ['/usr/bin/python3', '/srv/export.py', '--all'], onFailure: 'inbox' },
     })
     const pack = (await owner('GET', '/api/agents/finance/role-pack')).json().pack
-    const pre = (await owner('POST', '/api/role-packs/preview', { pack, target: { id: 'finance-x', folder } })).json().consequences
+    const pre = (await owner('POST', '/api/role-packs/preview', { pack, target: { id: 'finance-x', name: 'Finance-x', folder } })).json().consequences
     expect(pre.automations.find((a: { template: string }) => a.template === 'nightly-export')).toMatchObject({
       ownerOnly: true,
       command: '/usr/bin/python3 /srv/export.py --all',
     })
-    const plain = (await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-x', folder }, automations: ['nightly-export'] })).json()
+    const plain = (
+      await owner('POST', '/api/role-packs/install', { pack, target: { id: 'finance-x', name: 'Finance-x', folder }, automations: ['nightly-export'] })
+    ).json()
     expect(plain.report.automations.find((a: { template: string }) => a.template === 'nightly-export')).toMatchObject({
       error: expect.stringContaining('runs a command'),
     })
     expect(automations.list().some((a) => a.agentId === 'finance-x' && a.name === 'Nightly export')).toBe(false)
     await owner('POST', '/api/role-packs/install', {
       pack,
-      target: { id: 'finance-y', folder },
+      target: { id: 'finance-y', name: 'Finance-y', folder },
       automations: ['nightly-export'],
       confirmCommands: ['nightly-export'],
     })

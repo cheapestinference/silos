@@ -35,6 +35,7 @@ import {
 } from '../lib/uses'
 import { MoreFold, useFold } from './MoreFold'
 import type { AgentView, UsesAxis, UsesCell, UsesColKind, UsesRowKind, UsesView as UsesData } from '../lib/types'
+import { knownAgentName } from '../lib/agent-name'
 
 // the same light backup poll as the Map's lanes (MAP_POLL_MS)
 const USES_POLL_MS = 20_000
@@ -73,7 +74,7 @@ function Pills<T extends string>({
           aria-checked={value === o.id}
           onClick={() => onChange(o.id)}
           className={`rounded-full px-2 py-0.5 font-mono text-[11px] transition-colors duration-150 sm:px-2.5 ${
-            value === o.id ? 'bg-terracotta-soft text-terracotta' : 'text-ink-2 hover:text-ink'
+            value === o.id ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink-2 hover:text-ink'
           }`}
         >
           {o.label}
@@ -101,7 +102,7 @@ function Toggle({ on, onChange, children }: { on: boolean; onChange: (v: boolean
 function agentLabel(agents: readonly AgentView[], id: string, fallback: string): string {
   if (id === MASTER_ID) return ANYWHERE_LABEL
   const a = agents.find((x) => x.id === id)
-  return a ? `${a.emoji} ${a.name}` : fallback
+  return a ? `${a.emoji} ${a.name}` : (knownAgentName(agents, id) ?? fallback)
 }
 
 export function UsesView({ embedded = false, folder }: { embedded?: boolean; folder?: string }) {
@@ -259,7 +260,7 @@ export function UsesView({ embedded = false, folder }: { embedded?: boolean; fol
               {shared ? `No ${colKind.noun[0]} used by two or more ${rowKind.noun[1]} ${windowWords}.` : `No ${colKind.noun[1]} used ${windowWords}.`}
             </p>
             {since !== 'all' ? (
-              <button type="button" onClick={() => set({ since: 'all' })} className="mt-1 font-mono text-[11px] text-ink-2 hover:text-terracotta">
+              <button type="button" onClick={() => set({ since: 'all' })} className="mt-1 font-mono text-[11px] text-ink-2 hover:text-terracotta-strong">
                 look at all time ›
               </button>
             ) : null}
@@ -289,7 +290,7 @@ export function UsesView({ embedded = false, folder }: { embedded?: boolean; fol
                             beside it (a key's gateway, "Claude · this machine") */}
                         <span className="flex flex-col gap-[3px]" style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}>
                           <span
-                            className={`block max-h-40 overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] leading-none ${sel?.c === c.id ? 'text-terracotta' : 'text-ink'}`}
+                            className={`block max-h-40 overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] leading-none ${sel?.c === c.id ? 'text-terracotta-strong' : 'text-ink'}`}
                           >
                             {headings.get(c.id) ?? c.label}
                           </span>
@@ -322,7 +323,7 @@ export function UsesView({ embedded = false, folder }: { embedded?: boolean; fol
                     <th scope="row" className="sticky left-0 z-10 border-t border-line bg-canvas py-1 pr-3 text-left align-middle font-normal">
                       <div className="flex w-36 items-baseline gap-2 sm:w-56">
                         <div className="min-w-0 flex-1">
-                          <p className={`truncate text-[12.5px] leading-snug ${sel?.r === r.id ? 'text-terracotta' : 'text-ink'}`} title={r.label}>
+                          <p className={`truncate text-[12.5px] leading-snug ${sel?.r === r.id ? 'text-terracotta-strong' : 'text-ink'}`} title={r.label}>
                             {rowLabel(r)}
                           </p>
                           {rowSub(r) ? (
@@ -478,7 +479,7 @@ function CellPanel({
           return (
             <li key={s.key}>
               <button type="button" onClick={() => onOpen(s.key, s.agentId)} className="group/c w-full rounded-md px-2 py-1.5 text-left hover:bg-panel">
-                <p className="truncate text-[13px] text-ink group-hover/c:text-terracotta">{s.title || 'Untitled'}</p>
+                <p className="truncate text-[13px] text-ink group-hover/c:text-terracotta-strong">{s.title || 'Untitled'}</p>
                 <p className="truncate font-mono text-[10.5px] text-ink-2">
                   {agentLabel(agents, s.agentId, s.agentId)} · {relTime(s.mtime, data.now)}
                   {what ? ` · ${what}` : ''}

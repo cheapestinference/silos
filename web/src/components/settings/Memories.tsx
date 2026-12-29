@@ -5,8 +5,10 @@
 // CLAUDE.md, every agent's memory and every project's auto-memory, whose
 // houses are their pages: here they are read, and their door says where
 // they are changed. Never a second editor for a file that lives elsewhere.
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useDraftGuard } from '../../hooks/useDraftGuard'
+import { ListDetail } from '../ListDetail'
 import { useStore } from '../../store'
 import { api } from '../../lib/api'
 import { buildCatalog, type Catalog } from '../../lib/catalog'
@@ -14,6 +16,7 @@ import { MASTER_ID, ANYWHERE_LABEL } from '../../lib/constants'
 import { basename } from '../../lib/routes'
 import type { AgentView, MemoryFileInfo, MemoryRow } from '../../lib/types'
 import { Markdown } from '../Turn'
+import { ChangedOnDisk, changedOnDisk } from '../ChangedOnDisk'
 import { MachineSaveConfirm, needsMachineConfirm } from '../knows/MachineSaveConfirm'
 
 // where a file is changed: here (the global one) or its owner's page
@@ -90,6 +93,10 @@ export function MemoriesTab() {
   const [notice, setNotice] = useState<string | null>(null)
   // a machine file: the server asked for the owner's confirm (MachineSaveConfirm)
   const [confirming, setConfirming] = useState(false)
+  // the version `content` was read at (null: no file) — a save says it; and
+  // a save refused because the file moved since (as in KnowsDetail)
+  const [version, setVersion] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<{ version: string | null; confirmed: boolean } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -111,29 +118,67 @@ export function MemoriesTab() {
     if (!path) return
     setEditing(false)
     setConfirming(false)
+    setConflict(null)
     setNotice(null)
     setLoading(true)
     api.memory
-      .read(path)
-      .then(setContent)
-      .catch(() => setContent(''))
+      .open(path)
+      .then((f) => {
+        setContent(f.content)
+        setVersion(f.version)
+      })
+      .catch(() => {
+        setContent('')
+        setVersion(null)
+      })
       .finally(() => setLoading(false))
   }, [path])
 
+  // a phone reads the file in a sheet over the list: closing it asks before it drops a draft
+  const leaving = useDraftGuard(useCallback(() => setSelection(null), []))
+  const reportDraft = leaving.onDirty
+  useEffect(() => {
+    reportDraft(editing && draft !== content)
+  }, [reportDraft, editing, draft, content])
+
   const pick = (file: MemoryFileInfo, house: House): void => setSelection({ file, house })
 
-  async function save(confirmed = false): Promise<void> {
+  // `over`: the version an «Overwrite it» replaces on purpose
+  async function save(confirmed = false, over: string | null = version): Promise<void> {
     if (!selection) return
     setSaving(true)
     try {
-      const { backup } = await (confirmed ? api.memory.write(selection.file.path, draft, { confirmed: true }) : api.memory.write(selection.file.path, draft))
+      const { backup, version: saved } = await api.memory.write(selection.file.path, draft, { version: over, ...(confirmed ? { confirmed: true } : {}) })
+      setVersion(saved)
+      setConflict(null)
       setContent(draft)
       setEditing(false)
       setConfirming(false)
       setNotice(backup ? `Saved · backup: ${backup}` : 'Saved.')
     } catch (e) {
-      if (!confirmed && needsMachineConfirm(e)) setConfirming(true)
+      const moved = changedOnDisk(e)
+      if (moved) {
+        setConfirming(false)
+        setConflict({ ...moved, confirmed })
+      } else if (!confirmed && needsMachineConfirm(e)) setConfirming(true)
       else setNotice(`Could not save — ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // the conflict's «Reload the file»: the edit is dropped for what is on disk
+  async function reload(): Promise<void> {
+    if (!path) return
+    setSaving(true)
+    try {
+      const f = await api.memory.open(path)
+      setContent(f.content)
+      setDraft(f.content)
+      setVersion(f.version)
+      setConflict(null)
+    } catch (e) {
+      setNotice(`Could not read it — ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setSaving(false)
     }
@@ -172,89 +217,95 @@ export function MemoriesTab() {
   const selected = (p: string): boolean => selection?.file.path === p
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-      <div className="max-h-44 w-full shrink-0 overflow-y-auto border-b border-line px-2 py-3 md:max-h-none md:w-60 md:border-b-0 md:border-r">
-        {!catalog ? (
-          <p className="px-2 py-2 text-xs text-ink-2">Reading the disk…</p>
-        ) : (
-          <>
-            <ListSection title="This machine">
-              <ListRow active={selected(catalog.global.path)} missing={!catalog.global.exists} onClick={() => pick(catalog.global, { kind: 'here' })}>
-                Your personal instructions
-              </ListRow>
-              {machineRows
-                .filter((r) => r.path !== catalog.global.path && r.real !== catalog.global.path)
-                .map((r) => (
-                  <ListRow
-                    key={r.path}
-                    active={selected(r.path)}
-                    onClick={() => pick(rowFile(r), r.editable ? { kind: 'here' } : { kind: 'fact', why: r.readOnly ?? 'Silos doesn’t write this file' })}
-                  >
-                    <span className="font-mono text-[12px]">{r.rel}</span>
-                    {r.origin === 'organization' ? <span className="ml-1.5 text-[10.5px] text-ink-3">your organization</span> : null}
-                  </ListRow>
-                ))}
-            </ListSection>
-            {catalog.projects.length > 0 ? (
-              <ListSection title="Projects">
-                {catalog.projects.map((p) => (
-                  <ListRow
-                    key={p.folder}
-                    active={selected(p.claude.path)}
-                    missing={!p.claude.exists}
-                    onClick={() => pick(p.claude, { kind: 'project', folder: p.folder })}
-                  >
-                    {basename(p.folder)}
-                  </ListRow>
-                ))}
-              </ListSection>
-            ) : null}
-            {catalog.agentEntries.length > 0 ? (
-              <ListSection title="Agents">
-                {catalog.agentEntries.map(({ agent, memory }) => (
-                  <ListRow key={agent.id} active={selected(memory.path)} missing={!memory.exists} onClick={() => pick(memory, { kind: 'agent', agent })}>
-                    {agentLabel(agent)}
-                  </ListRow>
-                ))}
-              </ListSection>
-            ) : null}
-            {catalog.agentEntries.some((e) => e.auto.length > 0) || catalog.projects.some((p) => p.auto.length > 0) ? (
-              <ListSection title="Notes the agents learned">
-                {catalog.agentEntries.flatMap(({ agent, auto }) =>
-                  auto.map((f) => (
-                    <ListRow key={f.path} active={selected(f.path)} onClick={() => pick(f, { kind: 'agent', agent })}>
-                      {agentLabel(agent)} · {f.name}
+    <ListDetail
+      title={selection?.file.name ?? null}
+      banner={leaving.banner}
+      onClose={leaving.close}
+      list={
+        <>
+          {!catalog ? (
+            <p className="px-2 py-2 text-xs text-ink-2">Reading the disk…</p>
+          ) : (
+            <>
+              <ListSection title="This machine">
+                <ListRow active={selected(catalog.global.path)} missing={!catalog.global.exists} onClick={() => pick(catalog.global, { kind: 'here' })}>
+                  Your personal instructions
+                </ListRow>
+                {machineRows
+                  .filter((r) => r.path !== catalog.global.path && r.real !== catalog.global.path)
+                  .map((r) => (
+                    <ListRow
+                      key={r.path}
+                      active={selected(r.path)}
+                      onClick={() => pick(rowFile(r), r.editable ? { kind: 'here' } : { kind: 'fact', why: r.readOnly ?? 'Silos doesn’t write this file' })}
+                    >
+                      <span className="font-mono text-[12px]">{r.rel}</span>
+                      {r.origin === 'organization' ? <span className="ml-1.5 text-[10.5px] text-ink-3">your organization</span> : null}
                     </ListRow>
-                  )),
-                )}
-                {/* the folder's own notes: read only by sessions Silos did not start */}
-                {catalog.projects.flatMap((p) =>
-                  p.auto.map((f) => (
-                    <ListRow key={f.path} active={selected(f.path)} onClick={() => pick(f, { kind: 'project', folder: p.folder })}>
-                      {basename(p.folder)} · {f.name}
-                    </ListRow>
-                  )),
-                )}
+                  ))}
               </ListSection>
-            ) : null}
-          </>
-        )}
-      </div>
-      <div className="flex-1 overflow-y-auto px-6 py-5 md:px-8">
-        {!selection ? (
-          <div className="max-w-[62ch] text-sm text-ink-2">
-            <p>Select a memory file to read it.</p>
-            <p className="mt-2 text-[12.5px]">
-              This is every memory on the machine. Your personal instructions (~/.claude/CLAUDE.md) reach every agent on this machine and are edited here; a
-              project&rsquo;s CLAUDE.md, an agent&rsquo;s memory and the notes agents learn are changed on their own page — each file says where.
-            </p>
-          </div>
-        ) : (
+              {catalog.projects.length > 0 ? (
+                <ListSection title="Projects">
+                  {catalog.projects.map((p) => (
+                    <ListRow
+                      key={p.folder}
+                      active={selected(p.claude.path)}
+                      missing={!p.claude.exists}
+                      onClick={() => pick(p.claude, { kind: 'project', folder: p.folder })}
+                    >
+                      {basename(p.folder)}
+                    </ListRow>
+                  ))}
+                </ListSection>
+              ) : null}
+              {catalog.agentEntries.length > 0 ? (
+                <ListSection title="Agents">
+                  {catalog.agentEntries.map(({ agent, memory }) => (
+                    <ListRow key={agent.id} active={selected(memory.path)} missing={!memory.exists} onClick={() => pick(memory, { kind: 'agent', agent })}>
+                      {agentLabel(agent)}
+                    </ListRow>
+                  ))}
+                </ListSection>
+              ) : null}
+              {catalog.agentEntries.some((e) => e.auto.length > 0) || catalog.projects.some((p) => p.auto.length > 0) ? (
+                <ListSection title="Notes the agents learned">
+                  {catalog.agentEntries.flatMap(({ agent, auto }) =>
+                    auto.map((f) => (
+                      <ListRow key={f.path} active={selected(f.path)} onClick={() => pick(f, { kind: 'agent', agent })}>
+                        {agentLabel(agent)} · {f.name}
+                      </ListRow>
+                    )),
+                  )}
+                  {/* the folder's own notes: read only by sessions Silos did not start */}
+                  {catalog.projects.flatMap((p) =>
+                    p.auto.map((f) => (
+                      <ListRow key={f.path} active={selected(f.path)} onClick={() => pick(f, { kind: 'project', folder: p.folder })}>
+                        {basename(p.folder)} · {f.name}
+                      </ListRow>
+                    )),
+                  )}
+                </ListSection>
+              ) : null}
+            </>
+          )}
+        </>
+      }
+      intro={
+        <div className="max-w-[62ch] text-sm text-ink-2">
+          <p className="max-md:hidden">Select a memory file to read it.</p>
+          <p className="text-[12.5px] md:mt-2">
+            This is every memory on the machine. Your personal instructions (~/.claude/CLAUDE.md) reach every agent on this machine and are edited here; a
+            project&rsquo;s CLAUDE.md, an agent&rsquo;s memory and the notes agents learn are changed on their own page — each file says where.
+          </p>
+        </div>
+      }
+      detail={
+        selection ? (
           <>
             <div className="mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
               <div className="min-w-0">
-                <h2 className="truncate font-display text-base text-ink">{selection.file.name}</h2>
-                <p className="truncate font-mono text-xs text-ink-2" title={selection.file.path}>
+                <h2 className="truncate font-display text-base text-ink max-md:hidden">{selection.file.name}</h2>
+                <p className="font-mono text-xs text-ink-2 max-md:break-all md:truncate" title={selection.file.path}>
                   {selection.file.path}
                 </p>
               </div>
@@ -267,7 +318,7 @@ export function MemoriesTab() {
                   type="button"
                   data-testid="memory-house"
                   onClick={elsewhere.go}
-                  className="shrink-0 pt-0.5 text-[13px] font-medium text-terracotta hover:underline"
+                  className="shrink-0 pt-0.5 text-[13px] font-medium text-terracotta-strong hover:underline"
                 >
                   {elsewhere.words}
                 </button>
@@ -297,7 +348,15 @@ export function MemoriesTab() {
                   onChange={(e) => setDraft(e.target.value)}
                   className="h-96 w-full resize-none rounded-lg border border-line bg-panel p-3 font-mono text-xs leading-relaxed text-ink outline-none focus:border-terracotta"
                 />
-                {confirming ? (
+                {conflict ? (
+                  <ChangedOnDisk
+                    gone={conflict.version === null}
+                    busy={saving}
+                    onReload={() => void reload()}
+                    onOverwrite={() => void save(conflict.confirmed, conflict.version)}
+                    onKeepEditing={() => setConflict(null)}
+                  />
+                ) : confirming ? (
                   <MachineSaveConfirm saving={saving} onConfirm={() => void save(true)} onKeepEditing={() => setConfirming(false)} />
                 ) : (
                   <div className="mt-2 flex items-center justify-end gap-3">
@@ -316,7 +375,7 @@ export function MemoriesTab() {
                       type="button"
                       onClick={() => void save()}
                       disabled={saving}
-                      className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
+                      className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
                     >
                       {saving ? 'Saving…' : 'Save — for every project on this machine'}
                     </button>
@@ -330,8 +389,8 @@ export function MemoriesTab() {
               </>
             )}
           </>
-        )}
-      </div>
-    </div>
+        ) : null
+      }
+    />
   )
 }

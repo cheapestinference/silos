@@ -21,7 +21,8 @@
 //    (Claude Code only auto-ignores it when IT creates the file; the
 //    repository's tracked .gitignore is the owner's, never touched).
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { realTarget, replaceFile } from '../../replace-file.js'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { sealHooks } from '../../seal-hooks.js'
 import { containedDir, ContainmentError } from '../../contained-dir.js'
@@ -106,9 +107,11 @@ export function editLocalSettings(folder: string, home: string, mutate: (setting
   if (!mutate(settings)) return false
   const dir = realClaude(true)!
   const into = join(dir, LOCAL_FILE)
-  const tmp = `${into}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n')
-  renameSync(tmp, into) // atomic: never a half-written settings file; a link at the name is replaced
+  // a link at the name is written through while it stays in the folder; one
+  // that leads out is refused — never written there, never replaced by a copy
+  if (!inside(realTarget(into), real(folder)))
+    throw new LoadsSwitchError(`${file} is a link that leads out of the folder — change it where it points; Silos won't write through it`, 409)
+  replaceFile(into, JSON.stringify(settings, null, 2) + '\n') // its mode kept; a new one is the owner's alone
   sealHooks().afterOwnEdit?.(into)
   ensureLocalSettingsIgnored(folder)
   return true

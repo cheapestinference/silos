@@ -443,3 +443,30 @@ describe('the async pass never holds the loop, never overlaps itself', () => {
     expect(s.rows()).toEqual([])
   })
 })
+
+describe('a tree several agent folders name is one tree', () => {
+  // a home-wide config tree is in every folder's plan: walked and charged
+  // once per folder it spent the whole bound, and the trees after it (the
+  // engine's plugins) were never read — nor «cut»
+  it('walked once, charged once against the bound: the trees after it are still read, on both paths', async () => {
+    const shared = join(home, '.config', 'tool')
+    tree(shared, 20)
+    tree(join(home, '.claude', 'commands'), 10)
+    const folders = ['a', 'b', 'c', 'd'].map((n) => join(base, n))
+    const s = new Seals({
+      dataDir: join(base, 'data-shared'),
+      home,
+      now: () => clock,
+      log: () => {},
+      readWalkMax: 50,
+      agents: () => folders.map((f, i) => ({ id: `agent${i}`, name: `Agent ${i}`, folder: f })),
+      configFilesOf: () => [`${shared}/**`],
+    })
+    const sync = s.watchedReads().map((w) => w.file)
+    const async_ = (await s.watchedReadsAsync()).watched.map((w) => w.file)
+    expect(async_).toEqual(sync)
+    expect(sync.filter((f) => f.startsWith(shared + '/'))).toHaveLength(20)
+    expect(sync.filter((f) => f.startsWith(join(home, '.claude', 'commands') + '/'))).toHaveLength(10)
+    expect((await s.watchedReadsAsync()).truncated).toBe(false)
+  })
+})

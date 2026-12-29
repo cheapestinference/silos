@@ -8,12 +8,12 @@ import { initiativeNow } from '../initiative.js'
 import type { LiveTurn } from '../live-turns.js'
 import { basename } from 'node:path'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { HarnessBusyError, HarnessUpdateError, type HarnessService } from '../harness.js'
+import { EngineSwitchError, HarnessBusyError, HarnessUpdateError, type HarnessService } from '../harness.js'
 import { describeHarnesses } from '../harness-descriptor.js'
 import { genericOpenNew, genericOpenSession } from '../console-open.js'
 import { fallbackHarness, harnessById, harnessForId, harnessOf, quotedIds } from '../harnesses/registry.js'
 import { consoleOwners, openFactsOf } from '../open-surface.js'
-import type { ConsoleOpenInput, HarnessId, HarnessServerHooks, ServerHookContext } from '../harnesses/contract.js'
+import type { AddedEngines, ConsoleOpenInput, HarnessId, HarnessServerHooks, ServerHookContext } from '../harnesses/contract.js'
 import { outsideWords, snapStateRead, TASK_MODE_SILO, type TaskModeEngine } from '../task-mode/engine.js'
 import type { TaskSnap } from '../task-mode/evaluate.js'
 import { makeTaskFeed } from '../task-mode/feed.js'
@@ -65,6 +65,8 @@ const EVIDENCE_MAX = 2000
 
 export interface ConsoleRoutesCtx {
   harness: HarnessService | undefined
+  /** the engines the operator can add and has added (Settings › Engines) */
+  addedEngines?: AddedEngines
   terminals: TerminalService
   chat: ChatService
   escalation: EscalationEngine | undefined
@@ -142,6 +144,32 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
   // agentMayRead like for /api/harness (not in its read allow-list).
   app.get('/api/harnesses', async () => ({ harnesses: describeHarnesses() }))
 
+  // The engines the operator can add (the public registry of agents that
+  // speak the Agent Client Protocol) and has added. Adding one means Silos
+  // will run its command at every turn: the owner's gesture alone, and the
+  // command is the registry's — the request names an id, never a command.
+  if (ctx.addedEngines) {
+    const added = ctx.addedEngines
+    const refuseAgent = (req: FastifyRequest, reply: FastifyReply): boolean => {
+      // fail closed, like the engine's upgrade switch: no agent, and the owner's credential
+      if (req.agentId === undefined && req.ownerCredential === true) return false
+      void reply.code(403).send({ error: 'only the owner adds or removes an engine' })
+      return true
+    }
+    app.get('/api/engines/addable', async (req, reply) => (refuseAgent(req, reply) ? reply : added.list()))
+    app.post<{ Body: { id?: unknown } }>('/api/engines/added', async (req, reply) => {
+      if (refuseAgent(req, reply)) return reply
+      const id = typeof req.body?.id === 'string' ? req.body.id : ''
+      const r = await added.add(id)
+      return r.ok ? { ok: true, id: r.id } : reply.code(r.status).send({ error: r.error })
+    })
+    app.delete<{ Params: { id: string } }>('/api/engines/added/:id', async (req, reply) => {
+      if (refuseAgent(req, reply)) return reply
+      const r = added.remove(req.params.id)
+      return r.ok ? { ok: true } : reply.code(r.status).send({ error: r.error })
+    })
+  }
+
   // The harness: what each engine runs, its compatibility verdict and
   // whether a newer Claude Code is published; POST updates the `claude` on
   // PATH, which runs the consoles and the chats alike (the Agent SDK
@@ -157,6 +185,22 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       } catch (err) {
         if (err instanceof HarnessBusyError) return reply.code(409).send({ error: err.message })
         if (err instanceof HarnessUpdateError) return reply.code(502).send({ error: err.message, output: err.output })
+        throw err
+      }
+    })
+    // an engine's upgrade switch (manual · auto · pinned), set through the
+    // engine's own documented setting — the owner's alone
+    app.post<{ Body: { harness?: unknown; mode?: unknown } | null }>('/api/harness/switch', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "an engine's upgrade switch is the owner's" })
+      const which = req.body?.harness
+      const mode = req.body?.mode
+      if (typeof which !== 'string' || !harness.updatable().includes(which))
+        return reply.code(400).send({ error: `harness must be ${quotedIds(harness.updatable())}` })
+      if (mode !== 'manual' && mode !== 'auto' && mode !== 'pinned') return reply.code(400).send({ error: 'the switch is manual, auto or pinned' })
+      try {
+        return harness.setSwitch(which, mode)
+      } catch (err) {
+        if (err instanceof EngineSwitchError) return reply.code(409).send({ error: err.message })
         throw err
       }
     })
@@ -352,7 +396,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         metas,
         lineage: lineage ?? null,
         ownerOf: (m) => classifyAgentId(m),
-        nativeIdOf: (id) => terminals.nativeIdOf(id),
+        nativeIdOf: (id) => terminals.aliasOf(id),
         continuable: continuableOf({ transcriptOnly, lineage, threadRootKey }, metas),
       })
       return { metas, threads }
@@ -360,7 +404,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
     // what a conversation id is stored as on a task: the native id its
     // engine sealed (OpenCode's `ses_…` for a console key), else itself —
     // the ONE normalization (R3)
-    const storedId = (id: string): string => terminals.nativeIdOf(id) ?? id
+    const storedId = (id: string): string => terminals.aliasOf(id) ?? id
     // (D16b, J8, J10.15) who may own a task in `folder`: an
     // agent IN PLAY with a folder of the task's project — the one resolver
     // (project-scope.ts ofProject; the task flow reads the same rule, R3:
@@ -435,7 +479,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
     app.get<{ Querystring: { key?: string } }>('/api/tasks/mode', async (req, reply) => {
       const key = typeof req.query.key === 'string' ? req.query.key : ''
       const v = key ? taskMode.view(key) : null
-      if (!v) return reply.code(404).send({ error: 'no such task in the plans Silos reads' })
+      if (!v) return noTask(key, reply, boundOf(req))
       const isAgent = registry.list().some((a) => a.id === v.owner)
       const wakes = isAgent ? wakesOfControl(taskMode.isBound(v.owner) ? 'own' : 'told') : null
       // (D16a/b) where «Give to… ›» may take it: the agents in
@@ -461,7 +505,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       const t = key !== '' ? (taskMode.tasks().find((x) => x.key === key) ?? null) : null
       if (!t) return reply.code(404).send({ error: 'no such task in the plans Silos reads' })
       absorbRotations()
-      const sessions = threadMembership(index.allSessions(), lineage ?? null, { nativeIdOf: (id) => terminals.nativeIdOf(id) }).sessionsOf(t.conversations)
+      const sessions = threadMembership(index.allSessions(), lineage ?? null, { nativeIdOf: (id) => terminals.aliasOf(id) }).sessionsOf(t.conversations)
       const items = await taskFeed(sessions, t.ref, (m) => classifyAgentId(m))
       return { items }
     })
@@ -473,6 +517,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       const key = typeof req.body?.key === 'string' ? req.body.key : ''
       if (!key) return reply.code(400).send({ error: 'send {key}' })
       const r = await taskMode.openTalk(key)
+      if (!r.ok && r.code === 404) return noTask(key, reply)
       if (!r.ok) return reply.code(r.code).send({ error: r.reason })
       const agent = registry.list().find((a) => a.id === r.agent)
       const folder = r.folder ?? (agent?.folder ? mungePath(agent.folder) : null)
@@ -492,6 +537,8 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
     // ANOTHER project; `<project>/<plan>#t3` (a plan named like its project)
     // is that plan of that project.
     type TaskBody = { key?: unknown; plan?: unknown; task?: unknown; folder?: unknown }
+    // `owner` null: the reader left the task out — whose it is, unknown
+    type Named = { key: string; planId: string; id: string; folder: string | null; owner: string | null; t?: TaskSnap; bad?: { reason: string; twice?: true } }
     // `bound`: the bearer the lookup answers (req.agentId) — it sees only
     // the tasks of its projects (project-scope.ts): a task elsewhere is
     // «no such task», the same answer as for an id that names nothing, and
@@ -510,17 +557,29 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
           body: { error: "send {key} or {plan, task} (plan = the file's slug, plans/<plan>.plan.json; folder = the project, when several hold that plan)" },
         }
       const folder = typeof b.folder === 'string' && b.folder !== '' ? mainCheckoutOf(b.folder) : null
-      const inFolder = (x: TaskSnap): boolean => folder === null || x.folder === folder
+      const inFolder = (x: Named): boolean => folder === null || x.folder === folder
       const under = (f: string, dir: string): boolean => f === dir || f.startsWith(`${dir}/`)
       // the claimant's own place: its conversation's project, its agent's folders
       const where = hint.session ? sessionFacts(hint.session, []).cwd : null
       const agent = hint.agentId ? registry.get(hint.agentId) : undefined
       const dirs = agent ? [agent.folder, ...(agent.folders ?? [])].filter((f): f is string => typeof f === 'string' && f !== '') : []
-      const inWhere = (x: TaskSnap): boolean => where !== null && x.folder !== null && under(mainCheckoutOf(where), x.folder)
-      const inDirs = (x: TaskSnap): boolean => x.folder !== null && dirs.some((d) => under(x.folder!, d) || under(d, x.folder!))
+      const inWhere = (x: Named): boolean => where !== null && x.folder !== null && under(mainCheckoutOf(where), x.folder)
+      const inDirs = (x: Named): boolean => x.folder !== null && dirs.some((d) => under(x.folder!, d) || under(d, x.folder!))
       const inBound = (folder: string | null): boolean => hint.bound === undefined || reaches(hint.bound, folder, registry.list(true))
-      const lookup = (): TaskSnap[] => {
-        const all = taskMode.tasks().filter((x) => inBound(x.folder))
+      const lookup = (): Named[] => {
+        // one candidate per KEY: a readable task, or an id its file holds that
+        // the reader left out (a shape it refuses, an id on two tasks) — so a
+        // task of the same name in another project is never taken for it
+        const byKeys = new Map<string, Named>()
+        for (const p of taskMode.unreadableTasks()) {
+          if (!inBound(p.folder)) continue
+          for (const x of p.tasks)
+            if (x.id !== null)
+              byKeys.set(`${p.key}/tasks/${x.id}`, { key: `${p.key}/tasks/${x.id}`, planId: p.id, id: x.id, folder: p.folder, owner: null, bad: x })
+        }
+        for (const x of taskMode.tasks())
+          if (inBound(x.folder)) byKeys.set(x.key, { key: x.key, planId: x.planId, id: x.id, folder: x.folder, owner: x.owner, t: x })
+        const all = [...byKeys.values()]
         if (byKey !== null) {
           return all.filter((x) => x.key === byKey)
         }
@@ -542,18 +601,18 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
             inFolder(x) &&
             !all.some((y) => y.folder === x.folder && y.planId === plan),
         )
-        const mine = (x: TaskSnap): boolean => inWhere(x) || inDirs(x)
+        const mine = (x: Named): boolean => inWhere(x) || inDirs(x)
         if (shown.some(mine) && !exact.some(mine)) return shown.filter(mine)
         if (exact.length > 0) return exact
         return shown
       }
       let hits = lookup()
-      if (hits.length === 0 && refreshPlans) {
+      if ((hits.length === 0 || hits.some((x) => x.bad)) && refreshPlans) {
         refreshPlans()
         hits = lookup()
       }
       if (hits.length > 1 && byKey === null && folder === null) {
-        const narrow = (keep: (x: TaskSnap) => boolean): boolean => {
+        const narrow = (keep: (x: Named) => boolean): boolean => {
           const n = hits.filter(keep)
           if (n.length === 0) return false
           hits = n
@@ -561,7 +620,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         }
         const narrowed = where !== null && narrow(inWhere)
         if (!narrowed && hint.agentId) {
-          if (!narrow((x) => x.owner === hint.agentId)) narrow(inDirs)
+          if (!narrow((x) => x.owner === hint.agentId || x.owner === null)) narrow(inDirs)
           else if (hits.length > 1) narrow(inDirs)
         }
       }
@@ -570,31 +629,21 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
           code: 409,
           body: { error: `${hits.length} projects have ${String(b.plan)}#${String(b.task)} — send folder too`, keys: hits.map((x) => x.key) },
         }
-      const t = hits[0]
-      if (!t) {
-        // (A1.8) the id IS in a plan file but its task does
-        // not build: said with the reader's own why — never «no such task»
-        const cut = byKey !== null ? byKey.lastIndexOf('/tasks/') : -1
-        const want =
-          byKey !== null
-            ? cut > 0
-              ? { planKey: byKey.slice(0, cut), id: byKey.slice(cut + '/tasks/'.length) }
-              : null
-            : { plan: String(b.plan).split('/').pop()!, id: String(b.task) }
-        const bad =
-          want === null
-            ? undefined
-            : taskMode
-                .unreadableTasks()
-                .filter(
-                  (p) => inBound(p.folder) && ('planKey' in want ? p.key === want.planKey : p.id === want.plan && (folder === null || p.folder === folder)),
-                )
-                .flatMap((p) => p.tasks)
-                .find((x) => x.id === want.id)
-        if (bad && want) return { code: 404, body: { error: `${want.id} is in the file but can't be read: ${bad.reason}` } }
-        return { code: 404, body: { error: 'no such task in the plans Silos reads' } }
-      }
-      return { t }
+      const hit = hits[0]
+      if (!hit) return { code: 404, body: { error: 'no such task in the plans Silos reads' } }
+      if (hit.t) return { t: hit.t }
+      // (A1.8) the id IS in a plan file but its task does not build: said with
+      // the reader's own why — never «no such task». An id on two tasks is a
+      // conflict in the file (409): the why names it and how to fix it.
+      const bad = hit.bad!
+      return bad.twice
+        ? { code: 409, body: { error: bad.reason } }
+        : { code: 404, body: { error: `${hit.id} is in the file but can't be read: ${bad.reason}` } }
+    }
+    // a door on a key that names no readable task: findTask's own why
+    const noTask = (key: string, reply: FastifyReply, bound: { bound?: string } = {}): FastifyReply => {
+      const f = key !== '' ? findTask({ key }, bound) : null
+      return f && 'code' in f ? reply.code(f.code).send(f.body) : reply.code(404).send({ error: 'no such task in the plans Silos reads' })
     }
     const nameOf = (id: string): string => registry.get(id)?.name ?? id
     // the bound of a bearer's task verb (project-scope.ts): its projects —
@@ -753,7 +802,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         nameOf,
         isRunning: (id) => chat.isSessionActive(id),
         now,
-        nativeIdOf: (id) => terminals.nativeIdOf(id),
+        nativeIdOf: (id) => terminals.aliasOf(id),
       }).map((o) =>
         factsShown(o) ? o : { ...o, folder: null, agent: '', title: 'untitled', says: `conversation ${o.sessionId}${o.says.slice(o.says.lastIndexOf(' ('))}` },
       )
@@ -1096,7 +1145,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
         nameOf,
         isRunning: (id) => chat.isSessionActive(id),
         now,
-        nativeIdOf: (id) => terminals.nativeIdOf(id),
+        nativeIdOf: (id) => terminals.aliasOf(id),
       })
       const working = to !== t.owner ? others.filter((o) => o.live && !ofTo(o.sessionId)) : []
       if (working.length > 0)
@@ -1398,7 +1447,7 @@ export function consoleRoutes(app: FastifyInstance, ctx: ConsoleRoutesCtx): void
       if (instead !== null && req.agentId !== undefined)
         return reply.code(403).send({ error: "continuing a task in a new conversation is the owner's gesture" })
       const w = taskMode.work(key)
-      if (!w) return reply.code(404).send({ error: 'no such task in the plans Silos reads' })
+      if (!w) return noTask(key, reply, boundOf(req))
       if (instead !== null) {
         if (!siloActions) return reply.code(501).send({ error: 'this server writes no plans' })
         const { threads } = threadsNow()

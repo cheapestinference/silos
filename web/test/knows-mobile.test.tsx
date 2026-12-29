@@ -170,6 +170,100 @@ describe('Knows on a narrow viewport (<lg): the Context pill opens a bottom shee
   })
 })
 
+// what waits on the owner has ONE place per width: the column where it is on
+// screen, the dock everywhere else — same blocks, same calls
+describe('what waits on the owner is answerable at every width', () => {
+  const pending = { question: 'Which date?', options: [{ label: 'Today' }, { label: 'Monday' }], askedAt: '2026-11-10T09:00:00Z' }
+  const context = {
+    plan: null,
+    agents: [],
+    pending,
+    waiting: null,
+    links: { prs: [], artifacts: [], worktree: null },
+    events: [],
+    files: [],
+    tools: [],
+    flags: { remote: false, permissionMode: null, gitBranch: null, effort: null, model: null },
+  }
+  const run = { id: 'r1', automationId: 'au1', at: '2026-11-10T09:00:00Z', status: 'waiting_approval' }
+  const cases = [
+    { where: 'a phone', lg: false, contextOpen: true, docked: true },
+    { where: 'a desk with the column folded away', lg: true, contextOpen: false, docked: true },
+    { where: 'a desk', lg: true, contextOpen: true, docked: false },
+  ]
+  for (const c of cases) {
+    it(`${c.where}: the question and the approval, once, through the same API`, async () => {
+      stubViewport(c.lg)
+      mockedApi.answer.mockResolvedValue({ engine: 'console' } as never)
+      const approveRun = vi.fn().mockResolvedValue(undefined)
+      const detail = { meta: session, turns: [], total: 0, context } as never
+      mockedApi.sessionDetail.mockResolvedValue(detail)
+      useStore.setState({
+        detail,
+        contextOpen: c.contextOpen,
+        approveRun,
+        automations: [
+          {
+            id: 'au1',
+            name: 'Digest',
+            agentId: 'a1',
+            prompt: 'p',
+            paused: false,
+            trigger: { kind: 'cron', expr: '0 9 * * *' },
+            thread: { mode: 'new' },
+            approval: true,
+            keepAlive: false,
+            createdAt: '2026-10-01T00:00:00Z',
+          },
+        ] as never,
+        automationsPending: [run] as never,
+      })
+      render(<AgentPage />)
+      expect(screen.queryByTestId('waiting-dock') !== null).toBe(c.docked)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Monday' }))
+      })
+      expect(mockedApi.answer).toHaveBeenCalledWith('f', 's1', 1)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+      })
+      expect(approveRun).toHaveBeenCalledWith('r1')
+    })
+
+    it(`${c.where}: a conversation not running as chosen says so once, and opens what it runs on`, () => {
+      stubViewport(c.lg)
+      const detail = {
+        meta: session,
+        turns: [],
+        total: 0,
+        context: { ...context, pending: null },
+        lostChoice: { why: 'not-listed', provider: 'key', label: 'example.com', model: 'model-9' },
+      } as never
+      mockedApi.sessionDetail.mockResolvedValue(detail)
+      useStore.setState({ detail, contextOpen: c.contextOpen, automationsPending: [], providerPanel: null })
+      render(<AgentPage />)
+      fireEvent.click(screen.getByRole('button', { name: /no longer lists model-9/ }))
+      expect(useStore.getState().providerPanel?.reason).toContain('no longer lists model-9')
+    })
+  }
+})
+
+it('a new conversation on a phone says what holds it before its first message', () => {
+  stubViewport(false)
+  useStore.setState({
+    agents: [{ ...agent, lostChoice: { why: 'not-listed', provider: 'key', label: 'example.com', model: 'model-9' } }] as never,
+    selected: null,
+    detail: null,
+    newChatOpen: true,
+    selectedAgentId: 'a1',
+    automationsPending: [],
+    providerPanel: null,
+  })
+  render(<AgentPage />)
+  fireEvent.click(screen.getByRole('button', { name: /no longer lists model-9/ }))
+  expect(useStore.getState().providerPanel).not.toBeNull()
+})
+
 describe('Knows on lg+: the pill keeps its semantics', () => {
   it('toggles contextOpen and opens no sheet', () => {
     stubViewport(true)

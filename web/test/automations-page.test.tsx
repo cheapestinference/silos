@@ -115,6 +115,32 @@ describe('AutomationsPage — actions and what waits on you', () => {
     await waitFor(() => expect(mocked.automations.delete).toHaveBeenCalledWith('digest'))
   })
 
+  it('Run now refused by the server says why', async () => {
+    vi.mocked(api, { deep: true }).automations.runNow.mockRejectedValue(new Error('its latest run is still running'))
+    render(<AutomationsPage />)
+    fireEvent.click(screen.getByTestId('automation-run-now'))
+    await waitFor(() => expect(useStore.getState().error).toBe('its latest run is still running'))
+  })
+
+  it("an archived agent's automation offers only what the server takes: no Run now, no Approve, no door to the agent; Skip and the way to restore it stay", async () => {
+    const mocked = vi.mocked(api, { deep: true })
+    mocked.automations.skip.mockResolvedValue({ ok: true })
+    useStore.setState({
+      automations: [{ ...automation, agentId: 'gone', agentName: 'Finance', agentArchived: true }],
+      automationsPending: [run({ id: 'w1', status: 'waiting_approval' })],
+    })
+    render(<AutomationsPage />)
+    expect(screen.queryByTestId('automation-run-now')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(within(screen.getByTestId('automation-belongs')).queryByTitle('View agent')).toBeNull()
+    expect(screen.getByTestId('automation-belongs')).toHaveTextContent('Finance')
+    const restore = within(screen.getByTestId('automation-archived')).getByRole('button')
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(mocked.automations.skip).toHaveBeenCalledWith('w1')
+    fireEvent.click(restore)
+    expect(useStore.getState().page).toEqual({ kind: 'settings', tab: 'archived' })
+  })
+
   it('a run waiting for approval is answered on the page: Approve / Skip', async () => {
     const mocked = vi.mocked(api, { deep: true })
     mocked.automations.approve.mockResolvedValue({ ok: true })

@@ -45,7 +45,7 @@ export function ErrorStrip() {
             clearError()
             action.run()
           }}
-          className="shrink-0 rounded-md border border-terracotta px-2 py-0.5 font-display text-xs text-terracotta hover:bg-terracotta hover:text-on-terracotta"
+          className="shrink-0 rounded-md border border-terracotta px-2 py-0.5 font-display text-xs text-terracotta-strong hover:bg-terracotta-strong hover:text-on-terracotta"
         >
           {action.label}
         </button>

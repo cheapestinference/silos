@@ -172,7 +172,7 @@ export function AgentFold({ agent, name, inboxNew }: { agent: AgentView; name: s
               type="button"
               data-testid={`agent-section-${t.id}`}
               onClick={() => go(t)}
-              className="flex items-baseline gap-1.5 rounded-sm text-ink-2 hover:text-terracotta focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
+              className="flex items-baseline gap-1.5 rounded-sm text-ink-2 hover:text-terracotta-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
             >
               <span>{t.label}</span>
               {t.signal ? <span className="font-mono text-[10.5px] tabular-nums text-ink-3">{tabSignal(t.signal)}</span> : null}

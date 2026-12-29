@@ -37,6 +37,12 @@ export interface ChatTurnState {
   userText: string // optimistic echo: what was sent, to paint the user bubble while it streams
   steered?: string[] // messages the owner sent INTO this running turn (POST …/chat answered steered): painted as their bubbles at once — the engine delivers them at its next step
   sessionKey?: string | null // `${folder}/${sessionId}` set on chat-init; null/undefined = a new chat, no session yet
+  // the view it was sent from (viewKeyOf): what a turn with no conversation
+  // yet is recognised by. sessionKey takes over as soon as it is known.
+  target?: string
+  // a new chat's picks at send time: the conversation keeps them at chat-init
+  // even when the owner has moved on (pendingConvPrefs is then another chat's)
+  birthPrefs?: ConvPrefs
   thinkingText?: string // accumulated chat-thinking for the turn in progress
   lastEvent?: 'init' | 'thinking' | 'delta' | 'tool' // the last chat-* event type applied, for the status UI
   startedAt?: number // Date.now() on send — for the StatusLine's elapsed time
@@ -116,15 +122,31 @@ export interface NavState {
 // 'vault' left this list: the Vault is its own page now ({kind:
 // 'vault'}, /vault) — old /settings/vault links land there (routes.ts).
 export type SettingsTab =
-  'access' | 'appearance' | 'notifications' | 'accounts' | 'engines' | 'territory' | 'archived' | 'memories' | 'skills' | 'silos' | 'maintenance' | 'about'
+  | 'access'
+  | 'people'
+  | 'projects'
+  | 'appearance'
+  | 'notifications'
+  | 'accounts'
+  | 'engines'
+  | 'territory'
+  | 'archived'
+  | 'memories'
+  | 'skills'
+  | 'silos'
+  | 'maintenance'
+  | 'about'
 
 export type UsagePeriod = 'today' | '7d' | '30d'
 export type UsageView = 'agent' | 'task' | 'automation' | 'conversation' | 'account'
 
 export type Page =
+  // the Console's own start page (/console): the pulse, Needs you, the week —
+  // Home ('/', null) is the stack alone
+  | { kind: 'console' }
   | { kind: 'agent'; id: string }
   | { kind: 'project'; folder: string }
-  | { kind: 'settings'; tab?: SettingsTab }
+  | { kind: 'settings'; tab?: SettingsTab; section?: string }
   // id 'new' is the automation editor creating one (/automation/new),
   // `agent` the agent it starts with (?agent=<id>) — see AutomationsPage.
   // `proposal`: /automation/new opened by a proposal's «Review ›» — the
@@ -158,7 +180,7 @@ export type Page =
   // counted from their transcripts (UsesView.tsx); Org, who reports
   // to whom. The wiring graph of what the configuration declared is
   // retired, as the five-lane flow was before it.
-  | { kind: 'map'; view?: 'org' }
+  | { kind: 'map'; view?: 'org' | 'apps' }
   // Files mode: a file explorer in the sidebar + a viewer/editor in the main
   // area. `path` is the file currently open (none = the empty "pick a file" state);
   // `folder` roots the explorer at one folder (a project's «Browse the folder ›»).
@@ -178,6 +200,14 @@ export type Page =
   // review: the install dialog of the silo's pending submission (/silo/<id>/review)
   // view: one of its list views (descriptor.lists) when not the first
   | { kind: 'silo'; id: string; recordKey?: string; review?: boolean; view?: string }
+  // an app that answers on Silos' own address, shown inside Silos (the door,
+  // catalogs.md «Targets»): /app/<silo>/<app>. Reached from its instance's
+  // page (Open, Sign in). Where its frame points is the app's declared door's
+  // to say (lib/frame-src.ts), never the URL's
+  | { kind: 'app'; silo: string; app: string }
+  // the apps you can add and the ones already here: /app, the parent of every
+  // app's own address. Reached from the rail's «Add» and the shelf's «Browse»
+  | { kind: 'add' }
   | null
 // 'chat' isn't a tab — a conversation is no longer just another tab among
 // others, it IS the page itself (see AgentPage.tsx: ConversationView vs.
@@ -201,6 +231,10 @@ export interface QueueItem {
   text: string
   agentId: string
   session: { folder: string; id: string } | null
+  // only with no `session` yet: the view it was written in (viewKeyOf). The
+  // turn sent from that same view fills `session` in at its chat-init, so a
+  // follow-up lands in the conversation it follows.
+  target?: string
   // master's new-chat cwd, captured WHEN QUEUED (the same criterion as
   // `session`) — present only if the queued message opens a new master
   // chat with a project already chosen.
@@ -212,7 +246,8 @@ export interface QueueItem {
   overrides?: ConvPrefs
   // a snapshot of the destination conversation's prefs when queued — `requested`
   // (the honest echo) must be computed from these, never from whichever
-  // conversation happens to be open when the drain fires.
+  // conversation happens to be open when the drain fires. A new chat's: its
+  // pending picks.
   convPrefs?: ConvPrefs
   // naming at birth, captured WHEN QUEUED (the same criterion as `session`)
   // — present only if the queued message opens a new chat the owner named.

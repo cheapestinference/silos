@@ -106,6 +106,11 @@ export interface SessionMeta {
   // Is the agent's turn still open (owner wrote, no receipt/end_turn yet)?
   // See AccumulatorState.turnOpen. Present whenever lastRole is.
   turnOpen?: boolean
+  // ms the newest turn that reached its own end closed (the engine's record
+  // of the reply that ended it): never an interrupted or refused turn, nor a
+  // compaction. How Silos knows a CONSOLE turn finished (resident/watchers.ts)
+  // — every engine's reader says it. Absent: none has.
+  turnEndedAt?: number
   // an AskUserQuestion is open (asked, not yet answered) — the sidebar
   // dot turns SOLID even mid-turn: the agent is waiting on the owner.
   // Present only when true (same omission criterion as queue).
@@ -336,6 +341,7 @@ export interface SessionContext {
   // unknownModels: some usage had no price row and contributed $0;
   // unpricedModels names those models (the column says which, never «unpriced»).
   // planPriced: the harness reported $0 for every assistant message (OpenCode on a plan) — a subscription priced it, not free.
+  // The session's detail prices those tokens at API list price (server list-prices.ts): usd/totalUsd are then what they WOULD cost.
   cost: {
     totalUsd: number
     unknownModels: boolean
@@ -488,6 +494,23 @@ export interface AgentMessage {
   // from a round or a think, or a turn of a mission-rooted task — a task made
   // of this message inherits it. Stamped by the SERVER from the turn token.
   root?: 'mission'
+  // how it was settled and who still has to hear it (messages.ts setState):
+  // `by` the owner or the recipient; `words`: this settle brought the answer;
+  // `tell`: the agents not yet told whole — each leaves when it is
+  outcome?: { by: string; at: string; words: boolean; tell: string[] }
+}
+/** An outcome as the agent waiting for it is told it (messages.ts answersFor). */
+export interface AgentAnswer {
+  key: string // answer:<message id>.<when, base36> — a newer answer is another key
+  id: string
+  from: string // who wrote the message
+  to: string // who received it
+  by: string // who settled it
+  at: string // when
+  text: string // the message's own words
+  state: AgentMessageState
+  answer?: string
+  mine: boolean // the reader wrote the message; false: it handed it to the owner
 }
 
 export type ExecutionTaskState = 'complete' | 'fixing' | 'pending'

@@ -27,6 +27,8 @@ import { compareVersions, minimumVerdict, parseVersion, versionOf, type EngineCo
 import type { HarnessVersions, VersionsContext } from '../contract.js'
 import { silosUpdateCommand, thisSilosOrigin } from '../../silos-origin.js'
 import { CLAUDE_CMD, claudeOnPath, sdkPairing, type SdkPairing } from './binary.js'
+import { editUserSettings } from './settings.js'
+import { readFileSync } from 'node:fs'
 
 export const CLAUDE_CODE_PACKAGE = '@anthropic-ai/claude-code'
 export const AGENT_SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk'
@@ -135,6 +137,52 @@ export interface ClaudeVersionOptions {
   resolve?: (cmd: string) => string | null
   pairing?: () => SdkPairing | null
   silosUpdate?: () => string | null
+  /** the operator's settings.json (its `env` holds DISABLE_AUTOUPDATER) and
+   *  where a prior copy goes before Silos writes it; absent: no selfUpdate */
+  settingsPath?: string
+  backupDir?: string
+}
+
+/** Claude Code's own auto-updater, by its documented switch: the env var
+ *  DISABLE_AUTOUPDATER in the `env` of the user's settings.json
+ *  (code.claude.com/docs/en/setup «Disable auto-updates»). Absent: it
+ *  updates itself; "1": it does not (a manual `claude update` still works).
+ *  DISABLE_UPDATES (all updates blocked) reads as off and is never written. */
+export function claudeSelfUpdate(settingsPath: string, backupDir: string): NonNullable<HarnessVersions['selfUpdate']> {
+  return {
+    where: 'DISABLE_AUTOUPDATER in ~/.claude/settings.json',
+    read() {
+      let obj: Record<string, unknown>
+      try {
+        obj = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'auto' : null
+      }
+      const env = typeof obj.env === 'object' && obj.env !== null ? (obj.env as Record<string, unknown>) : {}
+      const on = (k: string): boolean => env[k] !== undefined && env[k] !== '' && env[k] !== '0' && env[k] !== 'false'
+      if (on('DISABLE_UPDATES')) return 'off'
+      return on('DISABLE_AUTOUPDATER') ? 'notify' : 'auto'
+    },
+    write(to) {
+      editUserSettings(
+        settingsPath,
+        (obj) => {
+          const env = (typeof obj.env === 'object' && obj.env !== null ? obj.env : {}) as Record<string, unknown>
+          if (to === 'auto') {
+            if (env.DISABLE_AUTOUPDATER === undefined) return false
+            delete env.DISABLE_AUTOUPDATER
+          } else {
+            if (env.DISABLE_AUTOUPDATER === '1') return false
+            env.DISABLE_AUTOUPDATER = '1'
+          }
+          if (Object.keys(env).length > 0) obj.env = env
+          else delete obj.env
+          return true
+        },
+        { backupDir },
+      )
+    },
+  }
 }
 
 export function claudeVersions(ctx: VersionsContext): HarnessVersions {
@@ -161,5 +209,6 @@ export function claudeVersions(ctx: VersionsContext): HarnessVersions {
     },
     updateCommand: () => v.updateCommand(),
     updateLabel: CLAUDE_UPDATE_LABEL,
+    ...(opts.settingsPath && opts.backupDir ? { selfUpdate: claudeSelfUpdate(opts.settingsPath, opts.backupDir) } : {}),
   }
 }

@@ -1,8 +1,10 @@
 // KnowsSheet.tsx — Knows below `lg` (mobile).
-// The context column is `hidden lg:flex`: there the "Context" pill opens
+// The context column is not mounted there: the "Context" pill opens
 // this bottom sheet (fixed to the bottom edge, capped height,
 // `lg:hidden`) with the column's own KnowsBlock
-// — the same component, not a copy of its rows. A row tap opens the Knows
+// — the same component reading the same conversation, not a copy of its
+// rows. What waits on the owner is not in here: it is docked over the
+// composer (WaitingDock.tsx), one tap less away. A row tap opens the Knows
 // Drawer (store.openKnows), which below lg is presented as the same bottom
 // sheet: AgentPage stops rendering this one in that same commit, so the
 // sheet "mutates" into the drawer's content and closing the drawer returns
@@ -14,16 +16,12 @@ import { useModalBehavior } from '../Modal'
 import { KnowsBlock } from '../ContextColumn'
 import type { AgentView } from '../../lib/types'
 
-// Tailwind's `lg` (64rem). No matchMedia (jsdom, very old browsers) = the
-// desktop semantics the app always had.
-export function isLgViewport(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
-  return window.matchMedia('(min-width: 64rem)').matches
-}
-
 export function KnowsSheet({ agent, onClose }: { agent: AgentView; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   useModalBehavior(ref, onClose)
+  const detail = useStore((s) => s.detail)
+  const meta = detail?.meta
+  const context = detail?.context
   return (
     <div
       ref={ref}
@@ -46,7 +44,7 @@ export function KnowsSheet({ agent, onClose }: { agent: AgentView; onClose: () =
               useStore.getState().selectAgent(agent.id)
             }}
             title={`Open ${agent.name}'s page`}
-            className="truncate text-ink-2 hover:text-terracotta"
+            className="truncate text-ink-2 hover:text-terracotta-strong"
           >
             {agent.name} ›
           </button>
@@ -56,7 +54,21 @@ export function KnowsSheet({ agent, onClose }: { agent: AgentView; onClose: () =
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <KnowsBlock agent={agent} />
+        <KnowsBlock
+          agent={agent}
+          {...(meta && context
+            ? {
+                here: {
+                  id: meta.id,
+                  files: context.files,
+                  tools: context.tools,
+                  folder: meta.folder,
+                  cwd: meta.cwd,
+                  automation: meta.origin?.kind === 'automation',
+                },
+              }
+            : {})}
+        />
       </div>
     </div>
   )

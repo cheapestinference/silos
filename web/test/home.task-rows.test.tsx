@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { HomePage } from '../src/components/home/HomePage'
 import { useStore } from '../src/store'
 import { api } from '../src/lib/api'
-import { headline, isWaiting, taskWhy } from '../src/lib/home'
+import { HOME_LIST_MAX, headline, holdsSomeoneUp, homeList, isWaiting, needsYouWords, taskWhy } from '../src/lib/home'
 import { taskRefOf, type TaskItem } from '../src/lib/home-projects'
 import type { AgentView, InboxRow, SiloNeedsYou, SiloDescriptor } from '../src/lib/types'
 import { siloRow } from './inbox-rows'
@@ -68,6 +68,39 @@ describe('the words', () => {
     expect(taskWhy(siloRow(task('d', { text: 'Task d — in progress · unblocks 1 task of E2E · due Nov 6' })))).toBe(' — unblocks 1 task of E2E — due Nov 6')
     expect(taskWhy(routine('r1') as Extract<InboxRow, { kind: 'silo' }>)).toBe('')
     expect(taskRefOf(gate('g1') as TaskItem)).toBe('ship#g1')
+  })
+
+  // Home's head and the sheet it opens count with ONE predicate: an own task
+  // that leads (due, or a gate) is yours, an agent's task on you holds it up
+  it('holds someone up = waits on you and is not a task you own, on the head and on its sheet alike', () => {
+    const ask: InboxRow = {
+      kind: 'ask',
+      key: 'ask:1',
+      urgency: 'blocking',
+      at: 1,
+      voice: '',
+      clears: '',
+      agentId: 'writer',
+      id: 's1',
+      folder: 'f',
+      title: 'Which one?',
+    } as unknown as InboxRow
+    const own = new Set(['due', 'gate', 'later'].map((id) => `folder:/proj/ship/tasks/${id}`))
+    const isOwn = (key: string): boolean => own.has(key)
+    const due = siloRow(task('due', { urgency: 'due', text: 'Task due — pending · due Nov 3' }))
+    const theirs = siloRow(task('theirs', { urgency: 'due', text: 'Writer waits on you' }))
+    const inbox = [ask, due, gate('gate'), theirs, routine('later')]
+    expect(inbox.filter((i) => holdsSomeoneUp(i, isOwn))).toEqual([ask, theirs])
+    const waiting = inbox.filter(isWaiting)
+    const head = homeList(
+      waiting,
+      [routine('later')],
+      () => false,
+      HOME_LIST_MAX,
+      (i) => isWaiting(i) && !holdsSomeoneUp(i, isOwn),
+    )
+    expect([head.holds, head.yours]).toEqual([2, 3])
+    expect(needsYouWords(head.holds, waiting.length - head.holds)).toMatch(/^2 hold someone up · 2 of your own/)
   })
 
   it('the pulse names a gate when it is the first thing waiting', () => {

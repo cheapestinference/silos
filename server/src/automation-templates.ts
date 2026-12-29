@@ -16,6 +16,7 @@
 //   redactor would change (it names the variable, never the value);
 // - a template that cannot fill into a body the validator accepts is refused
 //   when it is saved, not when someone tries to use it.
+import { freeSlug } from './slug.js'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentRegistry } from './agent-registry.js'
@@ -309,19 +310,11 @@ export function fromAutomation(a: Automation, opts: { id: string; name?: string;
   })
 }
 
-// a free id from a name: «Watch the API» → watch-the-api, -2… when taken
+// a free id from a name: «Watch the API» → watch-the-api, -2… when taken; a
+// name in a script the slug can't spell → template. One that is mostly
+// symbols is refused before this (slug.ts slugRefusal, the template route)
 export function templateIdFrom(name: string, taken: (id: string) => boolean): string {
-  const base =
-    name
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[̀-ͯ]/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 50) || 'template'
-  let id = base
-  for (let n = 2; taken(id); n++) id = `${base}-${n}`
-  return id
+  return freeSlug(name, { max: 50, fallback: 'template', taken })
 }
 
 // ---- the catalog ------------------------------------------------------------

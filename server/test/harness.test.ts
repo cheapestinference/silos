@@ -4,10 +4,11 @@
 // and the one-at-a-time `claude update`. A fake `run` stands in for every
 // process: nothing real is spawned, no network.
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HarnessService } from '../src/harness.js'
+import { EngineSwitchError, HarnessService } from '../src/harness.js'
+import { opencodeSelfUpdate } from '../src/harnesses/opencode/version.js'
 import { compareVersions, parseVersion, type RunFn } from '../src/harness-run.js'
 import { claudeSessionIndex } from '../src/harnesses/claude-code/reader.js'
 import { AgentRegistry } from '../src/agent-registry.js'
@@ -266,5 +267,124 @@ describe('/api/harness routes', () => {
   it('without a harness the routes are not registered', async () => {
     const a = await app(null)
     expect((await a.inject({ url: '/api/harness', headers: H })).statusCode).toBe(404)
+  })
+})
+
+describe("the engines' upgrade switch — each through the engine's own documented setting", () => {
+  const tmp = (): string => mkdtempSync(join(tmpdir(), 'engine-switch-'))
+  const withSettings = (f: Fake, dir: string, now = () => 0) =>
+    new HarnessService({
+      run: f.run,
+      now,
+      switchFile: join(dir, 'engine-switches.json'),
+      engines: {
+        'claude-code': { resolve: () => CLAUDE, pairing: () => PAIRING, settingsPath: join(dir, '.claude', 'settings.json'), backupDir: join(dir, 'backups') },
+      },
+    })
+
+  it('Claude Code: auto removes DISABLE_AUTOUPDATER from settings.json env, manual and pinned set it to "1"; the rest of the file stays', () => {
+    const dir = tmp()
+    mkdirSync(join(dir, '.claude'), { recursive: true })
+    const file = join(dir, '.claude', 'settings.json')
+    writeFileSync(file, JSON.stringify({ cleanupPeriodDays: 180, env: { FOO: 'bar', DISABLE_AUTOUPDATER: '1' } }))
+    const h = withSettings(fake(), dir)
+    expect(h.switchOf('claude-code')).toMatchObject({ mode: 'manual', where: 'DISABLE_AUTOUPDATER in ~/.claude/settings.json' })
+    expect(h.setSwitch('claude-code', 'auto').mode).toBe('auto')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ cleanupPeriodDays: 180, env: { FOO: 'bar' } })
+    expect(h.setSwitch('claude-code', 'pinned').mode).toBe('pinned')
+    expect(JSON.parse(readFileSync(file, 'utf8')).env).toEqual({ FOO: 'bar', DISABLE_AUTOUPDATER: '1' })
+    // pinned vs manual is Silos' word (one engine setting for both), kept across a restart
+    expect(withSettings(fake(), dir).switchOf('claude-code')!.mode).toBe('pinned')
+    // the engine's file is read first: removed by hand → auto, whatever Silos kept
+    writeFileSync(file, JSON.stringify({ env: { FOO: 'bar' } }))
+    expect(withSettings(fake(), dir).switchOf('claude-code')!.mode).toBe('auto')
+    // DISABLE_UPDATES (all updates blocked) reads as pinned and is never written
+    writeFileSync(file, JSON.stringify({ env: { DISABLE_UPDATES: '1' } }))
+    expect(withSettings(fake(), dir).switchOf('claude-code')!.mode).toBe('pinned')
+  })
+
+  it("manual raises «a newer one is out» from npm's latest; auto and pinned raise nothing; Silos never runs the engine's updater for the switch", async () => {
+    const dir = tmp()
+    const f = fake('2.1.319', '2.1.320')
+    const h = withSettings(f, dir)
+    h.setSwitch('claude-code', 'manual')
+    expect(await h.updates()).toEqual([{ harness: 'claude-code', name: 'Claude Code', installed: '2.1.319', latest: '2.1.320' }])
+    expect(h.peekUpdates()).toHaveLength(1)
+    h.setSwitch('claude-code', 'auto')
+    expect(await h.updates()).toEqual([])
+    h.setSwitch('claude-code', 'pinned')
+    expect(await h.updates()).toEqual([])
+    expect(f.calls.some((c) => c.includes('update'))).toBe(false)
+  })
+
+  it('an unreadable settings.json is never overwritten: the switch says it in words', () => {
+    const dir = tmp()
+    mkdirSync(join(dir, '.claude'), { recursive: true })
+    writeFileSync(join(dir, '.claude', 'settings.json'), '{ not json')
+    const h = withSettings(fake(), dir)
+    expect(h.switchOf('claude-code')!.mode).toBeNull()
+    expect(() => h.setSwitch('claude-code', 'auto')).toThrow(EngineSwitchError)
+    expect(readFileSync(join(dir, '.claude', 'settings.json'), 'utf8')).toBe('{ not json')
+  })
+
+  it('OpenCode: `update` in the global config — auto, notify (its default), disable; a file with comments is refused', () => {
+    const home = tmp()
+    const sw = opencodeSelfUpdate(home)
+    expect(sw.read()).toBe('notify')
+    sw.write('auto')
+    const file = join(home, '.config', 'opencode', 'opencode.json')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ update: 'auto' })
+    sw.write('off')
+    expect(sw.read()).toBe('off')
+    expect(JSON.parse(readFileSync(file, 'utf8')).update).toBe('disable')
+    writeFileSync(file, '{ // mine\n "update": "auto" }')
+    expect(sw.read()).toBeNull()
+    expect(() => sw.write('notify')).toThrow(/not plain JSON/)
+  })
+
+  it('POST /api/harness/switch: the owner sets it; a mode outside the three, or an engine without a setting, is refused', async () => {
+    const dir = tmp()
+    const base = mkdtempSync(join(tmpdir(), 'harness-api-'))
+    const root = join(base, 'projects')
+    const dataDir = join(base, 'data')
+    mkdirSync(root, { recursive: true })
+    mkdirSync(join(dataDir, 'trash'), { recursive: true })
+    const index = claudeSessionIndex(root, join(dataDir, 'cache.json'))
+    await index.init()
+    const registry = new AgentRegistry(join(dataDir, 'agents.json'))
+    registry.load()
+    const native = new NativeStore(join(dataDir, 'native.json'))
+    const chat = new ChatService({
+      registry,
+      native,
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {
+          return undefined
+        },
+      }),
+    })
+    const a = await buildServer({
+      index,
+      registry,
+      store: new SessionStore(root, dataDir),
+      native,
+      chat,
+      exec: new ExecService(registry),
+      complete: new CompleteService(registry, index),
+      prefs: new PrefsStore(dataDir),
+      memory: new MemoryService(root, dataDir, registry),
+      token: 't',
+      liveMs: 120_000,
+      harness: withSettings(fake(), dir),
+    })
+    const post = (body: unknown) =>
+      a.inject({ method: 'POST', url: '/api/harness/switch', headers: { 'x-token': 't', 'content-type': 'application/json' }, payload: JSON.stringify(body) })
+    expect((await post({ harness: 'claude-code', mode: 'auto' })).json()).toMatchObject({ mode: 'auto' })
+    expect((await post({ harness: 'claude-code', mode: 'sometimes' })).statusCode).toBe(400)
+    expect((await post({ harness: 'opencode', mode: 'auto' })).statusCode).toBe(409)
+    expect((await a.inject({ url: '/api/harness', headers: { 'x-token': 't' } })).json().switches).toEqual([
+      { harness: 'claude-code', name: 'Claude Code', mode: 'auto', where: 'DISABLE_AUTOUPDATER in ~/.claude/settings.json' },
+    ])
   })
 })

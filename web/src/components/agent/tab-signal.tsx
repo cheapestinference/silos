@@ -7,5 +7,5 @@ import type { AgentTabSignal } from '../../lib/agent-tabs'
 export function tabSignal(s: AgentTabSignal): ReactNode {
   if (s === null) return null
   if (s.kind === 'dot') return <span aria-label="working" className="inline-block h-1.5 w-1.5 rounded-full bg-terracotta" />
-  return s.accent ? <span className="text-terracotta">{s.text}</span> : s.text
+  return s.accent ? <span className="text-terracotta-strong">{s.text}</span> : s.text
 }

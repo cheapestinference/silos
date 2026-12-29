@@ -12,11 +12,14 @@
 // facets that actually split the list (a note's type, in or out of the
 // index, learned recently), with honest counts. A note says where it was
 // learned — the conversation that wrote it — and whether its index names it.
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../../lib/api'
 import type { SessionContext } from '../../lib/types'
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, Search, Sparkle, X } from 'lucide-react'
 import { useStore } from '../../store'
+import { useDraftGuard } from '../../hooks/useDraftGuard'
+import { useMinWidth } from '../../hooks/useMinWidth'
+import { Sheet } from '../Sheet'
 import { contextItems, countsAsLoaded, servedWhere, skillScope, type KnowsItem } from '../../lib/knows'
 import { approxTokens, ERA_LABEL, eraOf, memoryIndex, memoryNotes, noteTitle, writtenAt, type Era } from '../../lib/knows-anatomy'
 import { relTime } from '../../lib/rel-time'
@@ -103,6 +106,7 @@ import { instructionFact, instructionView, useInstructionPlaces, type Instructio
 import { BulkHead, bulkSkillOf, type BulkPlaceOption } from './BulkHead'
 import { SkillPlaces } from './SkillPlaces'
 import { conversationLabel, placesPhrase, skillPlacesPhrase, type PlacesFrom, type PlacesPage } from '../../lib/loads-places'
+import { agentNameIn } from '../../lib/agent-name'
 
 const KIND_LABEL: Record<LibraryKind, string> = {
   memory: 'Memory',
@@ -185,6 +189,10 @@ function memoryRows(
   const m = src.memory
   if (!m) return []
   const out: Row[] = []
+  // the agent's own memory is listed as a slot before its file is born (the
+  // server stamps a missing layer mtime 0): it opens as an empty file to
+  // write, not as a note that went missing
+  const slotExists = (r: { kind: string; mtime: number }): boolean => r.kind !== 'agent' || r.mtime > 0
   if (m.rows) {
     // every instruction file a conversation here loads (spec memory-places
     // §3): one row per real file, in the engine's load order; the notes
@@ -210,7 +218,7 @@ function memoryRows(
           path: r.path,
           scope: layer === 'agent' ? 'agent' : layer === 'global' ? 'global' : layer === 'index' ? 'auto' : 'project',
           mtime: r.mtime,
-          exists: true,
+          exists: slotExists(r),
           size: r.bytes,
           layer,
           row: r,
@@ -690,8 +698,8 @@ export function KnowsLibrary({
   fromConversation,
   from,
   onClose,
-  onDirty = NO_DIRTY,
-  guard = LEAVE,
+  onDirty: outerDirty = NO_DIRTY,
+  guard: outerGuard = LEAVE,
 }: {
   agent: AgentView
   src: KnowsSources
@@ -756,9 +764,24 @@ export function KnowsLibrary({
   useEffect(() => {
     setWriting(false)
   }, [kind, agent.id])
+  // the phone's sheet over the list asks before it drops a draft, as the drawer does
+  const closeOver = useCallback(() => {
+    setOpenKey(null)
+    setAdding(false)
+    setWriting(false)
+  }, [])
+  const draft = useDraftGuard(closeOver)
+  const draftDirty = draft.onDirty
+  const onDirty = useCallback(
+    (d: boolean) => {
+      draftDirty(d)
+      outerDirty(d)
+    },
+    [draftDirty, outerDirty],
+  )
 
   const agents = useStore((s) => s.agents)
-  const nameOf = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   // opened from a conversation: what the owner gave it alone (its thread's
   // folder) and what it wrote come first, as «This conversation»
   const contextVersion = useStore((s) => s.knowsVersion.context)
@@ -1188,7 +1211,7 @@ export function KnowsLibrary({
               setOpenKey(null)
             }}
             aria-pressed={facet === 'agent-off'}
-            className="min-w-0 shrink truncate text-ink-2 hover:text-terracotta"
+            className="min-w-0 shrink truncate text-ink-2 hover:text-terracotta-strong"
           >
             {footParts.length > 0 ? '· ' : ''}
             {toolsFoot.agentOff} off for {agent.name} ›
@@ -1197,7 +1220,7 @@ export function KnowsLibrary({
         <button
           type="button"
           onClick={() => goHome({ kind: 'project', folder, tab: kind })}
-          className="ml-auto shrink-0 text-[11px] text-ink-2 hover:text-terracotta"
+          className="ml-auto shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong"
         >
           {TAB_WORD[kind]} in {projectName} ›
         </button>
@@ -1236,11 +1259,16 @@ export function KnowsLibrary({
   }, [shown, sort, kind, scoped, src.loads])
   const tally = scoped ? originTally(passOnly, groupKey, originOrder, chosenOrigin) : null
 
+  // a phone has room for one of the two panes: the list is the page, and what
+  // a row opens (or «+ Write a note») slides over it, closing back to the list
+  const sm = useMinWidth('sm')
+  const over = wide && !sm && kind !== 'start'
+  const guard = over ? draft.guard : outerGuard
   const open = openKey ? (flat(all[kind]).find((r) => r.key === openKey) ?? null) : null
   // wide: the first row opens by itself, so the right pane is never a void
   const firstKey = grouped[0]?.[1][0]?.key ?? null
   // (a flat facet's first row may be a plugin's server)
-  const effective = adding ? null : (open ?? (wide && kind !== 'start' ? (flat(all[kind]).find((r) => r.key === firstKey) ?? null) : null))
+  const effective = adding ? null : (open ?? (wide && !over && kind !== 'start' ? (flat(all[kind]).find((r) => r.key === firstKey) ?? null) : null))
 
   // a refusal is the server's own words, said where the click happened —
   // never swallowed (the list stays as it was, and says why)
@@ -1730,7 +1758,7 @@ export function KnowsLibrary({
                         setOpenKey(null)
                       })
                     }
-                    className="flex items-center gap-0.5 rounded-full border border-line px-2 py-0.5 font-sans text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta"
+                    className="flex items-center gap-0.5 rounded-full border border-line px-2 py-0.5 font-sans text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
                   >
                     <Plus size={10} aria-hidden="true" />
                     Write instructions
@@ -1746,7 +1774,7 @@ export function KnowsLibrary({
                         setOpenKey(null)
                       })
                     }
-                    className="mr-1 flex items-center gap-0.5 rounded-full border border-line px-2 py-0.5 font-sans text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta"
+                    className="mr-1 flex items-center gap-0.5 rounded-full border border-line px-2 py-0.5 font-sans text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
                   >
                     <Plus size={10} aria-hidden="true" />
                     {kind === 'memory' ? 'Write a note' : addsTool ? 'Add a tool' : 'Upload'}
@@ -1788,7 +1816,7 @@ export function KnowsLibrary({
           </p>
         ) : null}
         {actionError ? (
-          <p role="alert" className="mx-4 mt-2 rounded-md border border-terracotta/40 px-2.5 py-1.5 text-[12px] leading-snug text-terracotta">
+          <p role="alert" className="mx-4 mt-2 rounded-md border border-terracotta/40 px-2.5 py-1.5 text-[12px] leading-snug text-terracotta-strong">
             {actionError}
           </p>
         ) : null}
@@ -1806,7 +1834,7 @@ export function KnowsLibrary({
           // one way to read it whole — the Tools head's «Check now»
           <p className="mx-4 mt-2 flex flex-wrap items-baseline gap-x-2 text-[11.5px] leading-snug text-ink-3" data-testid="loads-notices-only">
             <span className="min-w-0">{noticesOnlyWords(src.loads)}</span>
-            <button type="button" onClick={toCheckNow} className="shrink-0 text-ink-2 hover:text-terracotta">
+            <button type="button" onClick={toCheckNow} className="shrink-0 text-ink-2 hover:text-terracotta-strong">
               Check now ›
             </button>
           </p>
@@ -1893,7 +1921,7 @@ export function KnowsLibrary({
                   g !== SEEN ? (
                   bulkHead(g, rows, 'ml-auto')
                 ) : g !== SERVED && door(ownerOfGroup(g)) ? (
-                  <button type="button" onClick={door(ownerOfGroup(g))!.go} className="ml-auto shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                  <button type="button" onClick={door(ownerOfGroup(g))!.go} className="ml-auto shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                     {door(ownerOfGroup(g))!.label}
                   </button>
                 ) : null}
@@ -1984,7 +2012,7 @@ export function KnowsLibrary({
                           )}
                           <span className="min-w-0 flex-1">
                             <span
-                              className={`block truncate ${r.mono ? 'font-mono text-[12px]' : 'text-[13px]'} ${sel ? 'text-ink' : dim ? 'text-ink-2 group-hover/row:text-terracotta' : 'text-ink group-hover/row:text-terracotta'}`}
+                              className={`block truncate ${r.mono ? 'font-mono text-[12px]' : 'text-[13px]'} ${sel ? 'text-ink' : dim ? 'text-ink-2 group-hover/row:text-terracotta-strong' : 'text-ink group-hover/row:text-terracotta-strong'}`}
                             >
                               {r.title}
                               {r.children ? (
@@ -2134,7 +2162,7 @@ export function KnowsLibrary({
                         ) : r.own && scoped === 'agent' ? (
                           <ToolToggle on={r.own.state === 'active'} busy={busy === `own:${r.own.name}`} onAct={(a) => void ownToolAction(r.own!, a)} />
                         ) : r.skill && r.skill.source !== 'mcp' && !scoped && door(r.owner) ? (
-                          <button type="button" onClick={door(r.owner)!.go} className="shrink-0 pt-px text-[11px] text-ink-2 hover:text-terracotta">
+                          <button type="button" onClick={door(r.owner)!.go} className="shrink-0 pt-px text-[11px] text-ink-2 hover:text-terracotta-strong">
                             {door(r.owner)!.label}
                           </button>
                         ) : null}
@@ -2153,7 +2181,7 @@ export function KnowsLibrary({
                               data-testid="places-phrase"
                               onClick={() => toggleWhere(r.key)}
                               aria-label={`${phrase} — where ${r.title} loads`}
-                              className="max-w-full truncate text-left text-[11.5px] text-ink-2 underline decoration-ink-3/40 decoration-dotted underline-offset-[3px] hover:text-terracotta"
+                              className="max-w-full truncate text-left text-[11.5px] text-ink-2 underline decoration-ink-3/40 decoration-dotted underline-offset-[3px] hover:text-terracotta-strong"
                             >
                               {phrase}
                             </button>
@@ -2416,17 +2444,29 @@ export function KnowsLibrary({
       />
     ) : null
 
+  if (over) {
+    return (
+      <div className="flex flex-col rounded-lg border border-line bg-panel" data-testid="knows-library">
+        {bare ? null : kindNav}
+        {list}
+        {detail ? (
+          <Sheet flush testId="knows-library-open" title={KIND_LABEL[kind]} banner={draft.banner} onClose={draft.close}>
+            {detail}
+          </Sheet>
+        ) : null}
+      </div>
+    )
+  }
   if (wide) {
     return (
       <div className="flex h-[calc(100vh-18rem)] min-h-[480px] flex-col overflow-hidden rounded-lg border border-line bg-panel" data-testid="knows-library">
         {bare ? null : kindNav}
-        {/* list beside the open item from sm up; on a phone they stack —
-            the list over the item, each scrolling on its own */}
+        {/* list beside the open item (from sm up; a phone's is above) */}
         <div
           data-testid="knows-library-panes"
-          className={`grid min-h-0 flex-1 ${kind === 'start' ? 'grid-cols-1' : 'grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(0,1.1fr)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] sm:grid-rows-1'}`}
+          className={`grid min-h-0 flex-1 ${kind === 'start' ? 'grid-cols-1' : 'grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]'}`}
         >
-          <div className={`flex min-h-0 flex-col border-line ${kind === 'start' ? '' : 'border-b sm:border-b-0 sm:border-r'}`}>{list}</div>
+          <div className={`flex min-h-0 flex-col border-line ${kind === 'start' ? '' : 'border-r'}`}>{list}</div>
           {kind !== 'start' ? <div className="min-h-0 overflow-y-auto bg-canvas">{detail}</div> : null}
         </div>
       </div>
@@ -2479,7 +2519,7 @@ function SkillToggle({ s, busy, onAct }: { s: SkillCatalogEntry; busy: boolean; 
       type="button"
       disabled={busy}
       onClick={() => onAct(action)}
-      className={`shrink-0 rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${state === 'active' ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta hover:bg-terracotta/10'}`}
+      className={`shrink-0 rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${state === 'active' ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta-strong hover:bg-terracotta/10'}`}
     >
       {busy ? '…' : label}
     </button>
@@ -2508,7 +2548,7 @@ function ToolToggle({
       disabled={busy}
       aria-expanded={pressed || undefined}
       onClick={() => onAct(on ? 'hold' : 'activate')}
-      className={`shrink-0 rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${on ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta hover:bg-terracotta/10'}`}
+      className={`shrink-0 rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${on ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta-strong hover:bg-terracotta/10'}`}
     >
       {busy ? '…' : (verb ?? (on ? 'Turn off' : 'Turn on'))}
     </button>
@@ -2597,7 +2637,7 @@ function SkillPositions({
             disabled={busy || on}
             title={p.hint}
             onClick={() => onPick(p.to)}
-            className={`rounded-full px-1.5 leading-[18px] transition-colors disabled:cursor-default ${on ? (p.to === 'off' ? 'bg-ink-3/15 text-ink' : 'bg-ink text-canvas') : asked ? 'text-terracotta' : 'text-ink-3 hover:text-ink'}`}
+            className={`rounded-full px-1.5 leading-[18px] transition-colors disabled:cursor-default ${on ? (p.to === 'off' ? 'bg-ink-3/15 text-ink' : 'bg-ink text-canvas') : asked ? 'text-terracotta-strong' : 'text-ink-3 hover:text-ink'}`}
           >
             {busy && asked ? '…' : p.word}
           </button>
@@ -2631,11 +2671,11 @@ function ProofLine({ words, indent }: { words: ProofWords; indent: boolean }) {
         </span>
       </span>
       {words.wayOut === 'origin' ? (
-        <button type="button" onClick={(e) => toHead(e.currentTarget)} className="shrink-0 text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={(e) => toHead(e.currentTarget)} className="shrink-0 text-ink-2 hover:text-terracotta-strong">
           Turn off at the head ›
         </button>
       ) : null}
-      <button type="button" onClick={focusCheckNow} className="shrink-0 text-ink-2 hover:text-terracotta">
+      <button type="button" onClick={focusCheckNow} className="shrink-0 text-ink-2 hover:text-terracotta-strong">
         Check now ›
       </button>
     </div>
@@ -2679,7 +2719,7 @@ function SwitchConfirm({
           type="button"
           disabled={busy}
           onClick={onYes}
-          className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+          className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
         >
           {busy ? '…' : all ? `${verb} ${all[2]}` : verb}
         </button>
@@ -2752,10 +2792,9 @@ function Detail({
             key="o"
             type="button"
             onClick={() => void openSession(s?.folder ?? folder, origin)}
-            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+            className="text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
           >
-            learned{m.author ? ` by ${agents.find((a) => a.id === m.author)?.name ?? m.author}` : ''} in {s?.title ? `«${s.title}»` : 'an earlier conversation'}{' '}
-            ›
+            learned{m.author ? ` by ${agentNameIn(agents, m.author)}` : ''} in {s?.title ? `«${s.title}»` : 'an earlier conversation'} ›
           </button>,
         )
       }
@@ -2871,7 +2910,7 @@ function Detail({
                   </p>
                   <p className="mt-1 text-ink-3">
                     {w.long}{' '}
-                    <button type="button" onClick={focusCheckNow} className="text-ink-2 hover:text-terracotta">
+                    <button type="button" onClick={focusCheckNow} className="text-ink-2 hover:text-terracotta-strong">
                       Check now ›
                     </button>
                   </p>
@@ -2914,7 +2953,7 @@ function Detail({
         {row.own ? <OwnToolFacts agent={agent} row={row.own} onChanged={onChanged} /> : null}
         {row.skill?.source === 'plugin' && row.skill.plugin && row.skill.plugin !== agent.id && row.skill.plugin !== 'silos' && onPlugin ? (
           // a plugin skill turns on and off with its plugin — the door lands on that plugin's row
-          <button type="button" onClick={() => onPlugin.go(row.skill!.plugin!)} className="mt-2 block text-[12px] text-ink-2 hover:text-terracotta">
+          <button type="button" onClick={() => onPlugin.go(row.skill!.plugin!)} className="mt-2 block text-[12px] text-ink-2 hover:text-terracotta-strong">
             {onPlugin.label} ›
           </button>
         ) : null}
@@ -2934,6 +2973,7 @@ function Detail({
             key={row.key}
             path={row.memory.path}
             name={row.title}
+            exists={row.memory.exists !== false}
             onDirty={onDirty}
             onSaved={onChanged}
             guard={guard}
@@ -2994,7 +3034,7 @@ function ServedFacts({
           <button
             type="button"
             onClick={() => onServer.go(server && server.key !== null ? server.key : null)}
-            className="ml-1.5 text-ink-2 hover:text-terracotta"
+            className="ml-1.5 text-ink-2 hover:text-terracotta-strong"
           >
             {onServer.label} ›
           </button>
@@ -3061,7 +3101,7 @@ function LoadFacts({
         <p className="leading-snug text-ink-2" data-testid="served-count">
           {servedReadWords(row)}
           {folder && row.state === 'active' && !row.replacedBy ? (
-            <button type="button" onClick={() => goHome({ kind: 'project', folder, tab: 'skills' })} className="ml-1.5 text-ink-2 hover:text-terracotta">
+            <button type="button" onClick={() => goHome({ kind: 'project', folder, tab: 'skills' })} className="ml-1.5 text-ink-2 hover:text-terracotta-strong">
               Skills in {basename(folder)} ›
             </button>
           ) : null}
@@ -3108,7 +3148,7 @@ function LoadFacts({
           {refusedWords(row)!.update ? (
             <>
               {' '}
-              <button type="button" onClick={() => goHome({ kind: 'settings', tab: 'engines' })} className="text-ink-2 hover:text-terracotta">
+              <button type="button" onClick={() => goHome({ kind: 'settings', tab: 'engines' })} className="text-ink-2 hover:text-terracotta-strong">
                 Update in Settings › Engines ›
               </button>
             </>
@@ -3127,7 +3167,7 @@ function LoadFacts({
         </p>
       ) : null}
       {row.parent ? (
-        <button type="button" onClick={() => onOpen(row.parent!)} className="block text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={() => onOpen(row.parent!)} className="block text-ink-2 hover:text-terracotta-strong">
           Its plugin ›
         </button>
       ) : null}
@@ -3244,7 +3284,7 @@ function OwnToolFacts({ agent, row, onChanged }: { agent: AgentView; row: OwnToo
         <p className="text-ink-3">No secrets — it starts with nothing from the Vault.</p>
       )}
       {error ? (
-        <p role="alert" className="text-terracotta">
+        <p role="alert" className="text-terracotta-strong">
           {error}
         </p>
       ) : null}
@@ -3257,7 +3297,7 @@ function OwnToolFacts({ agent, row, onChanged }: { agent: AgentView; row: OwnToo
             type="button"
             disabled={busy}
             onClick={() => void remove()}
-            className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+            className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
           >
             {busy ? '…' : 'Remove'}
           </button>
@@ -3266,7 +3306,7 @@ function OwnToolFacts({ agent, row, onChanged }: { agent: AgentView; row: OwnToo
           </button>
         </p>
       ) : (
-        <button type="button" onClick={() => setConfirm(true)} className="text-[11.5px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={() => setConfirm(true)} className="text-[11.5px] text-ink-2 hover:text-terracotta-strong">
           Remove from {agent.name}
         </button>
       )}

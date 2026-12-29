@@ -21,6 +21,7 @@
 // the two together).
 import { createHmac, createPublicKey, createVerify, randomBytes, timingSafeEqual, type KeyObject } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import { clientOf, ipInRanges } from './ip-range.js'
 import { join } from 'node:path'
 import { atomicWriteJson } from './json-store.js'
 
@@ -358,25 +359,72 @@ export function cookieOf(header: string | undefined, name: string): string | nul
   return null
 }
 
+const LOOPBACK_RANGES = ['127.0.0.0/8', '::1']
+
+/** Who a sign-in attempt is counted against. Behind a proxy the socket peer is
+ *  the same for every visitor, so the address it reports is read — only when
+ *  that peer IS a proxy:
+ *  - an address the owner declared (`trustedProxies`): X-Forwarded-For alone,
+ *    by forwardedClient. A generic proxy passes on whatever single-value header
+ *    a visitor sent, CF-Connecting-IP included.
+ *  - a tunnel over loopback: CF-Connecting-IP, which Cloudflare's edge writes
+ *    itself, else X-Forwarded-For read the same way (the edge only appends).
+ *  Any other peer is itself, whatever headers it sends; so is a proxy that
+ *  reports nothing usable. An IPv6 client is its /64 (clientOf). For counting
+ *  ONLY: neither these headers nor the declared proxies decide locality or
+ *  identity (server.ts isLocalRequest). */
+export function signInClientKey(peer: string, declared: readonly string[], headers: Record<string, string | string[] | undefined>): string {
+  const self = clientOf(peer) ?? peer
+  const value = (name: string): string => {
+    const v = headers[name]
+    return Array.isArray(v) ? v.join(',') : (v ?? '')
+  }
+  const forwarded = (): string => forwardedClient(value('x-forwarded-for'), declared) ?? self
+  if (ipInRanges(peer, declared)) return forwarded()
+  if (ipInRanges(peer, LOOPBACK_RANGES)) return clientOf(value('cf-connecting-ip').trim()) ?? forwarded()
+  return self
+}
+
+/** The client of an X-Forwarded-For list: its last hop that is not a proxy of
+ *  ours (loopback or declared). Each proxy appends the address it saw, so what
+ *  a visitor wrote stays on the left and is never reached. Null when there is
+ *  none, or a hop on the way is no address. */
+function forwardedClient(list: string, declared: readonly string[]): string | null {
+  for (const hop of list.split(',').reverse()) {
+    const ip = hop.trim()
+    if (ipInRanges(ip, LOOPBACK_RANGES) || ipInRanges(ip, declared)) continue
+    return clientOf(ip)
+  }
+  return null
+}
+
 /** In-memory rate limit for the sign-in routes — pre-auth surface: no
- *  unthrottled verification oracle. Sliding window per IP. */
+ *  unthrottled verification oracle. Sliding window per client. Clients whose
+ *  window passed are forgotten, so a flood of addresses never piles up. */
 export class LoginRateLimiter {
   private hits = new Map<string, number[]>()
+  private sweptAt = 0
   constructor(
     private readonly max = 10,
     private readonly windowMs = 60_000,
     private readonly now: () => number = Date.now,
   ) {}
 
-  allow(ip: string): boolean {
+  /** how many clients are remembered */
+  get size(): number {
+    return this.hits.size
+  }
+
+  allow(client: string): boolean {
     const t = this.now()
-    const recent = (this.hits.get(ip) ?? []).filter((h) => t - h < this.windowMs)
-    if (recent.length >= this.max) {
-      this.hits.set(ip, recent)
-      return false
+    if (t - this.sweptAt >= this.windowMs) {
+      this.sweptAt = t
+      for (const [k, hits] of this.hits) if (hits.every((h) => t - h >= this.windowMs)) this.hits.delete(k)
     }
-    recent.push(t)
-    this.hits.set(ip, recent)
-    return true
+    const recent = (this.hits.get(client) ?? []).filter((h) => t - h < this.windowMs)
+    const ok = recent.length < this.max
+    if (ok) recent.push(t)
+    this.hits.set(client, recent)
+    return ok
   }
 }

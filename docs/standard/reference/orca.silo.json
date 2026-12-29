@@ -1,0 +1,456 @@
+{
+  "apiVersion": "silo-standard/v0",
+  "metadata": {
+    "id": "orca",
+    "version": "0.5.0",
+    "name": "Orca",
+    "description": "A workspace for running coding agents side by side, in your browser. Orca (github.com/stablyai/orca, MIT) is installed and kept alive by Silos on this machine and opens inside Silos, under /orca/: no domain, no port, nothing to set up. Silos fetches the files its publisher releases on GitHub, checks each against the checksum GitHub publishes, and runs them with Silos' own Node. Orca starts the Claude Code, the Codex and the OpenCode installed on this machine, unmodified. Claude Code runs on the Claude account or the model provider you pick on Orca's page, OpenCode on a provider you pick there; without a pick, and always for Codex, each signs in inside Orca with a login of its own. What it runs uses that account's plan or that provider's key, which Orca can read, and is not counted in Silos' usage; Orca can change that account's Claude settings (it adds its status hooks). It sees your project folders as links in its home, and Silos' limits on agents do not reach inside it. It is as trusted as Silos itself: the same address, the same machine, the same user — from outside this machine it opens only in a browser signed in to Silos, unless you open it to anyone on its page. Silos asks it which machines it works on and shows you their names. Its usage reporting to its publisher is off. Retiring it never deletes its data. The agents you bind as its keepers run none of this: Silos asks them what went wrong when a step fails."
+  },
+  "spec": {
+    "producer": {
+      "role": "keeper"
+    },
+    "sources": [
+      {
+        "id": "instances",
+        "type": "kernel",
+        "root": "kernel",
+        "kind": "instance"
+      }
+    ],
+    "kinds": {
+      "instance": {
+        "envelope": {
+          "id": {
+            "field": "id"
+          },
+          "identity": {
+            "template": "{{name}} · {{where}}"
+          },
+          "state": {
+            "field": "state"
+          },
+          "at": {
+            "field": "changedAt"
+          },
+          "anchors": [
+            {
+              "hub": "platform",
+              "from": "location"
+            }
+          ],
+          "updatedBy": {
+            "field": "updatedBy",
+            "values": [
+              "kernel"
+            ]
+          }
+        },
+        "states": [
+          {
+            "value": "absent",
+            "label": {
+              "one": "not installed",
+              "many": "not installed"
+            },
+            "terminal": true
+          },
+          {
+            "value": "starting",
+            "label": {
+              "one": "starting",
+              "many": "starting"
+            }
+          },
+          {
+            "value": "running",
+            "label": {
+              "one": "running",
+              "many": "running"
+            }
+          },
+          {
+            "value": "unhealthy",
+            "label": {
+              "one": "not answering",
+              "many": "not answering"
+            }
+          },
+          {
+            "value": "upgrading",
+            "label": {
+              "one": "upgrading",
+              "many": "upgrading"
+            }
+          },
+          {
+            "value": "stopped",
+            "label": {
+              "one": "stopped",
+              "many": "stopped"
+            }
+          },
+          {
+            "value": "failed",
+            "label": {
+              "one": "failed",
+              "many": "failed"
+            }
+          },
+          {
+            "value": "retired",
+            "label": {
+              "one": "retired",
+              "many": "retired"
+            },
+            "terminal": true
+          }
+        ],
+        "fields": {
+          "app": {
+            "type": "string",
+            "required": true
+          },
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "target": {
+            "type": "string",
+            "required": true
+          },
+          "where": {
+            "type": "string",
+            "required": true,
+            "label": "runs on"
+          },
+          "url": {
+            "type": "string",
+            "optional": true,
+            "label": "address"
+          },
+          "door": {
+            "type": "boolean",
+            "optional": true,
+            "label": "opens inside Silos"
+          },
+          "version": {
+            "type": "string",
+            "optional": true
+          },
+          "availableVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "available"
+          },
+          "previousVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "previous"
+          },
+          "upgrades": {
+            "type": "string",
+            "required": true
+          },
+          "health": {
+            "type": "string",
+            "required": true
+          },
+          "healthAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "last answered"
+          },
+          "checkedAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "upstream checked"
+          },
+          "upgradedAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "on this version since"
+          },
+          "lastUpgrade": {
+            "type": "string",
+            "optional": true,
+            "label": "last upgrade"
+          },
+          "failedVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "failed to upgrade to"
+          },
+          "why": {
+            "type": "string",
+            "optional": true
+          },
+          "data": {
+            "type": "string",
+            "optional": true,
+            "label": "data kept in"
+          },
+          "changedAt": {
+            "type": "timestamp",
+            "required": true,
+            "label": "since"
+          },
+          "openable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "startable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "stoppable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "upgradable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "revertible": {
+            "type": "boolean",
+            "optional": true
+          },
+          "retirable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "signable": {
+            "type": "boolean",
+            "optional": true
+          }
+        },
+        "unknownFields": "preserve",
+        "examples": [
+          {
+            "id": "orca~orca~this-machine",
+            "app": "orca",
+            "name": "Orca",
+            "target": "this-machine",
+            "where": "this machine",
+            "url": "http://127.0.0.1:41830",
+            "door": true,
+            "version": "1.4.324",
+            "upgrades": "manual",
+            "health": "ok",
+            "healthAt": "2026-12-27T10:15:00.000Z",
+            "data": "/home/user/.silos/apps/orca/orca/this-machine/data",
+            "openable": true,
+            "startable": false,
+            "stoppable": true,
+            "upgradable": false,
+            "revertible": false,
+            "retirable": true,
+            "signable": true,
+            "changedAt": "2026-12-27T10:10:00.000Z",
+            "state": "running",
+            "updatedBy": "kernel"
+          }
+        ]
+      }
+    },
+    "views": [
+      {
+        "id": "instances",
+        "archetype": "list",
+        "kind": "instance",
+        "label": "Instances",
+        "columns": [
+          "identity",
+          "state",
+          "version",
+          "availableVersion",
+          "upgrades",
+          "at"
+        ],
+        "facets": [
+          "state",
+          "target"
+        ],
+        "first": {
+          "when": "state in [failed, unhealthy]"
+        },
+        "fold": {
+          "when": "state = retired",
+          "label": "retired"
+        }
+      }
+    ],
+    "surfaces": {
+      "rail": {
+        "label": "Orca",
+        "view": "instances"
+      },
+      "pulse": {
+        "kind": "instance",
+        "aggregate": "count",
+        "when": "state = running",
+        "label": {
+          "one": "Orca running",
+          "many": "Orca instances running"
+        }
+      }
+    },
+    "actions": [
+      {
+        "verb": "open"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "open-instance",
+        "kind": "instance",
+        "when": "openable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "start-instance",
+        "kind": "instance",
+        "when": "startable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "stop-instance",
+        "kind": "instance",
+        "when": "stoppable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "upgrade-instance",
+        "kind": "instance",
+        "when": "upgradable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "rollback-instance",
+        "kind": "instance",
+        "when": "revertible"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "retire-instance",
+        "kind": "instance",
+        "when": "retirable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "signin-instance",
+        "kind": "instance",
+        "when": "signable"
+      }
+    ],
+    "apps": [
+      {
+        "id": "orca",
+        "name": "Orca",
+        "upstream": {
+          "github": "stablyai/orca",
+          "line": "1"
+        },
+        "targets": {
+          "this-machine": {
+            "install": {
+              "release": {
+                "linux-x64": [
+                  {
+                    "asset": "orca-server-linux-x64.tar.gz",
+                    "take": "orca-server-{version}-linux-x64",
+                    "into": "server"
+                  },
+                  {
+                    "asset": "orca-ide_{version}_amd64.deb",
+                    "take": "opt/Orca/resources/app.asar.unpacked/out/renderer",
+                    "into": "web"
+                  }
+                ],
+                "linux-arm64": [
+                  {
+                    "asset": "orca-server-linux-arm64.tar.gz",
+                    "take": "orca-server-{version}-linux-arm64",
+                    "into": "server"
+                  },
+                  {
+                    "asset": "orca-ide_{version}_arm64.deb",
+                    "take": "opt/Orca/resources/app.asar.unpacked/out/renderer",
+                    "into": "web"
+                  }
+                ]
+              },
+              "bins": {
+                "orcad": "server/orcad/orcad.js",
+                "orca": "server/orcad/out/cli/index.js"
+              },
+              "node": "24.22"
+            },
+            "run": {
+              "command": "orcad",
+              "args": [
+                "--port",
+                "{port}",
+                "--no-pairing",
+                "--web-client-root",
+                "{release}/web"
+              ],
+              "env": {
+                "ORCA_USER_DATA": "{data}",
+                "ORCA_USER_DATA_PATH": "{data}",
+                "ORCA_TELEMETRY_DISABLED": "1",
+                "DO_NOT_TRACK": "1"
+              }
+            },
+            "engines": [
+              "claude-code",
+              "codex",
+              "opencode"
+            ],
+            "home": "apart",
+            "projects": {
+              "into": "projects"
+            },
+            "machines": {
+              "command": "orca",
+              "args": [
+                "host",
+                "list",
+                "--json"
+              ],
+              "list": "result.hosts",
+              "name": "name",
+              "kind": "kind",
+              "state": "connectionStatus",
+              "here": {
+                "at": "kind",
+                "is": "local"
+              }
+            },
+            "port": "http",
+            "health": {
+              "http": "/web-index.html",
+              "within": "2m"
+            },
+            "data": "keep",
+            "signin": {
+              "from": "output",
+              "match": "/orca/web-index\\.html#pairing=\\S+",
+              "mint": {
+                "command": "orca",
+                "args": [
+                  "pair",
+                  "--address",
+                  "{origin}/orca/"
+                ]
+              }
+            },
+            "door": {
+              "mount": "/orca/",
+              "page": "/orca/web-index.html"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

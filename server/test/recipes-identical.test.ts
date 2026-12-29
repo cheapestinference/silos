@@ -36,8 +36,8 @@ describe('recipes: one source', () => {
       }
     })
   }
-  it('product.md quotes both blocks', () => {
-    const doc = read('docs/product.md')
+  it('the product document quotes both blocks (docs/product/tasks.md)', () => {
+    const doc = read('docs/product/tasks.md')
     expect(doc).toContain(recipeText('claim'))
     expect(doc).toContain(recipeText('release'))
   })

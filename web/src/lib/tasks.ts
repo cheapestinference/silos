@@ -18,6 +18,7 @@ import { basename, type TasksQuery } from './routes'
 import { isClosedPlanPath, isFinished, planProgress as statesProgress, type PlanStatus } from './team-plan'
 import type { ActiveFilter, FacetExtractor } from './facets'
 import type { AgentView, ClosedPlanEntry, SessionTaskLine, SessionView, SiloRecordRow, SiloStalledCause, SiloTaskFlow, SiloTaskTurn } from './types'
+import { agentNameIn, knownAgentName } from './agent-name'
 
 const STATES: readonly PlanStatus[] = ['pending', 'in_progress', 'in_review', 'blocked', 'done', 'cancelled']
 
@@ -40,8 +41,8 @@ export interface TaskNote {
 // by its name, an unsigned one «An agent», any other signature as signed
 export function noteAuthorWords(n: Pick<TaskNote, 'by' | 'fromOwner'>, agents: readonly Pick<AgentView, 'id' | 'name'>[]): string {
   if (n.fromOwner) return 'You'
-  const agent = agents.find((a) => a.id === n.by)
-  if (agent) return agent.name
+  const agent = knownAgentName(agents, n.by)
+  if (agent !== undefined) return agent
   if (n.by === 'agent' || n.by === '') return 'An agent'
   return `Signed «${n.by}»`
 }
@@ -548,7 +549,7 @@ export interface DropWarnings {
   liveWords: string | null
 }
 export function dropWarnings(t: TaskView, all: readonly TaskView[], agents: readonly AgentView[], now: number): DropWarnings {
-  const nameOf = (id: string): string | undefined => agents.find((a) => a.id === id)?.name
+  const nameOf = (id: string): string | undefined => knownAgentName(agents, id)
   const lines: string[] = []
   const hangs = dropHangs(t, all, nameOf)
   if (hangs) lines.push(hangs.words)
@@ -599,7 +600,7 @@ export function chainFacts(agents: readonly AgentView[], now: number): ChainFact
   return {
     agentIds: new Set(agents.map((a) => a.id)),
     isLive: (t) => isLiveTask(t, agents, now),
-    nameOf: (id) => agents.find((a) => a.id === id)?.name ?? id,
+    nameOf: (id) => agentNameIn(agents, id),
   }
 }
 
@@ -884,7 +885,7 @@ export const NO_PLAN_FACET = '__no-plan__'
 
 export function taskFacets(agents: readonly AgentView[]): FacetExtractor<TaskView>[] {
   const ids = new Set(agents.map((a) => a.id))
-  const nameOf = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   return [
     {
       id: 'project',

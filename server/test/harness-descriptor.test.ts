@@ -125,11 +125,18 @@ describe('GET /api/harnesses', () => {
     expect(body.harnesses.map((h) => h.id)).toEqual(registeredHarnesses().map((h) => h.id))
     expect(body).toEqual({ harnesses: describeHarnesses() })
     const [cc, oc] = body.harnesses
-    expect(cc).toMatchObject({ label: 'Claude Code', default: true, modeSwitch: true, providerKinds: ['claude-account', 'anthropic-compatible'] })
+    expect(cc).toMatchObject({
+      label: 'Claude Code',
+      default: true,
+      modeSwitch: true,
+      console: true,
+      providerKinds: ['claude-account', 'anthropic-compatible'],
+    })
     expect(oc).toMatchObject({
       label: 'OpenCode',
       default: false,
       modeSwitch: true,
+      console: true,
       providerKinds: ['anthropic-compatible', 'harness-provider', 'harness-native'],
     })
   })
@@ -159,6 +166,7 @@ describe('GET /api/harnesses', () => {
       caps: fakeEngine.caps,
       providerKinds: ['anthropic-compatible', 'harness-native'],
       modeSwitch: true,
+      console: false,
       ui: fakeEngine.ui,
     })
     const seed = JSON.parse(readFileSync(new URL('../../web/src/lib/harnesses.seed.json', import.meta.url), 'utf8')) as { harnesses: HarnessDescriptor[] }

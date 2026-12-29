@@ -9,6 +9,7 @@ import { normalizeStoredMission, parseMission, sameMission, type Mission } from 
 import { defaultHeartbeat, exemptToday, heartbeatOf, localYmd, storedProactive, type Control, type Cut, type Heartbeat, type Proactive } from './control.js'
 import { endPass } from './pass.js'
 import { ControlError } from './control.js'
+import { freeSlug, slugRefusal } from './slug.js'
 import {
   auditProjectFolders,
   checkProjectFolder,
@@ -24,6 +25,13 @@ import {
 
 export const MASTER_ID = 'master'
 const SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/
+const ID_MAX = 32
+// words that already mean someone or something else where an agent's id goes:
+// context/shared, the owner of a task or a message, a nameless sender
+const NOT_AN_ID: ReadonlySet<string> = new Set(['shared', 'owner', 'peer'])
+
+/** What makes two display names the same: case and spacing don't count. */
+export const nameKey = (name: string): string => name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase()
 // Every agent falls back to these (see Agent.framework/provider in types.ts):
 // the fallback harness (Claude Code) and its default provider. A function, not
 // a const: the registry is filled after this module is evaluated.
@@ -319,6 +327,39 @@ export class AgentRegistry {
     return this.agents.find((a) => a.id === id) ?? null
   }
 
+  /** The id a new agent called `name` gets: its slug, made unique among
+   *  every agent there is or was (archived included) and never empty. A name
+   *  that leaves only a stub has none: 400 with idRefusal's reason. */
+  freeId(name: string): string {
+    const why = this.idRefusal(name)
+    if (why !== null) throw new ControlError(400, why)
+    return freeSlug(name, { max: ID_MAX, fallback: 'agent', taken: (id) => NOT_AN_ID.has(id) || this.get(id) !== null })
+  }
+
+  /** Why `name` gives no id (slug.ts slugRefusal), or null. Asked only where
+   *  an id is made from it: a rename keeps the id, so it takes any name. */
+  idRefusal(name: string): string | null {
+    return slugRefusal(name, 'agent')
+  }
+
+  /** The ONE display-name rule: no two agents in play share a name. Why
+   *  `name` can't be `selfId`'s (none = a new agent), or null. An archived
+   *  agent holds no name — bringing it back is judged here again. */
+  nameRefusal(name: string, selfId?: string): string | null {
+    const key = nameKey(name)
+    const holder = this.agents.find((a) => !a.archived && a.id !== selfId && nameKey(a.name) === key)
+    if (!holder) return null
+    return selfId !== undefined && this.get(selfId)?.archived
+      ? `an agent called ${holder.name} exists — rename that one first, then bring this one back`
+      : `an agent called ${name.trim()} exists — pick another name`
+  }
+
+  /** Throws nameRefusal's reason (409). */
+  claimName(name: string, selfId?: string): void {
+    const why = this.nameRefusal(name, selfId)
+    if (why !== null) throw new ControlError(409, why)
+  }
+
   // Cross-session link: third-voice sender → known (non-archived) agent id,
   // or null. See resolveSenderAgentId for the full rule.
   resolveSender(from: unknown): string | null {
@@ -348,7 +389,8 @@ export class AgentRegistry {
   }): Agent {
     if (!SLUG.test(input.id)) throw new Error('invalid id (lowercase/digits/hyphens slug, max 32)')
     if (this.get(input.id)) throw new Error('duplicate id')
-    if (!input.name?.trim()) throw new Error('name required')
+    if (typeof input.name !== 'string' || !input.name.trim()) throw new Error('name required')
+    this.claimName(input.name)
     if (!input.folder?.startsWith('/')) throw new Error('folder must be an absolute path')
     validateOptionalFields(input)
     const asked = input.folders === undefined ? [] : normalizeFolders(input.folders, input.folder)
@@ -399,10 +441,15 @@ export class AgentRegistry {
     if (patch.folder !== undefined && id !== MASTER_ID && (patch.folder === null || !patch.folder.startsWith('/'))) {
       throw new Error('folder must be an absolute path')
     }
-    if (patch.name !== undefined && !patch.name?.trim()) throw new Error('name required')
+    if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) throw new Error('name required')
     if (patch.archived !== undefined && typeof patch.archived !== 'boolean') {
       throw new Error('archived must be a boolean')
     }
+    // its name, judged when it changes or comes back into play (a save that
+    // leaves it as it is always passes)
+    const name = patch.name?.trim() ?? a.name
+    const inPlay = !(patch.archived ?? a.archived)
+    if (inPlay && (a.archived || nameKey(name) !== nameKey(a.name))) this.claimName(name, id)
     validateOptionalFields(patch)
     if (patch.trustProposals !== undefined && typeof patch.trustProposals !== 'boolean') throw new Error('trustProposals must be true or false')
     const mission: Mission | null | undefined = patch.mission === undefined ? undefined : parseMission(patch.mission)
@@ -424,7 +471,7 @@ export class AgentRegistry {
       }
     }
     const { mission: _mission, heartbeat: hbPatch, ownExemptDay, cut, proactive, trustProposals, ...rest } = patch
-    Object.assign(a, rest, { id: a.id, ...(id === MASTER_ID ? { folder: null } : folder !== undefined ? { folder } : {}) })
+    Object.assign(a, rest, { id: a.id, name, ...(id === MASTER_ID ? { folder: null } : folder !== undefined ? { folder } : {}) })
     if (hbPatch !== undefined) a.heartbeat = heartbeatOf({ id: a.id, heartbeat: { ...heartbeatOf(a), ...hbPatch } })
     const knob = <K extends 'ownExemptDay' | 'cut' | 'proactive'>(k: K, v: Agent[K] | null | undefined): void => {
       if (v === undefined) return
@@ -514,5 +561,16 @@ export class AgentRegistry {
     // who wakes and who can start change with the agents (pass.ts)
     endPass()
     atomicWriteJson(this.file, { agents: this.agents })
+    for (const fn of this.changeListeners) fn()
+  }
+
+  private changeListeners = new Set<() => void>()
+  /** Told, at once, after every write of the roster, whoever made it.
+   *  Returns the way to stop hearing. */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn)
+    return () => {
+      this.changeListeners.delete(fn)
+    }
   }
 }

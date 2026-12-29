@@ -37,7 +37,9 @@ import { useHarness } from '../lib/harnesses'
 import { ContextColumn, useRunsOn } from './ContextColumn'
 import { KnowsDrawer } from './knows/KnowsDrawer'
 import { ProviderPanel } from './ProviderPanel'
-import { KnowsSheet, isLgViewport } from './knows/KnowsSheet'
+import { KnowsSheet } from './knows/KnowsSheet'
+import { WaitingDock } from './WaitingDock'
+import { useMinWidth } from '../hooks/useMinWidth'
 import type { Tab } from '../store'
 import { AgentTab } from './agent/AgentTab'
 import { ANYWHERE_ROLE } from './agent/WhoCard'
@@ -51,6 +53,7 @@ import { taskPage } from '../lib/tasks'
 import { NewIcon } from '../lib/icons'
 import type { AgentView, BranchState } from '../lib/types'
 import { missionLine } from '../lib/mission'
+import { agentNameIn } from '../lib/agent-name'
 
 // ---------------------------------------------------------------------------
 // AgentHeader — AGENT DOSSIER ONLY (no open conversation): a large seal +
@@ -76,6 +79,8 @@ function startConsoleWith(agentId: string): void {
 }
 
 function AgentHeader({ agent }: { agent: AgentView }) {
+  // a chat-only engine (descriptor `console`) offers no console to start
+  const engineConsole = useHarness(agent.framework).console
   const detail = useStore((s) => s.detail)
   const chosenProject = useStore((s) => s.chosenProject)
   const nowTick = useStore((s) => s.nowTick)
@@ -132,7 +137,7 @@ function AgentHeader({ agent }: { agent: AgentView }) {
                 )
               }
               title={`Back to “${fromTitle}”`}
-              className="flex min-w-0 items-center gap-0.5 hover:text-terracotta"
+              className="flex min-w-0 items-center gap-0.5 hover:text-terracotta-strong"
             >
               <ChevronLeft size={13} aria-hidden="true" className="shrink-0" />
               <span className="max-w-[18rem] truncate">{fromTitle}</span>
@@ -158,7 +163,7 @@ function AgentHeader({ agent }: { agent: AgentView }) {
             <Fact>{conversationsAndRuns(countsOf(agent))}</Fact>
             {fallbackBadge(agent) ? (
               <Fact bare>
-                <span className="shrink-0 rounded-full bg-terracotta-soft px-2 py-0.5 text-[11px] text-terracotta">{fallbackBadge(agent)}</span>
+                <span className="shrink-0 rounded-full bg-terracotta-soft px-2 py-0.5 text-[11px] text-terracotta-strong">{fallbackBadge(agent)}</span>
               </Fact>
             ) : null}
           </>
@@ -175,7 +180,7 @@ function AgentHeader({ agent }: { agent: AgentView }) {
                 <span className="hidden sm:inline">Give it a task</span>
               </HeaderButton>
             ) : null}
-            {agent.folder ? (
+            {agent.folder && engineConsole ? (
               <HeaderButton onClick={() => startConsoleWith(agent.id)} label="New console">
                 <SquareTerminal size={15} aria-hidden="true" className="sm:hidden" />
                 <span className="hidden sm:inline">New console</span>
@@ -249,7 +254,7 @@ function ContinuesFrom() {
         type="button"
         onClick={() => void useStore.getState().openSession(parent.folder, parent.id, { exact: true })}
         title={`Read “${parent.title}”`}
-        className="min-w-0 truncate rounded px-0.5 text-ink hover:text-terracotta"
+        className="min-w-0 truncate rounded px-0.5 text-ink hover:text-terracotta-strong"
       >
         “{parent.title}”
       </button>
@@ -285,7 +290,7 @@ function BranchStateMark({ state }: { state: BranchState }) {
           ? `Everything on ${state.branch} is in ${state.base} — open System › Worktrees`
           : `${state.branch} holds work ${state.base} does not have — open System › Worktrees`
       }
-      className={`shrink-0 rounded-sm tabular-nums hover:text-terracotta ${state.merged ? '' : 'text-ink-2'}`}
+      className={`shrink-0 rounded-sm tabular-nums hover:text-terracotta-strong ${state.merged ? '' : 'text-ink-2'}`}
     >
       <span aria-hidden="true" className="px-1.5 text-ink-3/70">
         ·
@@ -306,7 +311,7 @@ function OpenedForMessage() {
   const agents = useStore((s) => s.agents)
   const origin = known?.origin?.kind === 'message' ? known.origin : null
   if (!origin) return null
-  const sender = origin.from === 'owner' ? 'your' : `${agents.find((a) => a.id === origin.from)?.name ?? origin.from}'s`
+  const sender = origin.from === 'owner' ? 'your' : `${agentNameIn(agents, origin.from)}'s`
   return (
     // a phone reads it as a sentence on up to two lines (the gist is the
     // point of it — cut to a quote mark it said nothing); desktop keeps one
@@ -317,7 +322,7 @@ function OpenedForMessage() {
         type="button"
         onClick={() => useStore.getState().openDossier('inbox')}
         title="Open it in the agent's inbox"
-        className="rounded px-0.5 text-left text-ink-2 underline decoration-line decoration-dotted underline-offset-2 hover:text-terracotta hover:decoration-terracotta max-md:inline md:min-w-0 md:truncate"
+        className="rounded px-0.5 text-left text-ink-2 underline decoration-line decoration-dotted underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta max-md:inline md:min-w-0 md:truncate"
       >
         “{origin.gist}”
       </button>
@@ -334,7 +339,11 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
   const meta = detail?.meta ?? null
   // can a STARTED conversation switch console ⇄ chat on this engine?
   // (descriptor modeSwitch — both engines; read only with meta)
-  const modeSwitch = useHarness(meta?.harness).modeSwitch
+  const engine = useHarness(meta?.harness ?? agent?.framework)
+  const modeSwitch = engine.modeSwitch
+  // …and never on a chat-only engine (descriptor `console`): no console to switch to
+  const switchable = engine.console && (!meta || meta.native === false || modeSwitch)
+  const wide = useMinWidth('md')
   // naming at birth: while the conversation is NEW (no meta yet), the same
   // click-to-edit gesture edits the draft name — it travels as `title` on
   // the first send and lands as the manual rename at chat-init.
@@ -419,7 +428,7 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
         onClick={() => useStore.getState().openDossier('inbox')}
         aria-label={`${newMessages} new ${newMessages === 1 ? 'message' : 'messages'} for ${name}`}
         title={`${newMessages} new ${newMessages === 1 ? 'message' : 'messages'} for ${name}`}
-        className={`-my-2 flex items-center gap-1 rounded-sm py-2 font-mono text-[10.5px] text-terracotta hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta ${rowOpen ? 'md:hidden' : ''}`}
+        className={`-my-2 flex items-center gap-1 rounded-sm py-2 font-mono text-[10.5px] text-terracotta-strong hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta ${rowOpen ? 'md:hidden' : ''}`}
       >
         <Mail size={11} aria-hidden="true" className="shrink-0" />
         <span>
@@ -451,9 +460,9 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
       disabled={!meta && !newChatOpen}
       className={`block max-w-full text-left disabled:cursor-default md:truncate ${meta || newChatOpen ? 'hover:opacity-80' : ''}`}
     >
-      {/* a phone: two lines of it, then the ellipsis (a button is one
+      {/* a phone: three lines of it, then the ellipsis (a button is one
           atomic box — the clamp lives on its text) */}
-      <span className="max-md:line-clamp-2">{title}</span>
+      <span className="max-md:line-clamp-3">{title}</span>
     </button>
   )
 
@@ -489,8 +498,6 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
       // no seal on the title: the agent's seal lives in its pill above — the
       // title line is the conversation's alone
       title={titleNode}
-      // a phone holds a dozen letters of it on one line: two lines there
-      wrapTitle="phone"
       // on a phone the role stays on the agent's page (the crumb above is
       // its door). WHERE it lives — project, agent, branch and whether its
       // work landed — is the place line above the title; under the title is
@@ -505,7 +512,7 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
                   data-testid="conversation-runs-own"
                   onClick={() => useStore.getState().openProviderPanel(null)}
                   title={`This conversation runs on ${runsOwn.runsOn} — not ${name}’s default`}
-                  className="hover:text-terracotta"
+                  className="hover:text-terracotta-strong"
                 >
                   on {runsOwn.runsOn.split(' · ')[0]} here
                 </button>
@@ -532,17 +539,13 @@ function ConversationHeader({ agent, extra }: { agent: AgentView; extra?: ReactN
       // promise a switch that cannot happen — hidden. A
       // mode-switch engine (OpenCode: the TUI and `opencode run --session
       // <id>` write the SAME session) keeps it once started; the server hands
-      // the session over. On a phone a started session's selector would crush
-      // the title, and an xterm is no place for a thumb: desktop only then.
+      // the session over. On a phone it would crush the title: there it
+      // rides the crumb row's right, in two words — reachable all the same
+      // (a plan is approved in the console, whatever the screen).
+      aside={switchable && !wide ? <ModeSelector inBand compact /> : undefined}
       actions={
         <>
-          {!meta ? (
-            <ModeSelector inBand />
-          ) : meta.native === false || modeSwitch ? (
-            <div className="hidden md:block">
-              <ModeSelector inBand />
-            </div>
-          ) : null}
+          {switchable && wide ? <ModeSelector inBand /> : null}
           {extra}
         </>
       }
@@ -578,7 +581,10 @@ function ConversationView({ agent }: { agent: AgentView }) {
   useEffect(() => {
     if (knowsDrawerOpen) setSheetOpen(false)
   }, [knowsDrawerOpen])
-  const showSheet = sheetOpen && !knowsDrawerOpen
+  const lg = useMinWidth('lg')
+  const showSheet = sheetOpen && !knowsDrawerOpen && !lg
+  // the column and the dock are one place at two widths: never both
+  const columnShown = contextOpen && lg
 
   // the "Context" pill — ALWAYS in the DOM, but lg:hidden while contextOpen
   // is true (the real column takes over there) — below lg it stays visible
@@ -588,14 +594,16 @@ function ConversationView({ agent }: { agent: AgentView }) {
   const contextPill = (
     <button
       type="button"
-      onClick={() => (isLgViewport() ? toggleContext() : setSheetOpen(true))}
+      onClick={() => (lg ? toggleContext() : setSheetOpen(true))}
       aria-label="context tab"
-      className={`ml-1 flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-canvas/60 hover:text-ink ${
+      className={`ml-1 flex shrink-0 items-center gap-1 rounded-lg px-2.5 max-md:-ml-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-canvas/60 hover:text-ink ${
         contextOpen ? 'lg:hidden' : ''
       }`}
     >
       Context
-      {detail?.context?.pending ? <span aria-hidden="true">⚑</span> : null}
+      {/* the question itself is on screen below lg (WaitingDock): no flag
+          sending you into a sheet that does not hold it */}
+      {lg && detail?.context?.pending ? <span aria-hidden="true">⚑</span> : null}
       {detail?.context?.plan ? (
         <span className="font-mono text-[11px]">
           {detail.context.plan.done}/{detail.context.plan.total}
@@ -609,14 +617,14 @@ function ConversationView({ agent }: { agent: AgentView }) {
       <ConversationHeader agent={agent} extra={contextPill} />
       <div className="flex flex-1 overflow-hidden">
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          <Chat modeSelector={false} />
+          <Chat modeSelector={false} dock={columnShown ? null : <WaitingDock agent={agent} />} />
           {/* anchored to this container's right edge = the context
               column's edge; over the transcript's edge only, never a full cover */}
           <KnowsDrawer agent={agent} />
           <ProviderPanel agent={agent} />
           {showSheet ? <KnowsSheet agent={agent} onClose={() => setSheetOpen(false)} /> : null}
         </div>
-        {contextOpen ? <ContextColumn agent={agent} /> : null}
+        {columnShown ? <ContextColumn agent={agent} /> : null}
       </div>
     </div>
   )
@@ -652,10 +660,10 @@ function UnknownAgent({ id }: { id: string }) {
         <h1 className="break-all font-display text-[21px] leading-snug text-ink">No agent «{id}» here</h1>
         <p className="font-mono text-[11px] text-ink-3">Archived or removed — nothing runs as it, and nothing opens here.</p>
         <div className="mt-2 flex flex-wrap gap-4 font-mono text-[11px] text-ink-2">
-          <button type="button" onClick={() => changePage(null)} className="hover:text-terracotta">
+          <button type="button" onClick={() => changePage(null)} className="hover:text-terracotta-strong">
             Back to Home ›
           </button>
-          <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'archived' })} className="hover:text-terracotta">
+          <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'archived' })} className="hover:text-terracotta-strong">
             Archived agents in Settings ›
           </button>
         </div>

@@ -369,27 +369,35 @@ export function taskSnapshots(
 // not build — each left out of its plan's tasks with a remark «tasks[i] is
 // not read: <why>» (reader.ts buildChildren) — per plan, with the id the
 // file gives it (null when its entry names none) and the reader's own why.
-// Read, never repaired: the reader keeps deciding what it accepts.
+// Read, never repaired: the reader keeps deciding what it accepts. `twice`: its
+// id is on several entries of the file (reader.ts repeatedIds) — the why then
+// starts with the file's name, since the file is where it is fixed. `closed`:
+// the file is under plans/closed/ (plans-closed.ts unreadable). `whole`: the
+// file itself can't be read, and why — no task of it is known.
 export interface UnreadablePlanTasks {
   key: string
   id: string
   title: string
   folder: string | null
   file: string
-  tasks: Array<{ id: string | null; reason: string }>
+  closed?: true
+  whole?: string
+  tasks: Array<{ id: string | null; reason: string; twice?: true }>
 }
 const NOT_READ = /^tasks\[(\d+)\] is not read: (.*)$/s
-export function unreadableTasksOf(reading: SiloReading): UnreadablePlanTasks[] {
+export function unreadableTasksOf(reading: Pick<SiloReading, 'records'> & Partial<Pick<SiloReading, 'unreadable'>>): UnreadablePlanTasks[] {
   const out: UnreadablePlanTasks[] = []
   for (const r of reading.records) {
     if (r.kind !== 'plan') continue
     const raw = isObj(r.raw) && Array.isArray(r.raw.tasks) ? r.raw.tasks : []
-    const tasks: Array<{ id: string | null; reason: string }> = []
+    const tasks: UnreadablePlanTasks['tasks'] = []
     for (const m of r.remarks) {
       const hit = NOT_READ.exec(m)
       if (!hit) continue
       const item = raw[Number(hit[1])]
-      tasks.push({ id: isObj(item) && isStr(item.id) && item.id !== '' ? item.id : null, reason: hit[2]! })
+      const id = isObj(item) && isStr(item.id) && item.id !== '' ? item.id : null
+      const twice = id !== null && raw.filter((x) => isObj(x) && x.id === id).length > 1
+      tasks.push({ id, reason: twice ? `${r.rel}: ${hit[2]!}` : hit[2]!, ...(twice ? { twice: true as const } : {}) })
     }
     if (tasks.length === 0) continue
     out.push({
@@ -399,6 +407,19 @@ export function unreadableTasksOf(reading: SiloReading): UnreadablePlanTasks[] {
       folder: r.location.startsWith('folder:') ? r.location.slice('folder:'.length) : null,
       file: r.file,
       tasks,
+    })
+  }
+  for (const u of reading.unreadable ?? []) {
+    if (u.kind !== 'plan') continue
+    const id = u.id ?? u.rel
+    out.push({
+      key: `${u.location}/${id}`,
+      id,
+      title: u.rel,
+      folder: u.location.startsWith('folder:') ? u.location.slice('folder:'.length) : null,
+      file: u.file,
+      whole: u.reason,
+      tasks: [],
     })
   }
   return out
@@ -583,7 +604,8 @@ export class TaskModeEngine {
     return this.snapshots(now)
   }
 
-  // (A1.8) the tasks the plans' files hold that the reader could not build
+  // (A1.8) the tasks the plans' files hold that the reader could not build,
+  // and the files it could not read at all
   unreadableTasks(): UnreadablePlanTasks[] {
     const p = this.d.plans()
     return p ? unreadableTasksOf(p.reading) : []
@@ -1307,6 +1329,7 @@ export class TaskModeEngine {
         .finally(() => {
           this.live.delete(tid)
         })
+        .catch((err: unknown) => console.warn('task mode: closing a wake failed —', err instanceof Error ? err.message : err))
     } catch (err) {
       slot?.release()
       for (const id of ids) this.handing.delete(id)
@@ -1726,9 +1749,13 @@ export class TaskModeEngine {
     turnId = turn.turnId
     this.live.set(turnId, { agent: t.owner, task: t.key, sessionId: conv?.sessionId ?? null })
     endPass() // its turn is on the way now (wakeOnTheWay): read the flows again
-    void turn.done.finally(() => {
-      this.live.delete(turnId)
-    })
+    void turn.done
+      .finally(() => {
+        this.live.delete(turnId)
+      })
+      .catch(() => {
+        /* said to whoever awaits turn.done */
+      })
     if (conv) announced!({ sessionId: conv.sessionId })
     const { sessionId } = await Promise.race([first, turn.done.then(() => ({ sessionId: conv?.sessionId ?? '' }))])
     if (sessionId === '') return { ok: false, code: 502, reason: 'the turn ended without a session — the engine said nothing' }

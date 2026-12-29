@@ -36,7 +36,7 @@ async function openPeersSession(page: Page): Promise<void> {
       /* ignore */
     }
   })
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page
     .getByRole('button', { name: agentRow('Peers') })

@@ -12,7 +12,7 @@ const q = `file=${encodeURIComponent(F)}`
 describe('?file= rides any page', () => {
   const places = [
     '/',
-    '/?sheet=needs-you',
+    '/console?sheet=needs-you',
     '/tasks',
     '/tasks?view=open&plan=folder%3Ax%2Fy',
     '/task/p/t1',

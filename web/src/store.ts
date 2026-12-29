@@ -35,7 +35,7 @@ export type {
   FilesPart,
   QueueItem,
 } from './store/types'
-export { sessionViewOf, draftKeyOf, turnOnScreen } from './store/selectors'
+export { sessionViewOf, draftKeyOf, viewKeyOf, turnInView, queuedHere, execOutHere, turnOnScreen } from './store/selectors'
 export { TERMINAL_HEIGHT_DEFAULT, TERMINAL_HEIGHT_MIN, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MIN, TERMINAL_FONT_MAX } from './store/helpers'
 
 export const useStore = create<State>()((rawSet, get, store) => {

@@ -1,0 +1,7 @@
+{
+  "name": "silos.public-host",
+  "version": "0.1.0",
+  "title": "Public host name",
+  "description": "Lets this Roam answer on the host name its platform gives it.",
+  "icon": "public"
+}

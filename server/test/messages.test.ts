@@ -6,7 +6,17 @@ import { describe, expect, it, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, statSync, existsSync, writeFileSync, readFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MessageStore, MESSAGE_KEEP_MS, MESSAGES_DIR, parseMessage, replyToIsValid, validateMessageFile } from '../src/messages.js'
+import {
+  MessageStore,
+  MessageTooLong,
+  TransitionRefused,
+  MESSAGE_KEEP_MS,
+  MESSAGE_MAX_BYTES,
+  MESSAGES_DIR,
+  parseMessage,
+  replyToIsValid,
+  validateMessageFile,
+} from '../src/messages.js'
 import { MessageReads } from '../src/message-reads.js'
 import { LiveTurns } from '../src/live-turns.js'
 import { Seals } from '../src/seals.js'
@@ -97,6 +107,156 @@ describe('MessageStore', () => {
   })
 })
 
+// one limit: what a send accepts, the next boot loads — answered too
+describe('the size of a message', () => {
+  it('the largest send accepted survives its longest answer and a reload, whatever its characters; one byte class over is refused and leaves nothing', () => {
+    for (const ch of ['x', 'ñ', '\u0001']) {
+      const { data, store } = mk()
+      const per = Buffer.byteLength(JSON.stringify(ch)) - 2
+      let n = Math.floor(MESSAGE_MAX_BYTES / per)
+      let m: ReturnType<typeof store.send> | null = null
+      while (m === null) {
+        try {
+          m = store.send({ from: 'builder', to: 'finance', text: ch.repeat(n) })
+        } catch (err) {
+          expect(err).toBeInstanceOf(MessageTooLong)
+          n -= Math.ceil(1024 / per)
+        }
+      }
+      expect(store.list('finance')).toHaveLength(1)
+      store.setState('finance', m.id, 'answered', '\u0001'.repeat(1000))
+      expect(new MessageStore(data).get('finance', m.id)?.state).toBe('answered')
+    }
+  })
+
+  it('a file the loader skips is named in the log, never its content; Keep the edit refuses what the loader would skip', () => {
+    const { data } = mk()
+    mkdirSync(join(data, MESSAGES_DIR, 'finance'), { recursive: true })
+    const big = JSON.stringify({
+      id: 'big-123456',
+      from: 'builder',
+      to: 'finance',
+      at: '2026-11-01T00:00:00.000Z',
+      text: 'secret '.repeat(50_000),
+      state: 'new',
+    })
+    writeFileSync(fileOf(data, 'finance', 'big-123456'), big)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(new MessageStore(data).list('finance')).toEqual([])
+      const said = warn.mock.calls.flat().join('\n')
+      expect(said).toContain('big-123456.json')
+      expect(said).not.toContain('secret')
+    } finally {
+      warn.mockRestore()
+    }
+    expect(validateMessageFile(Buffer.from(big), `${MESSAGES_DIR}/finance/big-123456.json`)).not.toBeNull()
+  })
+})
+
+describe('the transitions of a message', () => {
+  const states = ['new', 'read', 'answered', 'needs_owner'] as const
+  const reach = (store: MessageStore, to: (typeof states)[number]): string => {
+    const m = store.send({ from: 'builder', to: 'finance', text: 'q' })
+    if (to !== 'new') store.setState('finance', m.id, to, to === 'answered' ? 'done' : undefined)
+    return m.id
+  }
+  const allowed = {
+    finance: [
+      'new>read',
+      'new>answered',
+      'new>needs_owner',
+      'read>read',
+      'read>answered',
+      'read>needs_owner',
+      'answered>answered',
+      'needs_owner>answered',
+      'needs_owner>needs_owner',
+    ],
+    owner: [
+      'new>read',
+      'new>answered',
+      'new>needs_owner',
+      'read>read',
+      'read>answered',
+      'read>needs_owner',
+      'answered>answered',
+      'needs_owner>read',
+      'needs_owner>answered',
+      'needs_owner>needs_owner',
+    ],
+  }
+  it.each(['finance', 'owner'] as const)('every pair, by %s: the allowed ones move, the rest are refused naming the current state and change nothing', (by) => {
+    const { store } = mk()
+    const got: string[] = []
+    for (const from of states)
+      for (const to of states) {
+        const id = reach(store, from)
+        try {
+          store.setState('finance', id, to, to === 'answered' ? 'words' : undefined, by)
+          got.push(`${from}>${to}`)
+        } catch (err) {
+          expect(err).toBeInstanceOf(TransitionRefused)
+          expect((err as Error).message).toContain(`is ${from} `)
+          expect(store.get('finance', id)?.state).toBe(from)
+        }
+      }
+    expect(got.sort()).toEqual([...allowed[by]].sort())
+  })
+
+  it('an agent closes what waits on the owner only with words', () => {
+    const { store } = mk()
+    const id = reach(store, 'needs_owner')
+    expect(() => store.setState('finance', id, 'answered')).toThrow(TransitionRefused)
+    expect(store.setState('finance', id, 'answered', undefined, 'owner')?.state).toBe('answered')
+  })
+})
+
+describe('the outcome is told to who waits for it', () => {
+  it('an answer: to the sender only, once, across a reload; replaced: told again, and a stale key marks nothing', () => {
+    const { data, store } = mk()
+    const m = store.send({ from: 'builder', to: 'finance', text: 'paid?' })
+    store.setState('finance', m.id, 'read')
+    expect(store.answersFor('builder')).toEqual([])
+    store.setState('finance', m.id, 'answered', 'on Monday')
+    const [first] = new MessageStore(data).answersFor('builder')
+    expect(first).toMatchObject({ id: m.id, by: 'finance', to: 'finance', answer: 'on Monday', mine: true })
+    expect(store.answersFor('finance')).toEqual([])
+    store.setState('finance', m.id, 'answered', 'today')
+    expect(store.markAnswersSeen('builder', [first!.key])).toEqual([])
+    const [second] = store.answersFor('builder')
+    expect(second!.answer).toBe('today')
+    expect(store.markAnswersSeen('finance', [second!.key])).toEqual([])
+    expect(store.markAnswersSeen('builder', [second!.key])).toEqual([second!.key])
+    store.setState('finance', m.id, 'answered', 'today')
+    expect(new MessageStore(data).answersFor('builder')).toEqual([])
+  })
+
+  it('what the owner settles of a hand-over (Answered or Seen): to the sender and to the agent that handed it over, each on its own', () => {
+    for (const state of ['answered', 'read'] as const) {
+      const { store } = mk()
+      const m = store.send({ from: 'builder', to: 'finance', text: 'sign?' })
+      store.setState('finance', m.id, 'needs_owner', 'a note to the owner')
+      store.setState('finance', m.id, state, undefined, 'owner')
+      const [toSender] = store.answersFor('builder')
+      expect(toSender).toMatchObject({ by: 'owner', state, mine: true })
+      // the recipient's note is not the owner's answer
+      expect(toSender).not.toHaveProperty('answer')
+      store.markAnswersSeen('builder', [toSender!.key])
+      expect(store.answersFor('builder')).toEqual([])
+      expect(store.answersFor('finance')).toMatchObject([{ id: m.id, by: 'owner', state, mine: false }])
+    }
+  })
+
+  it("senders with no inbox (the owner, Silos, the owner's desk) and an agent's own message to itself leave nothing to tell", () => {
+    const { store } = mk()
+    for (const from of ['owner', 'Silos', 'master', 'finance']) {
+      const m = store.send({ from, to: 'finance', text: 'q' })
+      expect(store.setState('finance', m.id, 'answered', 'done')).not.toHaveProperty('outcome')
+    }
+  })
+})
+
 describe('MessageStore.prune', () => {
   const DAY = 24 * 3600_000
   const age = (data: string, to: string, id: string, ms: number, now: number) => {
@@ -117,7 +277,13 @@ describe('MessageStore.prune', () => {
     store.setState('finance', oldAnswered.id, 'answered')
     store.setState('finance', oldOwner.id, 'needs_owner')
     store.setState('finance', freshRead.id, 'read')
-    for (const m of [oldRead, oldAnswered, oldNew, oldOwner]) age(data, 'finance', m.id, 31 * DAY, now)
+    const untold = store.send({ from: 'builder', to: 'finance', text: 'old, its answer not told yet' })
+    store.setState('finance', untold.id, 'answered')
+    store.markAnswersSeen(
+      'writer',
+      store.answersFor('writer').map((a) => a.key),
+    )
+    for (const m of [untold, oldRead, oldAnswered, oldNew, oldOwner]) age(data, 'finance', m.id, 31 * DAY, now)
     age(data, 'finance', freshRead.id, DAY, now)
     expect(store.prune(now)).toEqual({ removed: 2 })
     expect(
@@ -125,7 +291,7 @@ describe('MessageStore.prune', () => {
         .list('finance')
         .map((m) => m.id)
         .sort(),
-    ).toEqual([oldNew.id, oldOwner.id, freshRead.id].sort())
+    ).toEqual([untold.id, oldNew.id, oldOwner.id, freshRead.id].sort())
     expect(existsSync(fileOf(data, 'finance', oldRead.id))).toBe(false)
   })
 })
@@ -205,6 +371,33 @@ describe('MessageReads — read is marked by the class of the turn served', () =
     expect(reads.served('finance', [m.id], { turn: turns.mintConsole('writer', 'k2') })).toBe('none')
     expect(reads.served('finance', [m.id], { turn: 'f'.repeat(32) })).toBe('none')
     expect(store.get('finance', m.id)?.state).toBe('new')
+  })
+
+  it('only what was delivered whole is marked — composed inbox and packet; the cut and the unlisted stay, the answers follow the same rule', () => {
+    const { store, turns, reads, m } = setup()
+    const long = store.send({ from: 'builder', to: 'finance', text: 'x'.repeat(141) })
+    const rest = Array.from({ length: 5 }, (_, i) => store.send({ from: 'builder', to: 'finance', text: `n${i}` }))
+    const asked = store.send({ from: 'finance', to: 'builder', text: 'paid?' })
+    store.setState('builder', asked.id, 'answered', 'yes')
+    const told = store.send({ from: 'finance', to: 'writer', text: 'why?' })
+    store.setState('writer', told.id, 'answered', 'y'.repeat(401))
+    reads.inboxFor('finance', 'attended')
+    expect(store.get('finance', m.id)?.state).toBe('read')
+    // seven unread, five listed: the long one was cut, the last two not listed
+    expect(store.list('finance', 'new').map((x) => x.id)).toEqual([long.id, rest[3]!.id, rest[4]!.id])
+    expect(store.answersFor('finance').map((a) => a.id)).toEqual([told.id])
+    const cut = store.answersFor('finance')[0]!
+    const beat = turns.mintTurn({
+      agentId: 'finance',
+      turnId: 'h1',
+      turn: { class: 'heartbeat', kind: 'look', packetKeys: [`message:${long.id}`, `message:${rest[3]!.id}`, cut.key] },
+      unattended: true,
+    })
+    expect(reads.turnEnded(turns.get(beat)!, true)).toEqual([rest[3]!.id])
+    // read whole mid-turn, they are
+    turns.noteServed(beat, [long.id, cut.key])
+    expect(reads.turnEnded(turns.get(beat)!, true)).toEqual([long.id, cut.key])
+    expect(store.answersFor('finance')).toEqual([])
   })
 
   it("an unattended turn: served without marking, noted; marked only when it ends WITH output — its packet's messages too", () => {

@@ -24,7 +24,7 @@ export function SignInDoor({
   className?: string
   testId?: string
 }): ReactElement | null {
-  const look = `text-ink-2 hover:text-terracotta ${className}`
+  const look = `text-ink-2 hover:text-terracotta-strong ${className}`
   if (door.via === 'link') {
     return (
       <a href={door.url} target="_blank" rel="noopener noreferrer" data-testid={testId} data-door="link" className={look}>

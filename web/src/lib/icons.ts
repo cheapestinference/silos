@@ -11,7 +11,8 @@
 //
 //   concept                          glyph (lucide)        where
 //   ───────────────────────────────  ────────────────────  ─────────────────────────────
-//   Home (pulse + Needs you)         House                 rail
+//   Home (what runs here)            House                 rail
+//   Needs you (the Console's start)  Inbox                 sidebar header
 //   Tasks (a task)                   ListChecks            task marks (no rail icon: the
 //                                                          sidebar's switch is the door to the page)
 //   Automations (an automation)      Zap ⚡                rail · agent row · «kept by» mark · Home rows
@@ -48,6 +49,7 @@
 //              a distinct icon for anything.
 export {
   House as HomeIcon,
+  Inbox as NeedsYouIcon,
   ListChecks as TasksIcon,
   Zap as AutomationIcon,
   FolderTree as FilesIcon,

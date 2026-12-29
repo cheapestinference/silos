@@ -10,6 +10,7 @@
 import { existsSync, readFileSync, renameSync, mkdirSync, appendFileSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { atomicWriteJson, backupCorruptJson } from './json-store.js'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Automation, Run } from './automations-types.js'
 import { MANUAL_CAUSE } from './automations-types.js'
 import { validateTrigger, validateThread } from './automations-validate.js'
@@ -98,6 +99,17 @@ export function countsAgainstBudget(r: Run): boolean {
 // a run still in a live state: it must finish (or be approved/skipped)
 const isOpenRun = (r: Run): boolean => r.status === 'running' || r.status === 'queued' || r.status === 'waiting_approval'
 
+// A record without `retryAt` predates runs driving their own retry: only the
+// newest run was ever retried then, and nothing marked the older ones as
+// taken up — so only the newest run (skips aside) still waits.
+const isWaitingRun = (r: Run): boolean => r.status === 'waiting_reset' && r.retriedBy === undefined
+
+interface RunIndex {
+  ids: Set<string>
+  open: Map<string, Run>
+  waiting: Map<string, Run>
+}
+
 export class AutomationsStore {
   private automations: Automation[] = []
   private file: string
@@ -116,7 +128,9 @@ export class AutomationsStore {
   // appended while a run is in flight does not make the run «not the
   // latest», and the re-write of an older run (its terminal row, its audit,
   // its price) never makes it «the latest» either.
-  private runIndex = new Map<string, { ids: Set<string>; open: Map<string, Run> }>()
+  // `waiting`: the runs waiting for a usage limit's reset that nothing has
+  // taken up again — each drives its own retry (resident/schedule.ts).
+  private runIndex = new Map<string, RunIndex>()
   private runsRotateBytes: number
 
   constructor(
@@ -128,7 +142,7 @@ export class AutomationsStore {
     this.runsRotateBytes = opts?.runsRotateBytes ?? RUNS_ROTATE_BYTES
   }
 
-  load(): void {
+  load(now = Date.now()): void {
     mkdirSync(this.runsDir, { recursive: true })
     if (!existsSync(this.file)) return
     const text = readFileSync(this.file, 'utf8')
@@ -154,7 +168,24 @@ export class AutomationsStore {
         console.warn(`automations-store: entry discarded for invalid shape in automations.json (id=${id})`)
       }
     }
-    this.automations = good
+    this.automations = good.map((a) => (this.parkedBeforeSpent(a, now) ? { ...a, spent: true as const } : a))
+  }
+
+  // A `once` parked by the resident before `spent` existed is on disk as
+  // plain `paused`. Parking cleared nextRunAt, the owner's pause never did;
+  // one parked and then left waiting for a reset (an approved run, a «Run
+  // now» after its slot) got nextRunAt back — told apart by how it got there.
+  private parkedBeforeSpent(a: Automation, now: number): boolean {
+    if (a.trigger.kind !== 'once' || !a.paused || a.spent || a.autoPaused) return false
+    const slot = Date.parse(a.trigger.at)
+    if (!(slot <= now)) return false
+    const waiting = this.waitingRuns(a.id)
+    if (waiting.some((r) => r.retryAt !== undefined)) return false // written since: a pause is a pause
+    if (a.nextRunAt === undefined) return true
+    if (waiting.length === 0) return false
+    return (
+      a.approval || Date.parse(a.createdAt) > slot || this.listRuns(a.id).some((r) => (r.status === 'ok' || r.status === 'failed') && Date.parse(r.at) >= slot)
+    )
   }
 
   // Backs up the corrupt file BEFORE starting fresh — never overwrites an
@@ -193,10 +224,15 @@ export class AutomationsStore {
   // safeStoreUpdate({thread})), it does so over the most recent state
   // (including any concurrent, unrelated PATCH), merging only ITS fields —
   // last-writer-wins per FIELD, never per whole object.
+  // A patch that CHANGES the trigger drops what the old one's checks
+  // remembered: another definition has nothing to compare with. The same
+  // trigger sent again drops nothing.
   update(id: string, patch: Partial<Omit<Automation, 'id'>>): Automation {
     const idx = this.automations.findIndex((a) => a.id === id)
     if (idx === -1) throw new Error('automation not found')
-    const merged = { ...this.automations[idx], ...patch } as Automation
+    const current = this.automations[idx]!
+    const redefined = patch.trigger !== undefined && !isDeepStrictEqual(patch.trigger, current.trigger)
+    const merged = { ...current, ...(redefined ? { lastFingerprint: undefined, lastCheckFailure: undefined } : {}), ...patch } as Automation
     this.automations[idx] = merged
     this.save()
     return merged
@@ -211,6 +247,17 @@ export class AutomationsStore {
 
   save(): void {
     atomicWriteJson(this.file, { automations: this.automations })
+    for (const fn of this.changeListeners) fn()
+  }
+
+  private changeListeners = new Set<() => void>()
+  /** Told, at once, after every write of an automation, whoever made it.
+   *  Returns the way to stop hearing. */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn)
+    return () => {
+      this.changeListeners.delete(fn)
+    }
   }
 
   runsPath(automationId: string): string {
@@ -234,25 +281,24 @@ export class AutomationsStore {
     mkdirSync(this.runsDir, { recursive: true })
     appendFileSync(this.runsPath(automationId), JSON.stringify(run) + '\n')
     const isNew = !ix.ids.has(run.id)
+    const wasOpen = ix.open.has(run.id)
     ix.ids.add(run.id)
     if (isOpenRun(run)) ix.open.set(run.id, run)
     else ix.open.delete(run.id)
+    if (isNew && run.status !== 'skipped') for (const [id, r] of ix.waiting) if (r.retryAt === undefined) ix.waiting.delete(id)
+    if (isWaitingRun(run) && (run.retryAt !== undefined || isNew || wasOpen || ix.waiting.has(run.id))) ix.waiting.set(run.id, run)
+    else ix.waiting.delete(run.id)
     if (isNew || this.latestRunCache.get(automationId)?.id === run.id) this.latestRunCache.set(automationId, run)
   }
 
-  private indexOf(automationId: string): { ids: Set<string>; open: Map<string, Run> } {
+  private indexOf(automationId: string): RunIndex {
     const known = this.runIndex.get(automationId)
     if (known) return known
     const all = this.listRuns(automationId)
-    const ix = {
-      ids: new Set(all.map((r) => r.id)),
-      open: new Map(
-        all
-          .filter(isOpenRun)
-          .reverse()
-          .map((r) => [r.id, r] as const),
-      ),
-    }
+    const newest = all.find((r) => r.status !== 'skipped')
+    const waiting = all.filter((r) => isWaitingRun(r) && (r.retryAt !== undefined || r === newest))
+    const byId = (runs: Run[]): Map<string, Run> => new Map(runs.reverse().map((r) => [r.id, r] as const))
+    const ix: RunIndex = { ids: new Set(all.map((r) => r.id)), open: byId(all.filter(isOpenRun)), waiting: byId(waiting) }
     this.runIndex.set(automationId, ix)
     if (!this.latestRunCache.has(automationId)) this.latestRunCache.set(automationId, all[0] ?? null)
     return ix
@@ -272,6 +318,20 @@ export class AutomationsStore {
    *  first — whichever lines were appended after them. */
   openRuns(automationId: string): Run[] {
     return [...this.indexOf(automationId).open.values()]
+  }
+
+  /** The runs waiting for a usage limit's reset that still have to be
+   *  retried, oldest first — whatever ran or was skipped after them. */
+  waitingRuns(automationId: string): Run[] {
+    return [...this.indexOf(automationId).waiting.values()]
+  }
+
+  /** The owner's switch, as a patch: it takes over from every mark Silos
+   *  left. Pausing a spent `once` with nothing waiting changes nothing —
+   *  there is nothing to hold, and its end stays said. */
+  switchPatch(id: string, paused: boolean): Pick<Automation, 'paused' | 'autoPaused' | 'spent'> {
+    const keep = paused && this.get(id)?.spent === true && this.waitingRuns(id).length === 0
+    return { paused, autoPaused: undefined, spent: keep ? true : undefined }
   }
 
   // «One money» (Usage): a CLOSED run that never said
@@ -309,9 +369,31 @@ export class AutomationsStore {
   // Consumers (the UI's /runs route, runsToday, findRun, pendingApprovals,
   // a cold latestRun) never see the rotation at all.
   listRuns(automationId: string, limit?: number): Run[] {
+    const out = this.runsRead(automationId)
+    return limit !== undefined ? out.slice(0, limit) : out.slice()
+  }
+
+  // The parsed runs of an automation, newest first, kept while its two
+  // files are the ones last read (size, mtime, inode): the board and the
+  // resident ask on every pass, and a history is thousands of lines.
+  private readonly runsKept = new Map<string, { stamp: string; runs: Run[] }>()
+  private runsRead(automationId: string): Run[] {
+    const paths = [this.rotatedRunsPath(automationId), this.runsPath(automationId)]
+    const stamp = paths
+      .map((p) => {
+        try {
+          const st = statSync(p)
+          return `${st.ino}:${st.size}:${st.mtimeMs}`
+        } catch {
+          return '-'
+        }
+      })
+      .join('|')
+    const kept = this.runsKept.get(automationId)
+    if (kept && kept.stamp === stamp) return kept.runs
     const byId = new Map<string, Run>()
     const order: string[] = []
-    for (const path of [this.rotatedRunsPath(automationId), this.runsPath(automationId)]) {
+    for (const path of paths) {
       if (!existsSync(path)) continue
       for (const line of readFileSync(path, 'utf8').split('\n')) {
         if (!line.trim()) continue
@@ -325,8 +407,10 @@ export class AutomationsStore {
         byId.set(r.id, r)
       }
     }
-    const out = order.map((id) => byId.get(id) as Run).reverse()
-    return limit !== undefined ? out.slice(0, limit) : out
+    const runs = order.map((id) => byId.get(id) as Run).reverse()
+    if (stamp === '-|-') this.runsKept.delete(automationId)
+    else this.runsKept.set(automationId, { stamp, runs })
+    return runs
   }
 
   // Rotation: if an automation's current runs.jsonl exceeds the threshold,

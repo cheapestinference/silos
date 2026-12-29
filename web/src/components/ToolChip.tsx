@@ -80,7 +80,11 @@ function ToolRunChip({ run }: { run: ToolRun<ToolUseDetail | string> }) {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors duration-150 ${
-          failed ? 'border-[color:var(--health-red)] text-[color:var(--health-red)]' : skill ? 'border-terracotta text-terracotta' : 'border-line text-ink-2'
+          failed
+            ? 'border-[color:var(--health-red)] text-[color:var(--health-red)]'
+            : skill
+              ? 'border-terracotta text-terracotta-strong'
+              : 'border-line text-ink-2'
         }`}
       >
         {failed ? <span aria-label="failed">⚠</span> : null}
@@ -127,7 +131,11 @@ export function ToolChip({ tool }: { tool: ToolUseDetail | string }) {
         aria-expanded={clickable ? open : undefined}
         onClick={clickable ? () => setOpen((v) => !v) : undefined}
         className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors duration-150 ${
-          isError ? 'border-[color:var(--health-red)] text-[color:var(--health-red)]' : skill ? 'border-terracotta text-terracotta' : 'border-line text-ink-2'
+          isError
+            ? 'border-[color:var(--health-red)] text-[color:var(--health-red)]'
+            : skill
+              ? 'border-terracotta text-terracotta-strong'
+              : 'border-line text-ink-2'
         } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
       >
         {isError ? <span aria-label="failed">⚠</span> : null}
@@ -190,7 +198,7 @@ export function ToolGroup({ chips }: { chips: (ToolUseDetail | string)[] }) {
   if (groupToolRuns(chips).length <= STEPS_THRESHOLD) return <ToolChipRow chips={chips} className="mt-2" />
   return (
     <details className="mt-2">
-      <summary className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-ink-2 hover:text-terracotta">
+      <summary className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-ink-2 hover:text-terracotta-strong">
         {/* just the counter — no hint of the first name, whoever wants the
             detail can unfold it (the same criterion as ToolStreak). */}
         <StepsSummary n={chips.length} />

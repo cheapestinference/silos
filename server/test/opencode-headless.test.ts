@@ -328,7 +328,7 @@ describe('OpenCodeHeadless — argv, stdin, env', () => {
     expect(seen).toEqual([cwd])
   })
 
-  // The provider through the real cascade (ChatService.providerForTurn over a real
+  // The provider through the real cascade (ChatService.runsOnFor over a real
   // ProvidersStore): the agent's own › the conversation's pin › the turn's
   it('provider: the cascade picks it, the config names it, the key rides only the env', async () => {
     const providers = new ProvidersStore(base)
@@ -354,7 +354,7 @@ describe('OpenCodeHeadless — argv, stdin, env', () => {
       convPrefs,
     })
     const { bin, rec } = stub(printLines(RECORDED))
-    const h = headless(bin, { providerFor: (a, pin) => chat.providerForTurn(a, pin).provider })
+    const h = headless(bin, { runsOn: (a, levels) => chat.runsOnFor(a, levels) })
 
     // the agent's own: harness-provider
     await collect(h.send({ turnId: 't1', agentId: 'pv', text: 'hi' }))
@@ -367,8 +367,15 @@ describe('OpenCodeHeadless — argv, stdin, env', () => {
     expect(argvOf(rec).join(' ')).not.toContain('mm-secret')
     expect(argvOf(rec)[argvOf(rec).indexOf('--model') + 1]).toBe('minimax-coding-plan/MiniMax-M2')
 
-    // the conversation's pin: anthropic-compatible
+    // a key pinned alone, its list unknown: the agent's model is another
+    // provider's, and with none OpenCode would start on a login of its own
     convPrefs.patch(mungePath(cwd), 'ses_h1', { provider: ci.id })
+    await expect(collect(h.send({ turnId: 't0', agentId: 'pv', text: 'hi', resume: { sessionId: 'ses_h1', mode: 'append' } }))).rejects.toThrow(
+      /no model is chosen for ci/,
+    )
+
+    // the conversation's pin: anthropic-compatible
+    convPrefs.patch(mungePath(cwd), 'ses_h1', { provider: ci.id, model: 'model-c' })
     await collect(h.send({ turnId: 't2', agentId: 'pv', text: 'hi', resume: { sessionId: 'ses_h1', mode: 'append' } }))
     env = envOf(rec)
     cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT)
@@ -379,16 +386,18 @@ describe('OpenCodeHeadless — argv, stdin, env', () => {
         options: { baseURL: 'https://api.ci.test/anthropic/v1', apiKey: '{env:SILOS_PROVIDER_KEY}' },
       },
     })
-    expect(cfg.model).toBe(`silos-${ci.id}/MiniMax-M2`)
+    expect(cfg.model).toBe(`silos-${ci.id}/model-c`)
     expect(env.SILOS_PROVIDER_KEY).toBe('sk-ci-secret-123456')
     expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
 
     // the turn's override: harness-native — nothing injected, no key
-    await collect(h.send({ turnId: 't3', agentId: 'pv', text: 'hi', resume: { sessionId: 'ses_h1', mode: 'append' }, overrides: { provider: zai.id } }))
+    await collect(
+      h.send({ turnId: 't3', agentId: 'pv', text: 'hi', resume: { sessionId: 'ses_h1', mode: 'append' }, overrides: { provider: zai.id, model: 'model-z' } }),
+    )
     env = envOf(rec)
     cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT)
     expect(cfg.provider).toBeUndefined()
-    expect(cfg.model).toBe('zai/MiniMax-M2')
+    expect(cfg.model).toBe('zai/model-z')
     expect(env.SILOS_PROVIDER_KEY).toBeUndefined()
   })
 })

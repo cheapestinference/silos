@@ -146,7 +146,7 @@ describe('harness descriptors and registration', () => {
 describe('a live console takes a style on relaunch (pushPin)', () => {
   const hooks = (sent: string[]) =>
     claudeServerHooks({
-      deps: {} as never,
+      deps: { index: { allSessions: () => [] } } as never,
       options: undefined,
       helpers: {
         terminals: {
@@ -171,7 +171,7 @@ describe('a live console takes another account or key on relaunch (pushPin)', ()
   it('provider → restart, alone or with a model, nothing typed (a login rides the process env); no console → nothing', async () => {
     const sent: string[] = []
     const h = claudeServerHooks({
-      deps: {} as never,
+      deps: { index: { allSessions: () => [] } } as never,
       options: undefined,
       helpers: {
         terminals: {

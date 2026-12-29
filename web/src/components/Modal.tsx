@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { rememberOpener } from '../lib/focus-return'
 
 // Shared modal primitive. Before this, each dialog re-implemented (or forgot) the
 // backdrop, Escape-to-close, focus trap, focus restore, and body scroll-lock —
@@ -10,7 +11,8 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 // Locks body scroll, traps Tab within `cardRef`, closes on Escape, and restores
-// focus to whatever was focused before, on unmount. `cardRef` must point at the
+// focus on close to what opened it — or, when that is gone (an item of a menu
+// that closed), to the button it hung from (lib/focus-return.ts). `cardRef` must point at the
 // dialog container. Pass `initialFocusRef` to focus a specific element on open
 // (otherwise the card itself is focused).
 // Open overlays, oldest first. Escape belongs to the TOPMOST one only: a
@@ -38,7 +40,7 @@ export function useModalBehavior(
     openStack.push(id)
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    const previouslyFocused = document.activeElement as HTMLElement | null
+    const giveBack = rememberOpener(cardRef.current)
     ;(initialFocusRef?.current ?? cardRef.current)?.focus()
 
     // Escape pressed with focus OUTSIDE the overlay (the real console's
@@ -71,7 +73,12 @@ export function useModalBehavior(
       const first = f[0]!
       const last = f[f.length - 1]!
       const active = document.activeElement
-      if (e.shiftKey) {
+      // focus that left the dialog (what held it was removed or disabled, a
+      // press on the backdrop) comes back into it
+      if (!(active instanceof Node) || !cont.contains(active)) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      } else if (e.shiftKey) {
         if (active === first || active === cont) {
           e.preventDefault()
           last.focus()
@@ -89,7 +96,7 @@ export function useModalBehavior(
       document.body.style.overflow = prevOverflow
       document.removeEventListener('keydown', onKeyCapture, true)
       document.removeEventListener('keydown', onKey)
-      previouslyFocused?.focus?.()
+      giveBack()
     }
   }, [cardRef, initialFocusRef, enabled])
 }

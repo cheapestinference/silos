@@ -6,7 +6,7 @@
 // reload. The jsdom twin is web/test/chat-switch.test.tsx; this spec also
 // covers live JSONL growth (delta refetch dedupe) across switches.
 import { test, expect } from './helpers'
-import { startServer, cleanupTempDirs, type E2EServer } from './helpers'
+import { startServer, openConsole, cleanupTempDirs, type E2EServer } from './helpers'
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -23,6 +23,7 @@ test.afterAll(async () => {
 
 test('switching conversations in chat: the previous transcript never lingers', async ({ page }) => {
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   // open UX conversation
   await page.locator('aside').first().getByText('Greeting helper').first().click()
   await expect(page.locator('main').getByText('add a helper to format greetings')).toBeVisible()
@@ -36,6 +37,7 @@ test('switching conversations in chat: the previous transcript never lingers', a
 test('live JSONL growth: turns appear once, and never survive a switch', async ({ page }) => {
   const apiFile = join(srv.root, '-tmp-e2e-api', 'api1.jsonl')
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await page.locator('aside').first().getByText('Flaky test triage').first().click()
   await expect(page.locator('main').getByText('trace the flaky test and fix it')).toBeVisible()
 

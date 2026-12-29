@@ -17,14 +17,17 @@
 //
 // No message wakes anyone: work that cannot wait is a task.
 import { randomInt } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
+import { lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { sealHooks } from './seal-hooks.js'
-import { listContained, readContainedTextOrNull } from './safe-file.js'
+import { listContained, readContainedText } from './safe-file.js'
+import { OWNERS_DESK } from './project-scope.js'
+import { SILOS_AUTHOR } from './system-author.js'
 import { TRASH_KEEP_MS } from './trash-purge.js'
-import { AGENT_MESSAGE_STATES, type AgentMessage, type AgentMessageState } from './types.js'
+import { AGENT_MESSAGE_STATES, type AgentAnswer, type AgentMessage, type AgentMessageState } from './types.js'
 
-export type { AgentMessage, AgentMessageState } from './types.js'
+export type { AgentAnswer, AgentMessage, AgentMessageState } from './types.js'
 
 /** The store's directory under the data dir. */
 export const MESSAGES_DIR = 'messages'
@@ -36,7 +39,7 @@ export const ANSWER_MAX = 1000
 // (read / answered) whose last state change — the file's mtime: every write
 // rewrites it — is older than this window is deleted. Unread (new) and
 // needs_owner (still waiting on a person) are never pruned, whatever their
-// age. The same 30 days the trash keeps (trash-purge.ts). Deleted, not moved
+// age, nor is an answer somebody still has to be told. The same 30 days the trash keeps (trash-purge.ts). Deleted, not moved
 // to the trash: these are Silos' own records, already handled a month ago.
 export const MESSAGE_KEEP_MS = TRASH_KEEP_MS
 const PRUNABLE: readonly AgentMessageState[] = ['read', 'answered']
@@ -46,11 +49,63 @@ const MESSAGE_ID = /^[0-9a-z]+-[0-9a-z]{6}$/
 // an agent id as the registry mints it — one path segment
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const B36 = '0123456789abcdefghijklmnopqrstuvwxyz'
-// a message file is small: text + answer
-const MESSAGE_MAX_BYTES = 256 * 1024
+// The one size limit: no file over it is written, adopted or loaded. A send
+// keeps MESSAGE_ROOM of it free for what is stamped later (the answer, the
+// outcome, readOutside), so an accepted message never outgrows the loader.
+export const MESSAGE_MAX_BYTES = 256 * 1024
+const MESSAGE_ROOM = 16 * 1024
+const KB = (n: number): number => Math.ceil(n / 1024)
+
+export class MessageTooLong extends Error {
+  constructor(bytes: number) {
+    super(
+      `this message takes ${KB(bytes)} KB and one holds at most ${KB(MESSAGE_MAX_BYTES - MESSAGE_ROOM)} KB — put the long report in a file in a subfolder of context/<your id>/ and name that file in the message`,
+    )
+  }
+}
+
+// Who may move a message where — the ONE table. Nothing returns to `new`;
+// what waits on the owner leaves only answered (or settled by the owner);
+// an answered one takes only a newer answer.
+const NEXT: Record<'agent' | 'owner', Record<AgentMessageState, readonly AgentMessageState[]>> = {
+  agent: {
+    new: ['read', 'answered', 'needs_owner'],
+    read: ['read', 'answered', 'needs_owner'],
+    needs_owner: ['needs_owner', 'answered'],
+    answered: ['answered'],
+  },
+  owner: {
+    new: ['read', 'answered', 'needs_owner'],
+    read: ['read', 'answered', 'needs_owner'],
+    needs_owner: ['needs_owner', 'read', 'answered'],
+    answered: ['answered'],
+  },
+}
+const NEXT_STEP: Record<AgentMessageState, string> = {
+  new: 'mark it read, answered (with an "answer") or needs_owner',
+  read: 'mark it answered (with an "answer") or needs_owner, or leave it as it is',
+  needs_owner: 'it waits on the owner: leave it there, or close it with {"state":"answered","answer":"<what was done>"}',
+  answered: 'it is closed: nothing is left to do, or send {"state":"answered","answer":"…"} again to replace the answer',
+}
+
+/** A state change the table does not allow: names the current state and the next step. */
+export class TransitionRefused extends Error {
+  constructor(from: AgentMessageState, to: AgentMessageState) {
+    super(`this message is ${from} and cannot become ${to}${from === to ? ' without an answer' : ''} — ${NEXT_STEP[from]}`)
+  }
+}
+
+function assertTransition(from: AgentMessageState, to: AgentMessageState, by: 'agent' | 'owner', words: boolean): void {
+  if (!NEXT[by][from].includes(to)) throw new TransitionRefused(from, to)
+  if (by === 'agent' && from === 'needs_owner' && to === 'answered' && !words) throw new TransitionRefused(from, to)
+}
+
+// ids that write messages but read no inbox
+const NO_INBOX = new Set(['owner', SILOS_AUTHOR, OWNERS_DESK])
+const outcomeKey = (m: AgentMessage): string => `answer:${m.id}.${(Date.parse(m.outcome!.at) || 0).toString(36)}`
 // the fields a message carries — anything else is not a message of this
 // store (no tolerant reader: `urgent`/`delivery` left with the move)
-const FIELDS = new Set(['id', 'from', 'to', 'at', 'text', 'state', 'replyTo', 'answer', 'run', 'readOutside', 'root'])
+const FIELDS = new Set(['id', 'from', 'to', 'at', 'text', 'state', 'replyTo', 'answer', 'run', 'readOutside', 'root', 'outcome'])
 
 // the ms part never repeats nor goes back within a process: two messages
 // sent in the same millisecond keep their creation order (lists sort by
@@ -68,6 +123,14 @@ export function isMessageState(s: unknown): s is AgentMessageState {
   return typeof s === 'string' && (AGENT_MESSAGE_STATES as readonly string[]).includes(s)
 }
 
+function parseOutcome(raw: unknown): AgentMessage['outcome'] | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.by !== 'string' || typeof o.at !== 'string' || typeof o.words !== 'boolean') return null
+  if (!Array.isArray(o.tell) || !o.tell.every((x) => typeof x === 'string')) return null
+  return { by: o.by, at: o.at, words: o.words, tell: [...(o.tell as string[])] }
+}
+
 /** A stored message, strictly: every required field, no unknown one. */
 export function parseMessage(raw: unknown): AgentMessage | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
@@ -81,6 +144,8 @@ export function parseMessage(raw: unknown): AgentMessage | null {
   if (o.run !== undefined && typeof o.run !== 'string') return null
   if (o.readOutside !== undefined && !(Array.isArray(o.readOutside) && o.readOutside.every((x) => typeof x === 'string'))) return null
   if (o.root !== undefined && o.root !== 'mission') return null
+  const outcome = o.outcome === undefined ? undefined : parseOutcome(o.outcome)
+  if (outcome === null) return null
   return {
     id: o.id,
     from: o.from,
@@ -93,12 +158,14 @@ export function parseMessage(raw: unknown): AgentMessage | null {
     ...(typeof o.run === 'string' && o.run !== '' ? { run: o.run } : {}),
     ...(Array.isArray(o.readOutside) && o.readOutside.length > 0 ? { readOutside: [...(o.readOutside as string[])] } : {}),
     ...(o.root === 'mission' ? { root: 'mission' as const } : {}),
+    ...(outcome ? { outcome } : {}),
   }
 }
 
 /** «Keep the edit» of a message file (seals.ts registerDir): it must be a
  *  message, and the one its path names. */
 export function validateMessageFile(bytes: Buffer, rel: string): string | null {
+  if (bytes.length > MESSAGE_MAX_BYTES) return `larger than a message may be (${KB(MESSAGE_MAX_BYTES)} KB)`
   let raw: unknown
   try {
     raw = JSON.parse(bytes.toString('utf8'))
@@ -132,7 +199,8 @@ export class MessageStore {
     this.load()
   }
 
-  /** Read the directory into memory (boot; a test reloads). */
+  /** Read the directory into memory (boot; a test reloads). Whatever is
+   *  skipped is said — its name and why, never its content. */
   load(): void {
     this.byAgent.clear()
     let agents: string[]
@@ -142,17 +210,32 @@ export class MessageStore {
       return
     }
     for (const agentId of agents) {
-      if (!AGENT_ID.test(agentId)) continue
       const d = join(this.dir, agentId)
+      let inboxDir = false
       try {
-        if (!lstatSync(d).isDirectory()) continue
+        inboxDir = AGENT_ID.test(agentId) && lstatSync(d).isDirectory()
       } catch {
+        inboxDir = false
+      }
+      if (!inboxDir) {
+        console.warn(`messages: ${JSON.stringify(agentId)} is not an inbox — not served`)
         continue
       }
       for (const name of listContained(d)) {
-        if (!name.endsWith('.json')) continue
-        const text = readContainedTextOrNull(d, name, { maxBytes: MESSAGE_MAX_BYTES })
-        if (text === null) continue
+        let text: string | null = null
+        let why = 'not a message file'
+        if (name.endsWith('.json')) {
+          try {
+            text = readContainedText(d, name, { maxBytes: MESSAGE_MAX_BYTES })
+            why = 'gone'
+          } catch (err) {
+            why = err instanceof Error ? err.message : 'unreadable'
+          }
+        }
+        if (text === null) {
+          console.warn(`messages: ${agentId}/${JSON.stringify(name)} skipped — ${why}`)
+          continue
+        }
         let m: AgentMessage | null = null
         try {
           m = parseMessage(JSON.parse(text))
@@ -184,19 +267,15 @@ export class MessageStore {
   }
 
   // through the seal (copy → file → cache); without one, tmp + rename
-  private persist(m: AgentMessage): void {
+  // `room`: the bytes that must stay free under the limit
+  private persist(m: AgentMessage, room = 0): void {
     const file = this.fileOf(m)
-    mkdirSync(join(this.dir, m.to), { recursive: true, mode: 0o700 })
     const text = JSON.stringify(m, null, 2) + '\n'
+    const bytes = Buffer.byteLength(text)
+    if (bytes + room > MESSAGE_MAX_BYTES) throw new MessageTooLong(bytes)
+    mkdirSync(join(this.dir, m.to), { recursive: true, mode: 0o700 })
     if (sealHooks().write?.(file, text, 0o600) === true) return
-    const tmp = `${file}.tmp`
-    writeFileSync(tmp, text, { mode: 0o600 })
-    renameSync(tmp, file)
-    try {
-      chmodSync(file, 0o600)
-    } catch {
-      /* best effort */
-    }
+    replaceOwnFile(file, text)
   }
 
   private drop(m: AgentMessage): void {
@@ -218,7 +297,7 @@ export class MessageStore {
       ...(m.run !== undefined && m.run !== '' ? { run: m.run } : {}),
       ...(m.root === 'mission' ? { root: 'mission' as const } : {}),
     }
-    this.persist(msg)
+    this.persist(msg, MESSAGE_ROOM)
     this.inbox(msg.to, true).set(msg.id, msg)
     return { ...msg }
   }
@@ -260,9 +339,68 @@ export class MessageStore {
     return [...this.byAgent].filter(([, b]) => b.size > 0).map(([id]) => id)
   }
 
-  // `answer` (already normalised — normalizeAnswer) rides along when given.
-  setState(agentId: string, id: string, state: AgentMessageState, answer?: string): AgentMessage | null {
-    return this.rewrite(agentId, id, (m) => ({ ...m, state, ...(answer !== undefined ? { answer } : {}) }))
+  /** Move a message (TransitionRefused when the table says no). `answer`
+   *  (already normalised — normalizeAnswer) rides along when given. `by`:
+   *  'owner', or the recipient. An answer — and whatever the owner settles
+   *  of what was handed to them — leaves an outcome to tell: to the sender,
+   *  and to the recipient that handed it over. */
+  setState(agentId: string, id: string, state: AgentMessageState, answer?: string, by: string = agentId): AgentMessage | null {
+    const held = this.inbox(agentId)?.get(id)
+    if (!held) return null
+    assertTransition(held.state, state, by === 'owner' ? 'owner' : 'agent', answer !== undefined)
+    // nothing said again: nothing to rewrite, nobody to tell twice
+    if (held.state === state && (answer === undefined || answer === held.answer)) return { ...held }
+    return this.rewrite(agentId, id, (m) => {
+      const { outcome: before, ...rest } = m
+      const next: AgentMessage = { ...rest, state, ...(answer !== undefined ? { answer } : {}) }
+      const settled = state === 'answered' || (state === 'read' && m.state === 'needs_owner')
+      if (!settled) return next
+      const handedOver = by === 'owner' && (m.state === 'needs_owner' || m.state === 'answered')
+      const tell = [...new Set([m.from, ...(handedOver ? [m.to] : []), ...(before?.tell ?? [])])].filter(
+        (x) => x !== by && !NO_INBOX.has(x) && AGENT_ID.test(x),
+      )
+      if (tell.length === 0) return next
+      // never the same moment twice: the outcome's key is its message + when
+      const at = Math.max(this.opts.now?.() ?? Date.now(), before ? (Date.parse(before.at) || 0) + 1 : 0)
+      return { ...next, outcome: { by, at: new Date(at).toISOString(), words: answer !== undefined, tell } }
+    })
+  }
+
+  /** The outcomes `agentId` still has to be told, oldest first. */
+  answersFor(agentId: string): AgentAnswer[] {
+    const out: AgentAnswer[] = []
+    for (const box of this.byAgent.values()) {
+      for (const m of box.values()) {
+        if (!m.outcome?.tell.includes(agentId)) continue
+        out.push({
+          key: outcomeKey(m),
+          id: m.id,
+          from: m.from,
+          to: m.to,
+          by: m.outcome.by,
+          at: m.outcome.at,
+          text: m.text,
+          state: m.state,
+          ...(m.outcome.words && m.answer !== undefined ? { answer: m.answer } : {}),
+          mine: m.from === agentId,
+        })
+      }
+    }
+    return out.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+  }
+
+  /** `agentId` was told these outcomes whole (their keys: one answered again
+   *  since is another key, and stays to be told). The keys marked. */
+  markAnswersSeen(agentId: string, keys: Iterable<string>): string[] {
+    const out: string[] = []
+    for (const key of new Set(keys)) {
+      const id = /^answer:([^.]+)\./.exec(key)?.[1]
+      const m = id ? this.find(id) : null
+      if (!m?.outcome?.tell.includes(agentId) || outcomeKey(m) !== key) continue
+      const { by, at, words, tell } = m.outcome
+      if (this.rewrite(m.to, m.id, (x) => ({ ...x, outcome: { by, at, words, tell: tell.filter((a) => a !== agentId) } }))) out.push(key)
+    }
+    return out
   }
 
   /** the server marks `read` what a recipient's turn was served — only
@@ -287,7 +425,11 @@ export class MessageStore {
         if (m.from !== from || m.run !== run) continue
         const merged = [...new Set([...(m.readOutside ?? []), ...readOutside])]
         if (merged.length === (m.readOutside?.length ?? 0)) continue
-        if (this.rewrite(m.to, m.id, (x) => ({ ...x, readOutside: merged }))) n++
+        try {
+          if (this.rewrite(m.to, m.id, (x) => ({ ...x, readOutside: merged }))) n++
+        } catch (err) {
+          console.warn(`messages: ${m.to}/${m.id} not re-stamped —`, err instanceof Error ? err.message : err)
+        }
       }
     }
     return n
@@ -321,7 +463,7 @@ export class MessageStore {
     let removed = 0
     for (const box of this.byAgent.values()) {
       for (const m of [...box.values()]) {
-        if (!PRUNABLE.includes(m.state)) continue
+        if (!PRUNABLE.includes(m.state) || (m.outcome?.tell.length ?? 0) > 0) continue
         try {
           const mtime = statSync(this.fileOf(m)).mtimeMs
           if (now - mtime <= keepMs) continue

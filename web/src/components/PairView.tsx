@@ -70,7 +70,7 @@ export function PairView({ onPaired }: { onPaired: () => void }) {
         </form>
 
         {error !== null ? (
-          <p role="alert" className="mt-4 text-xs text-terracotta">
+          <p role="alert" className="mt-4 text-xs text-terracotta-strong">
             {error}
           </p>
         ) : null}

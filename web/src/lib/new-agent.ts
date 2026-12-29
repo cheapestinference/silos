@@ -21,7 +21,9 @@ export const PROJECTS_FOLDER_DOOR = 'The Projects folder — change where new pr
 // a project is a boundary: joining one means knowing who is there
 export const projectJoinNote = (others: readonly string[]): string =>
   others.length > 0 ? `It joins ${others.join(', ')} there — they know each other.` : 'It works in that project’s folder.'
-export const projectNameEmpty = 'The project needs a name — letters or digits.'
+export const projectNameEmpty = 'The project needs a name.'
+// a name whose symbols are most of it leaves no id or folder worth the name
+export const nameAllSymbols = 'This name is mostly symbols, which an id or a folder can’t keep — write them as words, like “C plus plus” for “C++”.'
 export const projectClash = (name: string): string => `A project called ${name} exists — pick it from the list, or name the new one differently.`
 export const ENGINE_FIELD = 'Engine'
 // the fence is a deny-list, never a confinement — never «can only open that folder»
@@ -56,7 +58,7 @@ export const RUNS_ON_ABOUT = 'A subscription you already have, or an API key. Ea
 export const atStartAsk = (name: string): string => `What should ${name || 'it'} start with?`
 export const AT_START_ABOUT = 'What a new project loads before its first conversation. Each project changes it later, one switch at a time.'
 export const AT_START_MACHINE = 'What you set up on this machine'
-export const AT_START_LATER = 'For every project to come — Settings › Accounts & providers changes it later.'
+export const AT_START_LATER = 'For every project to come — Settings › Engines changes it later.'
 export const SILOS_ASK = 'What should Silos keep track of?'
 export const SILOS_ABOUT =
   'Silos is built of silos — each one a way of working you can add or remove. The recommended ones come installed; the rest are one click away.'

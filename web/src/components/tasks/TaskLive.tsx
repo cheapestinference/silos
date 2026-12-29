@@ -98,7 +98,7 @@ export function TaskLive({
           data-testid={`${testId}-stop`}
           disabled={stopping === 'busy'}
           onClick={() => void stop()}
-          className="rounded text-[12px] font-medium text-ink-2 underline decoration-line underline-offset-2 enabled:hover:text-terracotta enabled:hover:decoration-terracotta/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30 disabled:opacity-50"
+          className="rounded text-[12px] font-medium text-ink-2 underline decoration-line underline-offset-2 enabled:hover:text-terracotta-strong enabled:hover:decoration-terracotta/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30 disabled:opacity-50"
         >
           {stopping === 'busy' ? 'Stopping…' : 'Stop'}
         </button>
@@ -108,7 +108,7 @@ export function TaskLive({
           type="button"
           data-testid={`${testId}-open`}
           onClick={() => onOpen(fact.sessionId)}
-          className="rounded text-[12px] font-medium text-terracotta underline decoration-terracotta/40 underline-offset-2 hover:decoration-terracotta"
+          className="rounded text-[12px] font-medium text-terracotta-strong underline decoration-terracotta/40 underline-offset-2 hover:decoration-terracotta"
         >
           Open ›
         </button>
@@ -118,7 +118,7 @@ export function TaskLive({
           type="button"
           data-testid={`${testId}-engine`}
           onClick={() => changePage({ kind: 'settings', tab: 'engines' })}
-          className="rounded text-[12px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+          className="rounded text-[12px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
         >
           Update it in Settings ›
         </button>

@@ -136,7 +136,7 @@ export function GiveContext({ agent }: { agent: AgentView }) {
                     aria-label={`Add ${s.name}`}
                     disabled={busy !== null}
                     onClick={() => void add(s)}
-                    className="rounded-full border border-line px-3 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta disabled:opacity-50"
+                    className="rounded-full border border-line px-3 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong disabled:opacity-50"
                   >
                     {busy === s.name ? 'Adding…' : 'Add'}
                   </button>
@@ -147,7 +147,7 @@ export function GiveContext({ agent }: { agent: AgentView }) {
         )}
       </div>
       {error ? (
-        <p role="alert" className="border-t border-line px-4 py-2 text-xs text-terracotta">
+        <p role="alert" className="border-t border-line px-4 py-2 text-xs text-terracotta-strong">
           {error}
         </p>
       ) : null}

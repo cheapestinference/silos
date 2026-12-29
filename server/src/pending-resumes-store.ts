@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { atomicWriteJson, backupCorruptJson } from './json-store.js'
 import { join } from 'node:path'
+import { PERMISSION_MODES, validateTurnOverrides, type CockpitOverrides, type CockpitPermissionMode } from './cockpit.js'
 
 export interface PendingResume {
   agentId: string
@@ -29,6 +30,12 @@ export interface PendingResume {
   // sessions have no folder of their own, resume needs THE SESSION's cwd.
   // Absent for a normal agent (agent.folder rules).
   cwd?: string
+  // The original turn's own one-shot settings: resent with them, over the
+  // conversation's prefs as they are then.
+  overrides?: CockpitOverrides
+  // The permission mode the original turn ran with — the resend's ceiling: a
+  // pin loosened meanwhile never gives it more than the turn it resumes had.
+  permissionMode?: CockpitPermissionMode
   resetsAt: string // ISO — the limit's REAL reset (the copy says "will resume at <time>")
   // ISO instant at which the resident should retry: = resetsAt when it has
   // to wait, = now (immediate) when a fallback was armed (turn boundary).
@@ -70,6 +77,15 @@ function isValid(v: unknown): v is PendingResume {
   if (typeof o.createdAt !== 'string') return false
   if (typeof o.attempts !== 'number' || !Number.isFinite(o.attempts)) return false
   if (o.cwd !== undefined && typeof o.cwd !== 'string') return false
+  if (o.overrides !== undefined) {
+    // unreadable settings: never resent on looser ones
+    try {
+      validateTurnOverrides(o.overrides)
+    } catch {
+      return false
+    }
+  }
+  if (o.permissionMode !== undefined && !(PERMISSION_MODES as readonly unknown[]).includes(o.permissionMode)) return false
   if (o.fallbackProviderId !== undefined && typeof o.fallbackProviderId !== 'string') return false
   if (o.turnCount !== undefined && typeof o.turnCount !== 'number') return false
   if (o.mtime !== undefined && typeof o.mtime !== 'number') return false
@@ -84,6 +100,39 @@ function isValid(v: unknown): v is PendingResume {
 
 export function pendingKey(folder: string, sessionId: string): string {
   return `${folder}/${sessionId}`
+}
+
+// A console that moves on to another session leaves its conversation behind:
+// the turn it was waiting to resend goes with it. Two signals, one rule: the
+// rotation a `/clear` records, and a console bound to another session
+// (TerminalService `session-left`, which knows no folder: null). The notice is
+// deferred — a rotation may be absorbed inside a read (thread-tools.ts).
+export function withdrawPendingOnLeave(store: PendingResumesStore | undefined, broadcast: (msg: unknown) => void): (folder: string | null, id: string) => void {
+  return (folder, id) => {
+    for (const p of store?.list() ?? []) {
+      if (p.sessionId !== id || (folder !== null && p.folder !== folder)) continue
+      store!.remove(p.folder, id)
+      setImmediate(() => broadcast({ ev: 'pending-resume-removed', folder: p.folder, id }))
+    }
+  }
+}
+
+// An archived agent sends nothing, and restoring it must not send a turn the
+// owner has forgotten: its stored resumes stop AT the archive. Kept, not
+// deleted (as its automations are), in the state the banner already says
+// («couldn't resume — send again»), so the owner sends it again or dismisses it.
+export const stoppedByArchive = (p: PendingResume): PendingResume => (p.gaveUp ? p : { ...p, gaveUp: { reason: 'archived', tries: p.attempts } })
+
+export function stopPendingOfAgent(
+  store: PendingResumesStore | undefined,
+  agentId: string,
+  o: { broadcast: (msg: unknown) => void; inFlight: (sessionId: string) => boolean },
+): void {
+  for (const p of store?.list() ?? []) {
+    // one already being resent is a running turn: its own end settles it
+    if (p.agentId !== agentId || p.gaveUp || o.inFlight(p.sessionId)) continue
+    o.broadcast({ ev: 'pending-resume', pending: store!.upsert(stoppedByArchive(p)) })
+  }
 }
 
 export class PendingResumesStore {

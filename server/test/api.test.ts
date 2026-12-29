@@ -508,9 +508,9 @@ describe('agents CRUD', () => {
     const again = await app.inject({ method: 'POST', url: '/api/agents', headers: { 'x-token': TOKEN }, payload: { name: 'accounting ñandú' } })
     expect(again.statusCode).toBe(409)
     expect(again.json().error).toBe('an agent called accounting ñandú exists — pick another name')
-    const empty = await app.inject({ method: 'POST', url: '/api/agents', headers: { 'x-token': TOKEN }, payload: { name: ' ·· ' } })
+    const empty = await app.inject({ method: 'POST', url: '/api/agents', headers: { 'x-token': TOKEN }, payload: { name: '  ' } })
     expect(empty.statusCode).toBe(400)
-    expect(empty.json().error).toBe('name is required — use letters or digits')
+    expect(empty.json().error).toBe('name is required')
   })
 })
 

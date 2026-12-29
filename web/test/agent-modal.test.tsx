@@ -4,7 +4,7 @@
 // is usable. What Create sends is the contract with POST /api/agents.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { AgentModal, fieldForError, slugify } from '../src/components/AgentModal'
+import { AgentModal, fieldForError } from '../src/components/AgentModal'
 import { useStore } from '../src/store'
 import { api } from '../src/lib/api'
 import type { AgentView } from '../src/lib/types'
@@ -104,15 +104,26 @@ describe('AgentModal — what Create sends', () => {
     expect(useStore.getState().modal).toBe('create')
   })
 
-  it('name "!!!" (an empty slug) disables submit', () => {
+  it("any name can be created, whatever its script; a blank one can't", () => {
     useStore.setState({ modal: 'create' })
     render(<AgentModal />)
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '!!!' } })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '財務' } })
+    expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '  ' } })
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled()
   })
 
-  it("slugify truncates to 32 characters (the server's cap)", () => {
-    expect(slugify('a'.repeat(40)).length).toBeLessThanOrEqual(32)
+  it("a name that leaves only a stub is refused before sending, the agent's or the project's", () => {
+    useStore.setState({ modal: 'create' })
+    render(<AgentModal />)
+    const button = screen.getByRole('button', { name: 'Create' })
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'C++' } })
+    expect(button).toBeDisabled()
+    expect(screen.getAllByRole('alert').length).toBeGreaterThan(0)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Coder' } })
+    expect(button).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('The new project’s name'), { target: { value: 'C++' } })
+    expect(button).toBeDisabled()
   })
 
   it("a project's refusal maps to the Project field, before Name", () => {

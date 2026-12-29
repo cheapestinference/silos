@@ -61,7 +61,7 @@ function ReportsToLine({ agentId }: { agentId: string }) {
         <button
           type="button"
           onClick={() => useStore.getState().changePage({ kind: 'agent', id: boss.id })}
-          className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+          className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
         >
           {boss.name}
         </button>{' '}
@@ -70,7 +70,7 @@ function ReportsToLine({ agentId }: { agentId: string }) {
         <button
           type="button"
           onClick={() => useStore.getState().changePage({ kind: 'silo', id: source.silo })}
-          className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+          className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
         >
           Redraw ›
         </button>
@@ -82,7 +82,7 @@ function ReportsToLine({ agentId }: { agentId: string }) {
       <button
         type="button"
         onClick={() => useStore.getState().changePage({ kind: 'agent', id: boss.id })}
-        className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+        className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
       >
         {boss.name} ›
       </button>
@@ -108,7 +108,7 @@ function WritesLine({ agentId }: { agentId: string }) {
           <button
             type="button"
             onClick={() => useStore.getState().changePage({ kind: 'silo', id: s.id })}
-            className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+            className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
           >
             {siloName(s)} ›
           </button>

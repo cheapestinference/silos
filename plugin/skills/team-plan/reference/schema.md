@@ -32,7 +32,9 @@ in an unattended turn, and what Silos itself writes in these files.
 
 ## Fields
 
-- `id`: short stable ids (`t1`, `t2`…). Never reuse or renumber existing ids.
+- `id`: short stable ids (`t1`, `t2`…). Never reuse or renumber existing ids
+  (one exception: an id on two tasks — neither is read until the later one
+  gets a new id).
   A new id goes above every id in `tasks` AND in `retired` (the project's
   list's rotated ids — «The project's list rotates» below).
 - `owner`: an agent id (`finance`, `builder`…), `owner` for the person who runs

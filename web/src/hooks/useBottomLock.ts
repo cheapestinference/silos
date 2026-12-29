@@ -43,5 +43,18 @@ export function useBottomLock(ref: RefObject<HTMLElement | null>, deps: unknown[
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
 
+  // a pinned view stays at the bottom when its own box changes height too (a
+  // question docked under it, a composer that grows): no scroll event says so
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver !== 'function') return
+    const seen = new ResizeObserver(() => {
+      if (pinnedRef.current) el.scrollTop = el.scrollHeight
+    })
+    seen.observe(el)
+    return () => seen.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   return { pinned, scrollToBottom }
 }

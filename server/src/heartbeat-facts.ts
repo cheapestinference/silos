@@ -17,7 +17,7 @@ import { ownCapHold, type OwnTurnsToday } from './own-turns.js'
 import type { AskLine } from './task-asks.js'
 
 export interface HeartbeatFactsDeps {
-  messages?: Pick<MessageStore, 'list'>
+  messages?: Pick<MessageStore, 'list' | 'answersFor'>
   automations: Pick<AutomationsStore, 'list' | 'listRuns'>
   tasks?: (now: number) => readonly TaskSnap[]
   routedRows?: (now: number) => readonly SiloRoutedRow[]
@@ -57,6 +57,12 @@ export function heartbeatFacts(d: HeartbeatFactsDeps, agent: Agent, since: numbe
     }
   } catch {
     /* an unreadable inbox lists nothing this time */
+  }
+  // answers: what became of its own messages, until it is told
+  try {
+    out.answers = d.messages?.answersFor(agent.id) ?? []
+  } catch {
+    /* none this time */
   }
   // failedRuns: its automations whose newest run is a failure the owner would
   // be shown (admitsFailure) — its heartbeat is not one of them

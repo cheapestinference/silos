@@ -11,6 +11,7 @@ import { useStore } from '../src/store'
 import { api } from '../src/lib/api'
 import { MASTER_ID } from '../src/lib/constants'
 import type { AgentView, Automation, MemoryLayers, SessionView } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api')
 
@@ -149,6 +150,7 @@ function makeAutomation(overrides: Partial<Automation> = {}): Automation {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   useStore.setState({ chatMode: 'chat' }) // these tests exercise the built-in chat view, not the real console
   mockedApi.agents.update.mockResolvedValue(undefined)
   mockedApi.agents.archive.mockResolvedValue(undefined)
@@ -201,7 +203,7 @@ beforeEach(() => {
     detail: null,
     filter: '',
     active: null,
-    execOut: null,
+    execOuts: {},
     modal: null,
     memoryMode: null,
     memorySaved: null,

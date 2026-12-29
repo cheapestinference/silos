@@ -150,7 +150,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
 
   return (
     <div className={inline ? 'flex flex-col gap-3' : 'flex h-full flex-col gap-3 overflow-y-auto p-4'}>
-      {errorTop ? <p className="text-sm text-terracotta">{errorTop}</p> : null}
+      {errorTop ? <p className="text-sm text-terracotta-strong">{errorTop}</p> : null}
 
       {who ? (
         <>
@@ -178,7 +178,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
                 onChange={(e) => update('name', e.target.value)}
                 className="w-full rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm outline-none focus:border-terracotta"
               />
-              {errorFieldValue === 'name' ? <p className="mt-0.5 text-xs text-terracotta">{error}</p> : null}
+              {errorFieldValue === 'name' ? <p className="mt-0.5 text-xs text-terracotta-strong">{error}</p> : null}
             </div>
           </div>
           <p className="-mt-2 text-xs text-ink-2">{agent.id}</p>
@@ -199,7 +199,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
               onChange={(e) => update('folder', e.target.value)}
               className="w-full rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-sm outline-none focus:border-terracotta disabled:opacity-50"
             />
-            {errorFieldValue === 'folder' ? <p className="mt-0.5 text-xs text-terracotta">{error}</p> : null}
+            {errorFieldValue === 'folder' ? <p className="mt-0.5 text-xs text-terracotta-strong">{error}</p> : null}
           </div>
 
           {isMaster ? null : (
@@ -217,7 +217,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
                 className="w-full resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-sm leading-relaxed outline-none placeholder:text-ink-3 focus:border-terracotta"
               />
               {errorFieldValue === 'folders' ? (
-                <p className="mt-0.5 text-xs text-terracotta">{error}</p>
+                <p className="mt-0.5 text-xs text-terracotta-strong">{error}</p>
               ) : (
                 <p className="mt-0.5 text-[11px] text-ink-3">One absolute path per line. It joins those projects; conversations still start in Folder.</p>
               )}
@@ -318,7 +318,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
 
       <div className="mt-1 flex items-center justify-between">
         {who && !isMaster ? (
-          <button type="button" onClick={onClickArchive} className="text-sm text-terracotta/80 hover:text-terracotta">
+          <button type="button" onClick={onClickArchive} className="text-sm text-terracotta-strong underline-offset-2 hover:underline">
             {confirmArchive ? 'sure? archive' : 'Archive agent'}
           </button>
         ) : (
@@ -335,7 +335,7 @@ export function SettingsTab({ agent, onDone, inline = false, fields }: { agent: 
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+            className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -479,7 +479,7 @@ function ProviderFields({
           ))}
         </select>
         {chosen?.needsKey ? (
-          <p className="mt-0.5 text-xs text-terracotta">
+          <p className="mt-0.5 text-xs text-terracotta-strong">
             This provider&rsquo;s key was cleared — paste it again in Settings › Accounts &amp; providers, or this agent won&rsquo;t start.
           </p>
         ) : null}
@@ -500,7 +500,7 @@ function ProviderFields({
                   type="button"
                   onClick={() => removeFallback(id)}
                   title="remove from chain"
-                  className="rounded-full border border-line bg-panel px-2 py-0.5 text-xs text-ink hover:border-terracotta hover:text-terracotta"
+                  className="rounded-full border border-line bg-panel px-2 py-0.5 text-xs text-ink hover:border-terracotta hover:text-terracotta-strong"
                 >
                   <span>{providerLabel(providers ?? [], id)}</span> <span aria-hidden="true">×</span>
                 </button>
@@ -618,7 +618,7 @@ export function SaveRolePack({ agentId }: { agentId: string }) {
             <button
               type="button"
               onClick={() => void save()}
-              className="text-ink underline underline-offset-2 hover:text-terracotta"
+              className="text-ink underline underline-offset-2 hover:text-terracotta-strong"
               data-testid="save-role-pack-download"
             >
               Download the pack
@@ -630,7 +630,7 @@ export function SaveRolePack({ agentId }: { agentId: string }) {
         </span>
       ) : null}
       {said ? (
-        <span className={`text-xs ${said.bad ? 'text-terracotta' : 'text-ink-2'}`} data-testid="save-role-pack-said">
+        <span className={`text-xs ${said.bad ? 'text-terracotta-strong' : 'text-ink-2'}`} data-testid="save-role-pack-said">
           {said.text}
         </span>
       ) : null}
@@ -645,7 +645,7 @@ export function SaveRolePack({ agentId }: { agentId: string }) {
               (e: unknown) => setSaid({ text: e instanceof Error ? e.message : String(e), bad: true }),
             )
           }}
-          className="text-xs text-ink underline underline-offset-2 hover:text-terracotta"
+          className="text-xs text-ink underline underline-offset-2 hover:text-terracotta-strong"
         >
           {ask.name} is not a secret — mark it so in the Vault and export
         </button>

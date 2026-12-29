@@ -18,28 +18,17 @@
 // click, and says whom it reaches).
 import { useEffect, useState, type DragEvent, type ReactNode } from 'react'
 import { Upload } from 'lucide-react'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { AgentView, ContextScope, MemoryFileInfo, MemoryLayers } from '../../lib/types'
 import { ownerText } from '../../lib/owners'
 import { readBase64 } from '../../lib/upload'
+import { changedOnDisk } from '../ChangedOnDisk'
 import { mungeFolder } from '../../lib/folder-key'
 import { BackBar, MemoryDetail } from './KnowsDetail'
 import { knowsDoors, subjectFolder, type FromConversation } from './KnowsAnatomy'
 import { useHarness } from '../../lib/harnesses'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
-
-// a title → a file name: lowercase ascii words joined by '-'
-export function noteSlug(title: string): string {
-  const s = title
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-  return s || 'note'
-}
 
 // The folder's auto-memory dir: next to the notes it already has, else
 // where the server's MemoryService.list looks for them —
@@ -54,12 +43,6 @@ function autoMemoryDir(layers: MemoryLayers, folder: string): string {
   if (first) return first.path.slice(0, first.path.lastIndexOf('/'))
   const claudeDir = layers.global.path.slice(0, layers.global.path.lastIndexOf('/'))
   return `${claudeDir}/projects/${mungeFolder(folder)}/memory`
-}
-
-function freePath(dir: string, slug: string, taken: Set<string>): string {
-  let p = `${dir}/${slug}.md`
-  for (let n = 2; taken.has(p); n++) p = `${dir}/${slug}-${n}.md`
-  return p
 }
 
 type WriteScope = 'auto' | 'agent'
@@ -85,6 +68,8 @@ function AddMemory({
   const [body, setBody] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // the server's word on the title (it names the file), said under it
+  const [titleError, setTitleError] = useState<string | null>(null)
   // "Edit CLAUDE.md": the whole file, in the same editor as a detail
   const [whole, setWhole] = useState<MemoryFileInfo | null>(null)
   const [wholeDirty, setWholeDirty] = useState(false)
@@ -170,25 +155,38 @@ function AddMemory({
     if (!layers || !canSave) return
     setSaving(true)
     setError(null)
+    setTitleError(null)
     try {
       if (scope === 'auto' && (layers.autoDir || agent.folder)) {
         const dir = autoMemoryDir(layers, agent.folder ?? '')
-        const path = freePath(dir, noteSlug(title), new Set(layers.autoMemory.map((f) => f.path)))
         const fm = [`name: ${title.trim()}`, ...(description.trim() ? [`description: ${description.trim()}`] : [])]
-        await api.memory.write(path, `---\n${fm.join('\n')}\n---\n\n${body.trim()}\n`)
+        const { path } = await api.memory.createNote(dir, title.trim(), `---\n${fm.join('\n')}\n---\n\n${body.trim()}\n`)
         onDirty(false)
         onCreated(path)
       } else if (layers.agent) {
         const path = layers.agent.path
-        const current = layers.agent.exists ? await api.memory.read(path) : ''
         const note = `${title.trim() ? `## ${title.trim()}\n\n` : ''}${body.trim()}\n`
-        const glue = current === '' ? '' : current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n'
-        await api.memory.write(path, `${current}${glue}${note}`)
+        // an append never drops anybody's line: a file the agent wrote
+        // between the read and the save is read again and appended to
+        let exists = layers.agent.exists
+        for (let tries = 0; ; tries++) {
+          const { content: current, version } = exists ? await api.memory.open(path) : { content: '', version: null }
+          const glue = current === '' ? '' : current.endsWith('\n\n') ? '' : current.endsWith('\n') ? '\n' : '\n\n'
+          try {
+            await api.memory.write(path, `${current}${glue}${note}`, { version })
+            break
+          } catch (e) {
+            const moved = changedOnDisk(e)
+            if (!moved || tries === 2) throw e
+            exists = moved.version !== null
+          }
+        }
         onDirty(false)
         onCreated(path)
       }
     } catch (e) {
-      setError(errText(e))
+      if (e instanceof ApiError && (e.body as { field?: string } | null)?.field === 'title') setTitleError(e.message)
+      else setError(errText(e))
     } finally {
       setSaving(false)
     }
@@ -210,7 +208,10 @@ function AddMemory({
               aria-checked={scope === o.id}
               aria-label={o.label}
               title={o.hint}
-              onClick={() => setScope(o.id)}
+              onClick={() => {
+                setScope(o.id)
+                setTitleError(null)
+              }}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ${
                 scope === o.id ? 'border-ink-2 bg-panel text-ink' : 'border-line text-ink-2 hover:text-ink'
               }`}
@@ -221,13 +222,25 @@ function AddMemory({
         </div>
         <p className="mt-1 text-xs text-ink-2">{options.find((o) => o.id === scope)?.hint}</p>
       </div>
-      <input
-        aria-label="Title"
-        placeholder={scope === 'auto' ? 'Title (names the file)' : 'Title (optional)'}
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        className={field}
-      />
+      <div>
+        <input
+          aria-label="Title"
+          placeholder={scope === 'auto' ? 'Title (names the file)' : 'Title (optional)'}
+          value={title}
+          onChange={(e) => {
+            setTitle(e.target.value)
+            setTitleError(null)
+          }}
+          aria-invalid={titleError !== null}
+          aria-describedby={titleError ? 'knows-title-error' : undefined}
+          className={field}
+        />
+        {titleError ? (
+          <p role="alert" id="knows-title-error" className="mt-1 text-xs text-terracotta-strong">
+            {titleError}
+          </p>
+        ) : null}
+      </div>
       {scope === 'auto' ? (
         <input
           aria-label="Description"
@@ -245,14 +258,14 @@ function AddMemory({
         onChange={(e) => setBody(e.target.value)}
         className={`${field} min-h-[10rem] resize-y font-mono text-xs leading-relaxed`}
       />
-      {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
       <div className="flex justify-end">
         <button
           type="button"
           aria-label="Save note"
           disabled={!canSave || saving}
           onClick={() => void save()}
-          className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
+          className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-50"
         >
           {saving ? 'Saving…' : 'Save'}
         </button>
@@ -267,7 +280,7 @@ function AddMemory({
                 type="button"
                 aria-label={`Edit ${f.scope} CLAUDE.md`}
                 onClick={() => setWhole(f)}
-                className="inline-flex items-center gap-1.5 hover:text-terracotta"
+                className="inline-flex items-center gap-1.5 hover:text-terracotta-strong"
               >
                 {f.scope === 'global' ? 'Edit your personal instructions' : `Edit CLAUDE.md of ${ownerText('project', { folder: agent.folder })}`}
                 {f.exists ? '' : ' (not created)'}
@@ -391,7 +404,7 @@ export function AddContext({
           }}
         />
       </label>
-      {error ? <p className="text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="text-xs text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }

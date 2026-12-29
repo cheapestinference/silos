@@ -11,7 +11,9 @@ import { readSidebarList, writeSidebarList } from '../lib/tasks-prefs'
 import type { Page } from './types'
 import type { State } from './state'
 import { renameSessionInAgents, markSeenInAgents, WARMING_RETRY_MS } from './helpers'
+import { draftKeyOf } from './selectors'
 import type { ChatEngine } from './engine'
+import { setArchivedAgents } from '../lib/agent-name'
 
 export type SessionsSlice = Pick<
   State,
@@ -28,6 +30,7 @@ export type SessionsSlice = Pick<
   | 'nowTick'
   | 'chosenProject'
   | 'newChatOpen'
+  | 'newChatSeq'
   | 'newChatTitle'
   | 'pendingConsoleId'
   | 'consoleCue'
@@ -43,6 +46,7 @@ export type SessionsSlice = Pick<
   | 'readSession'
   | 'closeReading'
   | 'startNewConversation'
+  | 'returnToNewConversation'
   | 'setNewChatTitle'
   | 'setPendingConsole'
   | 'askAgentAboutFile'
@@ -54,7 +58,11 @@ export type SessionsSlice = Pick<
 export const createSessionsSlice =
   (engine: ChatEngine): StateCreator<State, [], [], SessionsSlice> =>
   (set, get) => {
-    const { clearLiveRefetchTimer } = engine
+    const { clearLiveRefetchTimer, birthOf } = engine
+    // never handed out twice, though Back can put an earlier one on screen — nor
+    // after a reload, whose history entries still name the ones before it
+    let lastSeq = Date.now()
+    const nextSeq = (): number => ++lastSeq
     // the pending re-read of a partial overview (see loadOverview).
     let warmingRetry: ReturnType<typeof setTimeout> | null = null
 
@@ -72,12 +80,14 @@ export const createSessionsSlice =
       chosenProject: null,
       readingSession: null,
       newChatOpen: false,
+      newChatSeq: lastSeq,
       newChatTitle: null,
       pendingConsoleId: null,
       consoleCue: null,
 
       async loadOverview() {
         const ov = await api.overview()
+        setArchivedAgents(ov.archived ?? [])
         set({ agents: ov.agents, warming: ov.warming, home: ov.home ?? '', serverBuild: ov.build })
         // a list read while the server's index is still warming (right after
         // a restart, the reconnect resync lands there) is PARTIAL, and nothing
@@ -120,12 +130,12 @@ export const createSessionsSlice =
           const page: Page = { kind: 'agent', id }
           const base = {
             selectedAgentId: id,
-            execOut: null,
             mobileView: 'chat' as const,
             chosenProject: null,
             selected: null,
             detail: null,
             newChatOpen: false,
+            newChatSeq: nextSeq(),
             newChatTitle: null,
             agentFrom: null,
             viewingFile: null,
@@ -195,9 +205,9 @@ export const createSessionsSlice =
           const unreadAgentIds = owner && s.unreadAgentIds.has(owner) ? new Set([...s.unreadAgentIds].filter((a) => a !== owner)) : s.unreadAgentIds
           return {
             selected: { folder, id },
+            focusConversation: opts?.focus ? `${folder}/${id}` : null,
             agents: markSeenInAgents(s.agents, folder, id),
             detail: null,
-            execOut: null,
             mobileView: 'chat',
             // opening an already-existing session also resets the chosen
             // project — it's no longer needed (the session carries its own
@@ -217,6 +227,7 @@ export const createSessionsSlice =
             knowsDrawer: null,
             providerPanel: null,
             newChatOpen: false,
+            newChatSeq: nextSeq(),
             newChatTitle: null,
             unreadAgentIds,
             // the cascade's visible levels are PER CONVERSATION — they reset
@@ -282,21 +293,21 @@ export const createSessionsSlice =
         //
         // closing the session also closes any facet that was covering it and
         // turns off "new chat" mode — a closed conversation must not leave either one hanging.
-        set({
+        set(() => ({
           selected: null,
           detail: null,
-          execOut: null,
           mobileView: 'list',
           agentFrom: null,
           viewingFile: null,
           knowsDrawer: null,
           providerPanel: null,
           newChatOpen: false,
+          newChatSeq: nextSeq(),
           newChatTitle: null,
           convPrefs: {},
           pendingConvPrefs: {},
           turnOverrides: {},
-        })
+        }))
       },
 
       // the single source of truth for renaming: applied optimistically in
@@ -354,6 +365,19 @@ export const createSessionsSlice =
       startNewConversation() {
         get().closeSession() // zeroes out selected/detail
         set({ mobileView: 'chat', newChatOpen: true, newChatTitle: null, pendingConsoleId: null, consoleCue: null })
+      },
+
+      async returnToNewConversation(agentId, view) {
+        const birth = birthOf(view)
+        get().selectAgent(agentId)
+        if (birth?.session) {
+          await get().openSession(birth.session.folder, birth.session.id)
+          return
+        }
+        get().startNewConversation()
+        const [chat, seq] = view.split('#')
+        if (chat !== draftKeyOf(null, agentId) || !Number.isSafeInteger(Number(seq))) return
+        set({ newChatSeq: Number(seq), pendingConvPrefs: birth?.convPrefs ?? {}, chosenProject: birth?.cwd ?? null })
       },
 
       setNewChatTitle(title) {

@@ -5,7 +5,7 @@
 // tested in silos-id/test/.
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createHash, createPublicKey, createSign, generateKeyPairSync, type KeyObject } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
@@ -23,6 +23,12 @@ import { CompleteService } from '../src/complete-service.js'
 import { PrefsStore } from '../src/prefs-store.js'
 import { MemoryService } from '../src/memory-service.js'
 import { buildServer } from '../src/server.js'
+import { PeopleStore, PEOPLE_MAX } from '../src/people-store.js'
+import { AgentTokens } from '../src/agent-tokens.js'
+import { PushSubscriptionsStore } from '../src/web-push.js'
+import { SessionTokenStore } from '../src/session-tokens.js'
+import { createServer } from 'node:http'
+import { DoorPass } from '../src/apps/door-pass.js'
 
 const NOW = 1_700_000_000_000
 const nowSec = Math.floor(NOW / 1000)
@@ -125,6 +131,7 @@ async function instance(opts: {
   onOwnerActivity?: () => void
   claimOwner?: (email: string) => void
   allowlist?: () => string[]
+  extra?: (dataDir: string, registry: AgentRegistry) => Partial<Parameters<typeof buildServer>[0]>
 }): Promise<FastifyInstance> {
   const base = mkdtempSync(join(tmpdir(), 'silos-id-'))
   const root = join(base, 'projects')
@@ -161,6 +168,7 @@ async function instance(opts: {
     ...(opts.onOwnerActivity ? { onOwnerActivity: opts.onOwnerActivity } : {}),
     ...(opts.claimOwner ? { claimOwner: opts.claimOwner } : {}),
     ...(opts.allowlist ? { allowlist: opts.allowlist } : {}),
+    ...opts.extra?.(dataDir, registry),
   })
 }
 
@@ -581,6 +589,124 @@ describe('claiming an unclaimed instance', () => {
   })
 })
 
+describe('the people the owner added', () => {
+  const PERSON = 'Ana@Example.com'
+
+  it('the store: added once whatever the case, trimmed, kept on disk 0600; refuses what is not one address, an owner’s own email and more than the cap', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'silos-people-'))
+    const people = new PeopleStore(dir, () => new Date(NOW))
+    expect(people.add(`  ${PERSON} `, [OWNER])).toEqual({ email: PERSON, addedAt: new Date(NOW).toISOString() })
+    people.add('ana@example.com', [OWNER])
+    expect(people.list()).toHaveLength(1)
+    for (const bad of [
+      '',
+      'ana',
+      'ana@example',
+      'a@example.com,b@example.com',
+      'a,b@example.com',
+      'a b@example.com',
+      '<a@example.com>',
+      `${'a'.repeat(300)}@example.com`,
+      7,
+      null,
+      OWNER.toUpperCase(),
+    ]) {
+      expect(() => people.add(bad, [OWNER]), String(bad)).toThrow()
+    }
+    expect(statSync(join(dir, 'people.json')).mode & 0o777).toBe(0o600)
+    for (let i = 1; i < PEOPLE_MAX; i++) people.add(`p${i}@example.com`, [OWNER])
+    expect(() => people.add('one-more@example.com', [OWNER])).toThrow()
+    expect(new PeopleStore(dir).list()).toHaveLength(PEOPLE_MAX)
+    expect(people.remove('ANA@example.com')).toBe(true)
+    expect(people.remove('ana@example.com')).toBe(false)
+    expect(new PeopleStore(dir).has(PERSON)).toBe(false)
+    // an unreadable file adds nobody
+    writeFileSync(join(dir, 'people.json'), '{nope')
+    expect(new PeopleStore(dir).list()).toEqual([])
+  })
+
+  let app: FastifyInstance
+  let people: PeopleStore
+  let sessions: SessionTokenStore
+  let push: PushSubscriptionsStore
+  let agentBearer: string
+
+  beforeEach(async () => {
+    const client = new SilosIdClient({ brokerUrl: BROKER, publicOrigin: INSTANCE, ownerEmails: [OWNER] }, { fetchImpl: brokerFetch(broker()), now: () => NOW })
+    sessions = new SessionTokenStore()
+    app = await instance({
+      client,
+      extra: (dataDir, registry) => {
+        people = new PeopleStore(dataDir)
+        push = new PushSubscriptionsStore(dataDir)
+        registry.create({ id: 'builder', name: 'Builder', folder: dataDir })
+        const agentTokens = new AgentTokens(dataDir)
+        agentBearer = agentTokens.tokenFor('builder')
+        return { people, sessions, agentTokens, push: { devices: push, doorbell: {} as never } }
+      },
+    })
+  })
+
+  const as = (token: string) => ({ ...REMOTE, 'x-token': token })
+  const add = (token: string, email: unknown) => app.inject({ method: 'POST', url: '/api/people', headers: as(token), payload: { email } })
+  const drop = (token: string, email: string) => app.inject({ method: 'DELETE', url: `/api/people/${encodeURIComponent(email)}`, headers: as(token) })
+
+  it('the owner — the access token or a session under an owner’s email — adds; the person’s session then passes the guard', async () => {
+    const person = sessions.issue('ana@example.com')
+    expect((await app.inject({ url: '/api/overview', headers: as(person) })).statusCode).toBe(401) // not added yet
+    expect((await add(TOKEN, PERSON)).statusCode).toBe(201)
+    expect((await add(sessions.issue(OWNER), 'bo@example.com')).statusCode).toBe(201)
+    expect((await app.inject({ url: '/api/overview', headers: as(person) })).statusCode).toBe(200)
+    expect((await add(TOKEN, OWNER)).statusCode).toBe(400)
+    const seen = (await app.inject({ url: '/api/people', headers: as(person) })).json()
+    expect(seen).toMatchObject({ owners: [OWNER], mayManage: false, remoteSignIn: true, address: INSTANCE })
+    expect(seen.people.map((p: { email: string }) => p.email)).toEqual([PERSON, 'bo@example.com'])
+  })
+
+  it('an added person and an agent’s bearer never manage people; neither does a request with no identity', async () => {
+    await add(TOKEN, PERSON)
+    const person = sessions.issue('ana@example.com')
+    expect((await add(person, 'mallory@example.com')).statusCode).toBe(403)
+    expect((await drop(person, PERSON)).statusCode).toBe(403)
+    const bearer = { authorization: `Bearer ${agentBearer}` }
+    for (const method of ['GET', 'POST', 'DELETE'] as const) {
+      const url = method === 'DELETE' ? `/api/people/${encodeURIComponent(PERSON)}` : '/api/people'
+      expect(
+        (await app.inject({ method, url, headers: bearer, ...(method === 'POST' ? { payload: { email: 'mallory@example.com' } } : {}) })).statusCode,
+        method,
+      ).toBe(403)
+    }
+    expect((await app.inject({ method: 'POST', url: '/api/people', payload: { email: 'mallory@example.com' } })).statusCode).toBe(401)
+    expect(people.list().map((p) => p.email)).toEqual([PERSON])
+  })
+
+  it('removing a person ends their sessions and their push devices at once — nobody else’s', async () => {
+    await add(TOKEN, PERSON)
+    const person = sessions.issue('ana@example.com')
+    const owner = sessions.issue(OWNER)
+    const keys = { p256dh: 'p', auth: 'a' }
+    push.add({ endpoint: 'https://push.example.com/a', keys }, 'phone', '', new Date(NOW), 'ana@example.com')
+    push.add({ endpoint: 'https://push.example.com/o', keys }, 'phone', '', new Date(NOW), OWNER)
+    expect((await drop(TOKEN, 'ANA@example.com')).statusCode).toBe(200)
+    expect(sessions.validate(person)).toBeNull()
+    expect(sessions.validate(owner)).not.toBeNull()
+    expect((await app.inject({ url: '/api/overview', headers: as(person) })).statusCode).toBe(401)
+    expect(push.list().map((d) => d.by)).toEqual([OWNER])
+    expect((await drop(TOKEN, PERSON)).statusCode).toBe(404)
+  })
+
+  it('with remote sign-in off nobody is added', async () => {
+    const off = await instance({ client: null as never, extra: (dataDir) => ({ people: new PeopleStore(dataDir) }) })
+    const res = await off.inject({ method: 'POST', url: '/api/people', headers: { 'x-token': TOKEN }, payload: { email: PERSON } })
+    expect(res.statusCode).toBe(409)
+    expect((await off.inject({ url: '/api/people', headers: { 'x-token': TOKEN } })).json()).toMatchObject({
+      remoteSignIn: false,
+      address: null,
+      mayManage: true,
+    })
+  })
+})
+
 describe('Silos ID client mode from the environment', () => {
   it('SILOS_ID_URL turns it on; unset is off, whatever else is set', () => {
     const env = { SILOS_ID_URL: BROKER, SILOS_PUBLIC_URL: INSTANCE, SILOS_OWNER_EMAIL: OWNER }
@@ -673,5 +799,64 @@ describe('server.env — the deploy settings an install keeps across restarts', 
     const line = serverEnvWarning(parsed)!
     expect(line).toContain('SILOS_TOKEN')
     expect(line).not.toContain('secret-value')
+  })
+})
+
+describe("the apps' door ends with the sign-in that opened it", () => {
+  it("signing out takes this browser's pass and closes what it holds open; a session revoked elsewhere loses both too", async () => {
+    const fake = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      if (req.url === '/x/stream')
+        res.write('open') // held open, as an app's terminal is
+      else res.end('app')
+    })
+    await new Promise<void>((done) => fake.listen(0, '127.0.0.1', done))
+    const sessions = new SessionTokenStore()
+    const b = broker()
+    const client = new SilosIdClient({ brokerUrl: BROKER, publicOrigin: INSTANCE, ownerEmails: [OWNER] }, { fetchImpl: brokerFetch(b), now: () => NOW })
+    const app = await instance({
+      client,
+      extra: () => ({
+        sessions,
+        socketSweepMs: 20,
+        doorApps: () => [{ id: 'a', name: 'App', door: { prefixes: ['/x/'], paths: [], page: '/x/' }, port: (fake.address() as { port: number }).port }],
+      }),
+    })
+    try {
+      await app.listen({ port: 0, host: '127.0.0.1' })
+      const at = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`
+      const holding = async (cookie: string): Promise<{ ended: Promise<unknown> }> => {
+        const res = await fetch(`${at}/x/stream`, { headers: { ...REMOTE, cookie } })
+        expect(res.status).toBe(200)
+        const reader = res.body!.getReader()
+        const drain = async (): Promise<void> => {
+          while (!(await reader.read()).done) {
+            /* until it is cut */
+          }
+        }
+        return { ended: drain().catch(() => 'cut') }
+      }
+      const status = async (cookie: string): Promise<number> => (await fetch(`${at}/x/page`, { headers: { ...REMOTE, cookie } })).status
+      const passOf = (session: string): string => new DoorPass(() => TOKEN).cookie(false, sessions.binding(session)!).split(';')[0]!
+
+      const mine = sessions.issue(OWNER)
+      const pass = passOf(mine)
+      const held = await holding(pass)
+      const out = await fetch(`${at}/api/auth/logout`, { method: 'POST', headers: { ...REMOTE, 'x-token': mine, cookie: pass } })
+      expect(out.headers.get('set-cookie')).toMatch(/^silos_door=; Path=\/; Max-Age=0/)
+      await held.ended
+      expect(await status(pass)).toBe(401) // a copy of the cookie is worth nothing either
+
+      const other = sessions.issue(OWNER)
+      const second = passOf(other)
+      const still = await holding(second)
+      sessions.revoke(other)
+      await still.ended
+      expect(await status(second)).toBe(401)
+    } finally {
+      fake.closeAllConnections()
+      await app.close()
+      await new Promise((done) => fake.close(done))
+    }
   })
 })

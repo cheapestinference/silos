@@ -4,10 +4,10 @@ import type { StoreApi } from 'zustand'
 import { api } from '../lib/api'
 import { activeTrim, NO_TRIM } from '../lib/active-trim'
 import { pastVerbForTurn } from '../lib/thinking-verbs'
-import type { ConvPrefs, Turn } from '../lib/types'
+import type { ConvPrefs, ExecOutcome, Turn } from '../lib/types'
 import { stepDesc } from '../lib/tool-summary'
 import { resolveEffective } from '../lib/cockpit'
-import type { ActiveStep, ChatTurnState, TurnReceipt } from './types'
+import type { ActiveStep, ChatTurnState, QueueItem, TurnReceipt } from './types'
 import type { State } from './state'
 import {
   BUFFER_TTL_MS,
@@ -20,7 +20,7 @@ import {
   isBatchable,
   markSeenInAgents,
 } from './helpers'
-import { sessionViewOf } from './selectors'
+import { draftKeyOf, sessionViewOf, turnInView } from './selectors'
 
 // the chat turn engine: the store's private machinery, created ONCE per store
 // (see ../store.ts) and shared by the slices that need it. It owns the
@@ -131,6 +131,66 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
     return list.map((e) => e.ev)
   }
 
+  // a POST is on its way: its turn is not in `active` yet, but there is one
+  // turn at a time — a send meanwhile queues behind it (a second message typed
+  // in a new chat before the 202 would otherwise open a second conversation).
+  let posting = false
+  function isPosting(): boolean {
+    return posting
+  }
+
+  // Everything still on its way for a view is keyed by it (viewKeyOf) and
+  // re-keyed in ONE place when its conversation gets its id (landView): the
+  // queue, the !command outputs, the commands still running, and what a new
+  // chat was started with.
+  const running = new Set<{ view: string }>()
+  async function runCommand(agentId: string, command: string, view: string): Promise<void> {
+    const run = { view }
+    running.add(run)
+    const startedAt = Date.now()
+    // a request that fails is an outcome like any other: it lands where the
+    // output would have, never in whatever conversation is open by then
+    const out: ExecOutcome = await api.exec(agentId, command).catch((e: unknown) => ({
+      stdout: '',
+      stderr: '',
+      code: null,
+      ms: Date.now() - startedAt,
+      truncated: false,
+      failed: e instanceof Error ? e.message : String(e),
+    }))
+    running.delete(run)
+    set((s) => ({ execOuts: { ...s.execOuts, [run.view]: out } }))
+  }
+
+  // a new chat something was sent from: its picks and folder, and — once its
+  // conversation got its id with the owner elsewhere — that conversation.
+  interface Birth {
+    convPrefs?: ConvPrefs
+    cwd?: string
+    session?: { folder: string; id: string }
+  }
+  const births = new Map<string, Birth>()
+  function noteBirth(view: string, birth: Birth): void {
+    births.set(view, birth)
+  }
+  function birthOf(view: string): Birth | undefined {
+    return births.get(view)
+  }
+
+  function landView(agentId: string, from: string, session: { folder: string; id: string }, inView: boolean): void {
+    const to = draftKeyOf(session, agentId)
+    set((s) => {
+      const { [from]: out, ...others } = s.execOuts
+      return { queue: landQueue(s.queue, agentId, from, session), ...(out ? { execOuts: { ...others, [to]: out } } : {}) }
+    })
+    for (const run of running) if (run.view === from) run.view = to
+    // whoever watched it be born is already in the conversation: Back from
+    // there leaves it, it does not lead to it again
+    const birth = births.get(from)
+    if (inView) births.delete(from)
+    else if (birth) births.set(from, { ...birth, session })
+  }
+
   // the core of sending a chat: used both by send() (dest = the CURRENT
   // selection) and by draining the queue (dest = the snapshot captured
   // when queued) — never reads selectedAgentId/selected, so the drain
@@ -138,12 +198,30 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
   // Returns whether the turn was actually POSTed (true) or the request threw
   // (false) — the queue drain relies on this to not strand later messages when
   // one send fails (a network blip, or the dev server restarting mid-drain).
+  // What to do with a failed text is the caller's: a direct send gives it back
+  // to its conversation's composer, a queued one goes back to the queue.
   async function sendTo(
-    dest: { agentId: string; session: { folder: string; id: string } | null; cwd?: string; overrides?: ConvPrefs; convPrefs?: ConvPrefs; title?: string },
+    dest: {
+      agentId: string
+      session: { folder: string; id: string } | null
+      cwd?: string
+      overrides?: ConvPrefs
+      convPrefs?: ConvPrefs
+      title?: string
+      target?: string
+    },
     text: string,
     memoryPath?: string,
   ): Promise<boolean> {
-    set({ execOut: null })
+    posting = true
+    const target = dest.session ? draftKeyOf(dest.session, dest.agentId) : dest.target
+    // a !command's output leaves only the view this message is sent from
+    if (target !== undefined && get().execOuts[target]) {
+      set((s) => {
+        const { [target]: _shown, ...others } = s.execOuts
+        return { execOuts: others }
+      })
+    }
     // an honest echo: what the cascade requests for THIS turn — for a
     // resume, the server also applies the destination conversation's
     // prefs. Those prefs travel in the dest's SNAPSHOT (captured on
@@ -178,6 +256,8 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
           // chat-init overwrites with the server's truth (a fork of an
           // external session lands on a NEW id).
           sessionKey: dest.session ? `${dest.session.folder}/${dest.session.id}` : null,
+          ...(target !== undefined ? { target } : {}),
+          ...(!dest.session && dest.convPrefs !== undefined ? { birthPrefs: dest.convPrefs } : {}),
           userText: text,
           thinkingText: '',
           lastEvent: 'init',
@@ -192,10 +272,10 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
       for (const ev of drainBuffer(turnId)) applyChatEvent(ev)
       return true
     } catch (e) {
-      // don't lose the message: the Composer restores it from failedDraft,
-      // but only when the visible agent is dest.agentId.
-      set({ error: e instanceof Error ? e.message : String(e), failedDraft: { agentId: dest.agentId, text } })
+      set({ error: e instanceof Error ? e.message : String(e) })
       return false
+    } finally {
+      posting = false
     }
   }
 
@@ -205,11 +285,14 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
   // re-insert the item at the front (nothing is lost, the error is surfaced by
   // sendTo) and stop, rather than dropping it and silently stranding every
   // message behind it. The next successful send/turn re-pumps the queue.
-  async function drainNext(): Promise<void> {
+  // `failedTarget`: a send from that view just failed — a follow-up waiting for
+  // the conversation it would have started is not sent alone as a new one.
+  async function drainNext(failedTarget?: string): Promise<void> {
+    if (posting) return // that turn's end drains
     const { queue } = get()
-    const first = queue[0]
+    const first = queue.find((q) => !(failedTarget !== undefined && q.session === null && q.target === failedTarget))
     if (!first) return
-    set({ queue: queue.slice(1) })
+    set({ queue: queue.filter((q) => q !== first) })
     const ok = await sendTo(
       {
         agentId: first.agentId,
@@ -218,11 +301,27 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
         ...(first.overrides !== undefined ? { overrides: first.overrides } : {}),
         ...(first.convPrefs !== undefined ? { convPrefs: first.convPrefs } : {}),
         ...(first.title !== undefined ? { title: first.title } : {}),
+        ...(first.target !== undefined ? { target: first.target } : {}),
       },
       first.text,
       first.memoryPath,
     )
     if (!ok) set((s) => ({ queue: [first, ...s.queue] }))
+  }
+
+  // a turn landed in its conversation: what is queued behind it, written in the
+  // view it was sent from, goes to that same conversation — a new chat's
+  // follow-ups, and those of a conversation that continues in a fork.
+  function landQueue(queue: QueueItem[], agentId: string, from: string, session: { folder: string; id: string }): QueueItem[] {
+    return queue.map((q) => {
+      if (q.agentId !== agentId || (q.session ? draftKeyOf(q.session, q.agentId) : q.target) !== from) return q
+      const landed: QueueItem = { ...q, session }
+      // a new chat's own: the conversation has its folder and its name already
+      delete landed.target
+      delete landed.cwd
+      delete landed.title
+      return landed
+    })
   }
 
   // best effort: a step opened by chat-tool may not carry a `desc` (the
@@ -276,9 +375,12 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
       // peers and strips the skills/memory preambles on both sides
       // (stripAgentContext, see lib/agent-context.ts) — the same nuances as
       // the logic it replaces.
-      const trim = s.active ? activeTrim(turns, s.active.userText, s.active.text) : NO_TRIM
+      // Only the open conversation's own turn: another's echo is not in these
+      // turns, and its trim must not be measured against them.
+      const own = s.active !== null && turnInView(s.active, s) ? s.active : null
+      const trim = own ? activeTrim(turns, own.userText, own.text, own.steered ?? []) : NO_TRIM
       const userTextPersisted = trim.echoed
-      const enrichedSteps = s.active?.steps ? enrichSteps(s.active.steps, newTurns) : s.active?.steps
+      const enrichedSteps = own?.steps ? enrichSteps(own.steps, newTurns) : own?.steps
       // Everything but `turns` in a delta patch is COMPLETE (the server
       // computes context, subagents, execution… regardless of `since`), so
       // the patch replaces the previous detail field by field and a field
@@ -288,9 +390,8 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
       // count — "14 of 26" flickering with the record's "8 of 17").
       return {
         detail: { ...s.detail, ...patch, turns },
-        userTextPersisted,
-        liveTrim: trim,
-        ...(s.active && enrichedSteps !== s.active.steps ? { active: { ...s.active, steps: enrichedSteps } } : {}),
+        ...(own || !s.active ? { userTextPersisted, liveTrim: trim } : {}),
+        ...(own && enrichedSteps !== own.steps ? { active: { ...own, steps: enrichedSteps } } : {}),
       }
     })
   }
@@ -413,29 +514,43 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
     if (!current || current.turnId !== ev.turnId) return
     switch (ev.ev) {
       case 'chat-init': {
+        // the view follows the turn only while it still shows what the turn
+        // was sent from: whoever moved on (another conversation, a fresh new
+        // chat, the agent's page) stays where they are.
+        const inView = turnInView(current, get())
         const sel = get().selected
+        const session = { folder: ev.folder, id: ev.sessionId }
+        const key = draftKeyOf(session, current.agentId)
         // fork: the open session had an id and the turn starts on ANOTHER
         // one (continuing an external session as a new branch). `detail`
         // stays the old session's until chat-done's refetch — if it isn't
         // cleared now, its banner (e.g. "terminal session") stays stuck over
         // the new branch for the whole stream.
-        const isFork = sel !== null && sel.id !== ev.sessionId
+        const isFork = inView && sel !== null && sel.id !== ev.sessionId
+        const isBirth = inView && sel === null
         // a new chat (newChatOpen) already has a genuinely persisted
         // session as soon as chat-init arrives — the flag turns off
         // (selected alone already sustains the CONVERSATION VIEW).
-        if (!sel || isFork) set({ selected: { folder: ev.folder, id: ev.sessionId }, newChatOpen: false })
+        if (isBirth || isFork) {
+          // what is half-typed there moves with the conversation: under the
+          // old key it would wait in the agent's next new chat
+          const was = draftKeyOf(sel, get().selectedAgentId)
+          const { [was]: typed, ...drafts } = get().drafts
+          set({ selected: session, newChatOpen: false, ...(typed !== undefined ? { drafts: { ...drafts, [key]: typed } } : {}) })
+        }
+        const from = current.sessionKey ?? current.target
+        if (from && from !== key) landView(current.agentId, from, session, inView)
         // slash menu: THIS session's real commands (if the init brought
         // them) are cached under its key — the composer will offer them in
         // its '/' menu. A REPLACE of the entry (not a merge): the SDK
         // resends the full list.
         if (ev.slashCommands && ev.slashCommands.length > 0) {
-          const key = `${ev.folder}/${ev.sessionId}`
           set((s) => ({ slashCommandsBySession: { ...s.slashCommandsBySession, [key]: ev.slashCommands! } }))
         }
         set({
           active: {
             ...current,
-            sessionKey: `${ev.folder}/${ev.sessionId}`,
+            sessionKey: key,
             // an honest echo: the truth of the process that started —
             // CockpitChips compares it against active.requested.
             echo: {
@@ -449,10 +564,11 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
         // prefs (set before the first send) are assigned to its
         // folder/sessionId key (fire-and-forget persistence, the same
         // criterion as setConversationPref) and become the open
-        // conversation's convPrefs.
-        const pendingPrefs = get().pendingConvPrefs
-        if (!sel && Object.keys(pendingPrefs).length > 0) {
-          set({ convPrefs: pendingPrefs, pendingConvPrefs: {} })
+        // conversation's convPrefs. With another view open, it keeps the
+        // ones it was sent with and what is on screen is untouched.
+        const pendingPrefs = isBirth ? get().pendingConvPrefs : !current.sessionKey ? (current.birthPrefs ?? {}) : {}
+        if (Object.keys(pendingPrefs).length > 0) {
+          if (isBirth) set({ convPrefs: pendingPrefs, pendingConvPrefs: {} })
           api.conversationPrefs.patch(ev.folder, ev.sessionId, pendingPrefs).catch((e: unknown) => {
             console.warn('failed to save the conversation preference:', e)
           })
@@ -568,7 +684,22 @@ export function createChatEngine(set: StoreApi<State>['setState'], get: StoreApi
     }
   }
 
-  return { interruptedTurns, sendTo, refetchDelta, triggerLiveRefetch, clearLiveRefetchTimer, purgeBuffer, bufferEvent, applyChatEvent, finishTurn }
+  return {
+    interruptedTurns,
+    sendTo,
+    runCommand,
+    noteBirth,
+    birthOf,
+    isPosting,
+    drainNext,
+    refetchDelta,
+    triggerLiveRefetch,
+    clearLiveRefetchTimer,
+    purgeBuffer,
+    bufferEvent,
+    applyChatEvent,
+    finishTurn,
+  }
 }
 
 export type ChatEngine = ReturnType<typeof createChatEngine>

@@ -124,6 +124,8 @@ COPY plugin-opencode/silos.ts plugin-opencode/package.json plugin-opencode/READM
 # levels up from server/dist/silos). Without it every silo reads as `error`
 # in exactly these deploys (.dockerignore re-includes only this subfolder).
 COPY docs/standard ./docs/standard
+# packages Silos ships for its apps' `add` step (bundled — server/src/apps/steps.ts)
+COPY apps/roam/door ./apps/roam/door
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data && chown silos:silos /data \
   && printf '%s\n' 'case ":$PATH:" in *:/data/home/.local/bin:*) ;; *) PATH="$PATH:/data/home/.local/bin:/data/home/go/bin:/data/home/.cargo/bin" ;; esac' >/etc/profile.d/silos-path.sh

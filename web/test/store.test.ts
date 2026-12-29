@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useStore } from '../src/store'
+import { useStore, viewKeyOf, queuedHere, execOutHere } from '../src/store'
 import { api } from '../src/lib/api'
 import { MASTER_ID } from '../src/lib/constants'
 import type { AgentView, SessionCounts, SessionView } from '../src/lib/types'
@@ -51,10 +51,10 @@ beforeEach(() => {
     detail: null,
     filter: '',
     active: null,
-    execOut: null,
+    execOuts: {},
     modal: null,
     error: null,
-    failedDraft: null,
+    failedDrafts: {},
     queue: [],
     userTextPersisted: false,
     connection: 'connected',
@@ -146,6 +146,7 @@ describe('send', () => {
         status: 'streaming',
         userText: 'hi again',
         sessionKey: 'f/s1',
+        target: 'f/s1',
         thinkingText: '',
         lastEvent: 'init',
         startedAt: expect.any(Number),
@@ -276,7 +277,7 @@ describe('send', () => {
     }
   })
 
-  it("with '!command' calls api.exec, saves execOut, and doesn't touch active", async () => {
+  it("with '!command' calls api.exec, keeps its output, and doesn't touch active", async () => {
     useStore.setState({ selectedAgentId: 'a1', agents: [makeAgent({ id: 'a1' })], active: null })
     mockedApi.exec.mockResolvedValue({ stdout: 'out', stderr: '', code: 0, ms: 3, truncated: false })
 
@@ -284,7 +285,7 @@ describe('send', () => {
 
     expect(mockedApi.exec).toHaveBeenCalledWith('a1', 'ls -la')
     expect(mockedApi.chat).not.toHaveBeenCalled()
-    expect(useStore.getState().execOut).toEqual({ stdout: 'out', stderr: '', code: 0, ms: 3, truncated: false })
+    expect(execOutHere(useStore.getState())).toEqual({ stdout: 'out', stderr: '', code: 0, ms: 3, truncated: false })
     expect(useStore.getState().active).toBeNull()
   })
 
@@ -325,32 +326,35 @@ describe('send', () => {
     }
   })
 
-  it('if api.chat fails, saves the global error and does NOT lose the text (failedDraft) nor leave active hanging', async () => {
-    useStore.setState({ selectedAgentId: 'a1', agents: [makeAgent({ id: 'a1' })], active: null, error: null, failedDraft: null })
+  it('if api.chat fails, saves the global error and does NOT lose the text (failedDrafts) nor leave active hanging', async () => {
+    useStore.setState({ selectedAgentId: 'a1', agents: [makeAgent({ id: 'a1' })], active: null, error: null, failedDrafts: {} })
     mockedApi.chat.mockRejectedValueOnce(new Error('the server did not respond'))
 
     await useStore.getState().send('an important message')
 
     expect(useStore.getState().error).toBe('the server did not respond')
-    // failedDraft carries the destination agent — a failure targeting
+    // failedDrafts carries the destination agent — a failure targeting
     // another agent (a queue drain) must not be restorable over the
     // composer of whichever agent is being viewed at that moment.
-    expect(useStore.getState().failedDraft).toEqual({ agentId: 'a1', text: 'an important message' })
+    expect(useStore.getState().failedDrafts).toEqual({ 'new:a1': 'an important message' })
     expect(useStore.getState().active).toBeNull()
   })
 
-  it('clears execOut when starting a normal chat (not when doing !exec)', async () => {
+  it("a message clears the !command output of the conversation it is sent in, and no other's", async () => {
+    const out = { stdout: 'old', stderr: '', code: 0, ms: 1, truncated: false }
     useStore.setState({
       selectedAgentId: 'a1',
       agents: [makeAgent({ id: 'a1' })],
       active: null,
-      execOut: { stdout: 'old', stderr: '', code: 0, ms: 1, truncated: false },
+      selected: null,
+      newChatSeq: 1,
+      execOuts: { 'new:a1#1': out, 'f/B': out },
     })
     mockedApi.chat.mockResolvedValue({ turnId: 't9' })
 
     await useStore.getState().send('hi')
 
-    expect(useStore.getState().execOut).toBeNull()
+    expect(useStore.getState().execOuts).toEqual({ 'f/B': out })
   })
 })
 
@@ -722,6 +726,7 @@ describe('the activity tree — steps, subagents and tokens', () => {
   it("a live refetch enriches a description-less step's desc with the most recent persisted toolUse of the same name", async () => {
     const meta = makeSession({ folder: 'f', id: 's1', agentId: 'a1' })
     useStore.setState({
+      selectedAgentId: 'a1',
       selected: { folder: 'f', id: 's1' },
       detail: { meta, turns: [{ index: 0, role: 'user', text: 'hi', tools: [], ts: null }], total: 1 },
       active: {
@@ -772,30 +777,17 @@ describe('userText on the active turn (an optimistic bubble)', () => {
   })
 })
 
-describe('execOut clears on a context change', () => {
-  it('openSession clears execOut', async () => {
-    useStore.setState({ execOut: { stdout: 'x', stderr: '', code: 0, ms: 1, truncated: false } })
+describe('a !command output stays in its conversation', () => {
+  it.each([
+    ['openSession', () => useStore.getState().openSession('f', 's1')],
+    ['closeSession', () => useStore.getState().closeSession()],
+    ['selectAgent', () => useStore.getState().selectAgent('a9')],
+  ])('%s leaves it behind', async (_name, go) => {
     mockedApi.sessionDetail.mockResolvedValue({ meta: makeSession(), turns: [], total: 0 })
-
-    await useStore.getState().openSession('f', 's1')
-
-    expect(useStore.getState().execOut).toBeNull()
-  })
-
-  it('closeSession clears execOut', () => {
-    useStore.setState({ execOut: { stdout: 'x', stderr: '', code: 0, ms: 1, truncated: false } })
-
-    useStore.getState().closeSession()
-
-    expect(useStore.getState().execOut).toBeNull()
-  })
-
-  it('selectAgent clears execOut', () => {
-    useStore.setState({ execOut: { stdout: 'x', stderr: '', code: 0, ms: 1, truncated: false } })
-
-    useStore.getState().selectAgent('a9')
-
-    expect(useStore.getState().execOut).toBeNull()
+    useStore.setState({ selected: { folder: 'f', id: 'A' }, execOuts: { 'f/A': { stdout: 'x', stderr: '', code: 0, ms: 1, truncated: false } } })
+    expect(execOutHere(useStore.getState())?.stdout).toBe('x')
+    await go()
+    expect(execOutHere(useStore.getState())).toBeNull()
   })
 })
 
@@ -1065,6 +1057,7 @@ describe('nowTick — a live-derived clock', () => {
 describe("applyWs — chat-init (a fork's banner does not stick)", () => {
   it('a sessionId different from the previous selected clears `detail`', () => {
     useStore.setState({
+      selectedAgentId: 'a1',
       selected: { folder: 'f', id: 'old-one' },
       detail: { meta: makeSession({ folder: 'f', id: 'old-one', native: false }), turns: [], total: 0 },
       active: {
@@ -1109,6 +1102,7 @@ describe("applyWs — chat-init (a fork's banner does not stick)", () => {
 
   it("a new chat with no previous selected (sel === null) doesn't break: sets selected, no detail to clear", () => {
     useStore.setState({
+      selectedAgentId: 'a1',
       selected: null,
       detail: null,
       active: {
@@ -1665,7 +1659,7 @@ describe('the message queue', () => {
 
     await useStore.getState().send('message')
 
-    expect(useStore.getState().queue).toEqual([{ text: 'message', agentId: 'a1', session: null }])
+    expect(useStore.getState().queue).toEqual([{ text: 'message', agentId: 'a1', session: null, target: 'f/s1' }])
   })
 
   it("a '!command' runs immediately even with a turn in progress (not queued)", async () => {
@@ -1695,8 +1689,8 @@ describe('the message queue', () => {
     await useStore.getState().send('second')
 
     expect(useStore.getState().queue).toEqual([
-      { text: 'first', agentId: 'a1', session: null },
-      { text: 'second', agentId: 'a1', session: null },
+      { text: 'first', agentId: 'a1', session: null, target: expect.any(String) },
+      { text: 'second', agentId: 'a1', session: null, target: expect.any(String) },
     ])
   })
 
@@ -1939,6 +1933,7 @@ describe('buffer TTL', () => {
         status: 'streaming',
         userText: 'hi',
         sessionKey: null,
+        target: expect.any(String),
         thinkingText: '',
         lastEvent: 'init',
         startedAt: expect.any(Number),
@@ -2083,6 +2078,20 @@ describe('resync', () => {
 
     expect(mockedApi.automations.runs).toHaveBeenCalledWith('auto1')
     expect(useStore.getState().automationRuns).toEqual([{ id: 'run-1', automationId: 'auto1', at: '2026-08-19T00:00:00.000Z', status: 'ok' }])
+  })
+
+  it('resync() re-reads the silos and tells what follows the apps and the inbox to ask again', async () => {
+    useStore.setState({ selected: null, active: null, page: null, siloTick: 3, inboxTick: 7 })
+    mockedApi.overview.mockResolvedValue({ agents: [], now: 1, warming: false })
+    const loadSilos = vi.fn(async () => {})
+    const real = useStore.getState().loadSilos
+    useStore.setState({ loadSilos })
+
+    await useStore.getState().resync()
+
+    useStore.setState({ loadSilos: real })
+    expect(loadSilos).toHaveBeenCalled()
+    expect(useStore.getState()).toMatchObject({ siloTick: 4, inboxTick: 8 })
   })
 
   it('with no automation page open, resync() does NOT call automations.runs', async () => {
@@ -2656,7 +2665,7 @@ describe("chosenProject — master's project selector", () => {
 
       await useStore.getState().send('while it works')
 
-      expect(useStore.getState().queue).toEqual([{ text: 'while it works', agentId: MASTER_ID, session: null, cwd: '/x/project' }])
+      expect(useStore.getState().queue).toEqual([{ text: 'while it works', agentId: MASTER_ID, session: null, target: expect.any(String), cwd: '/x/project' }])
 
       mockedApi.chat.mockResolvedValueOnce({ turnId: 't1' })
       useStore.getState().applyWs({ ev: 'chat-done', turnId: 't0', subtype: 'result', costUsd: 0 })
@@ -2844,17 +2853,18 @@ describe('pending resumes (auto-resume)', () => {
 })
 
 describe('a new console conversation hands off to its session', () => {
-  it("the session event for the console's announced id selects it and closes the new-chat state", async () => {
+  // the id is Silos' own (= the key) or the engine's: only the key matches
+  it.each(['n1', 'ses_1'])('the session born in the open console (id %s) selects it and closes the new-chat state', async (id) => {
     useStore.setState({ selectedAgentId: 'a1', agents: [makeAgent({ id: 'a1' })], selected: null, newChatOpen: true, page: { kind: 'agent', id: 'a1' } })
     useStore.getState().setPendingConsole('n1')
-    const meta = makeSession({ id: 'n1', folder: 'f', title: '(untitled)', agentId: 'a1' })
+    const meta = makeSession({ id, folder: 'f', title: '(untitled)', agentId: 'a1', consoleKey: 'n1' })
     mockedApi.sessionDetail.mockResolvedValue({ meta, turns: [], total: 0 })
 
     useStore.getState().applyWs({ ev: 'session', meta })
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'n1' })
+    expect(useStore.getState().selected).toEqual({ folder: 'f', id })
     expect(useStore.getState().newChatOpen).toBe(false)
     expect(useStore.getState().pendingConsoleId).toBeNull()
   })
@@ -2869,14 +2879,14 @@ describe('a new console conversation hands off to its session', () => {
       page: { kind: 'agent', id: 'a1' },
     })
     useStore.getState().setPendingConsole('n1')
-    const meta = makeSession({ id: 'n1', folder: 'f', title: '(untitled)', agentId: 'a1' })
+    const meta = makeSession({ id: 'ses_1', folder: 'f', title: '(untitled)', agentId: 'a1', consoleKey: 'n1' })
     mockedApi.rename.mockResolvedValue(undefined)
     mockedApi.sessionDetail.mockResolvedValue({ meta: { ...meta, title: 'My console' }, turns: [], total: 0 })
 
     useStore.getState().applyWs({ ev: 'session', meta })
-    await vi.waitFor(() => expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'n1' }))
+    await vi.waitFor(() => expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'ses_1' }))
 
-    expect(mockedApi.rename).toHaveBeenCalledWith('f', 'n1', 'My console')
+    expect(mockedApi.rename).toHaveBeenCalledWith('f', 'ses_1', 'My console')
     expect(useStore.getState().newChatTitle).toBeNull() // consumed — it landed
     // the rename goes out BEFORE the session opens, so the fetched detail
     // already resolves the manual title (no flash of the raw title)
@@ -2889,10 +2899,37 @@ describe('a new console conversation hands off to its session', () => {
     useStore.setState({ selectedAgentId: 'a1', agents: [makeAgent({ id: 'a1' })], selected: null, newChatOpen: true })
     useStore.getState().setPendingConsole('n1')
 
-    useStore.getState().applyWs({ ev: 'session', meta: makeSession({ id: 'other', folder: 'f', agentId: 'a1' }) })
+    useStore.getState().applyWs({ ev: 'session', meta: makeSession({ id: 'other', folder: 'f', agentId: 'a1', consoleKey: 'n2' }) })
+    // listed before its engine's id was bound: no console named, no match
+    useStore.getState().applyWs({ ev: 'session', meta: makeSession({ id: 'ses_1', folder: 'f', agentId: 'a1' }) })
 
     expect(useStore.getState().selected).toBeNull()
     expect(useStore.getState().newChatOpen).toBe(true)
+  })
+
+  it('a new conversation started inside the console on screen is followed once; one in a console that is not on screen never is', async () => {
+    const open = makeSession({ id: 'ses_1', folder: 'f', agentId: 'a1' })
+    const next = makeSession({ id: 'ses_2', folder: 'f', agentId: 'a1', consoleKey: 'n1' })
+    mockedApi.sessionDetail.mockResolvedValue({ meta: next, turns: [], total: 0 })
+    useStore.setState({
+      selectedAgentId: 'a1',
+      agents: [makeAgent({ id: 'a1', sessions: [open] })],
+      selected: { folder: 'f', id: 'ses_1' },
+      newChatOpen: false,
+      page: { kind: 'agent', id: 'a1' },
+      consoleOnScreen: null,
+    })
+    useStore.getState().applyWs({ ev: 'session', meta: { ...next, id: 'ses_9' } })
+    expect(useStore.getState().selected?.id).toBe('ses_1')
+
+    useStore.getState().setConsoleOnScreen('n1')
+    useStore.getState().applyWs({ ev: 'session', meta: next })
+    expect(useStore.getState().selected?.id).toBe('ses_2')
+    // gone back to read the first one: later events of the other stay put
+    useStore.setState({ selected: { folder: 'f', id: 'ses_1' } })
+    useStore.getState().applyWs({ ev: 'session', meta: next })
+    expect(useStore.getState().selected?.id).toBe('ses_1')
+    useStore.getState().setConsoleOnScreen(null)
   })
 })
 
@@ -2987,5 +3024,249 @@ describe('send while a turn runs on the same conversation', () => {
     await useStore.getState().send('for s1')
     expect(mockedApi.steer).not.toHaveBeenCalled()
     expect(useStore.getState().queue.map((q) => q.text)).toEqual(['for s1'])
+  })
+})
+
+// Late results: whoever moved on stays where they are, and what was sent or
+// queued lands in the conversation it was written in.
+describe('a late result answers to the view it was sent from', () => {
+  const init = (turnId: string, id: string): void => useStore.getState().applyWs({ ev: 'chat-init', turnId, folder: 'f', sessionId: id })
+  async function endTurn(turnId: string): Promise<void> {
+    useStore.getState().applyWs({ ev: 'chat-done', turnId, subtype: 'result', costUsd: 0 })
+    await vi.advanceTimersByTimeAsync(100)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    useStore.setState({
+      selectedAgentId: 'a1',
+      agents: [
+        makeAgent({ id: 'a1', sessions: [makeSession({ id: 'A' }), makeSession({ id: 'B' })] }),
+        makeAgent({ id: 'a2', sessions: [makeSession({ id: 'C', agentId: 'a2' })] }),
+      ],
+      newChatOpen: false,
+      drafts: {},
+      convPrefs: {},
+      pendingConvPrefs: {},
+      turnOverrides: {},
+      execOuts: {},
+    })
+    mockedApi.sessionDetail.mockImplementation(async (folder, id) => ({
+      meta: makeSession({ folder, id, agentId: id === 'C' ? 'a2' : 'a1' }),
+      turns: [],
+      total: 0,
+    }))
+    mockedApi.conversationPrefs.patch.mockResolvedValue(undefined as never)
+    let n = 0
+    mockedApi.chat.mockImplementation(async () => ({ turnId: `late${++n}` }))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each(['A', 'fork'])('chat-init (%s) of a conversation left behind does not move the view nor touch its transcript and prefs', async (landed) => {
+    await useStore.getState().openSession('f', 'A')
+    await useStore.getState().send('go')
+    await useStore.getState().openSession('f', 'C')
+    await vi.advanceTimersByTimeAsync(0)
+    useStore.setState({ convPrefs: { model: 'm' } })
+    const detail = useStore.getState().detail
+    init('late1', landed)
+    expect(useStore.getState()).toMatchObject({ selectedAgentId: 'a2', selected: { folder: 'f', id: 'C' }, convPrefs: { model: 'm' } })
+    expect(useStore.getState().detail).toBe(detail)
+    expect(useStore.getState().active?.sessionKey).toBe(`f/${landed}`)
+  })
+
+  it('a message queued for A that drains while B is read leaves B open', async () => {
+    await useStore.getState().openSession('f', 'A')
+    await useStore.getState().send('one')
+    mockedApi.steer.mockRejectedValue(new Error('409'))
+    await useStore.getState().send('two')
+    await useStore.getState().openSession('f', 'B')
+    init('late1', 'A')
+    await endTurn('late1')
+    init('late2', 'A')
+    expect(mockedApi.chat).toHaveBeenLastCalledWith('a1', 'two', { folder: 'f', id: 'A' })
+    expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'B' })
+  })
+
+  it("a new chat's turn does not take over a fresher new chat; its conversation keeps the picks it was sent with", async () => {
+    useStore.getState().startNewConversation()
+    useStore.getState().setConversationPref({ model: 'picked' })
+    await useStore.getState().send('first idea')
+    useStore.getState().startNewConversation()
+    useStore.getState().setConversationPref({ model: 'other' })
+    init('late1', 'N')
+    expect(useStore.getState()).toMatchObject({ selected: null, newChatOpen: true, pendingConvPrefs: { model: 'other' } })
+    expect(mockedApi.conversationPrefs.patch).toHaveBeenCalledWith('f', 'N', { model: 'picked' })
+  })
+
+  function slowCommand(): (out: string) => void {
+    let finish!: (out: string) => void
+    mockedApi.exec.mockImplementation(
+      () =>
+        new Promise((r) => {
+          finish = (stdout) => r({ stdout, stderr: '', code: 0, ms: 1, truncated: false })
+        }),
+    )
+    return (out) => finish(out)
+  }
+
+  it('a !command that ends with another conversation open waits in the one it was run in', async () => {
+    const finish = slowCommand()
+    await useStore.getState().openSession('f', 'A')
+    const gone = useStore.getState().send('!ls')
+    await useStore.getState().openSession('f', 'B')
+    finish('of A')
+    await gone
+    expect(execOutHere(useStore.getState())).toBeNull()
+    await useStore.getState().openSession('f', 'A')
+    expect(execOutHere(useStore.getState())?.stdout).toBe('of A')
+  })
+
+  it('a !command whose request fails leaves its reason in the conversation it was run in', async () => {
+    let fail!: (e: Error) => void
+    mockedApi.exec.mockImplementation(
+      () =>
+        new Promise((_r, reject) => {
+          fail = reject
+        }),
+    )
+    await useStore.getState().openSession('f', 'A')
+    const gone = useStore.getState().send('!ls')
+    await useStore.getState().openSession('f', 'B')
+    fail(new Error('agent archived'))
+    await gone
+    expect(execOutHere(useStore.getState())).toBeNull()
+    await useStore.getState().openSession('f', 'A')
+    expect(execOutHere(useStore.getState())).toMatchObject({ failed: 'agent archived', code: null })
+  })
+
+  it.each([
+    ['before', true],
+    ['after', false],
+  ])('a !command run in a starting new chat that ends %s it gets its id lands in that conversation', async (_when, early) => {
+    const finish = slowCommand()
+    useStore.getState().startNewConversation()
+    await useStore.getState().send('first')
+    const command = useStore.getState().send('!ls')
+    await useStore.getState().openSession('f', 'B')
+    if (early) {
+      finish('out')
+      await command
+    }
+    init('late1', 'N')
+    if (!early) {
+      finish('out')
+      await command
+    }
+    expect(useStore.getState().execOuts).toEqual({ 'f/N': expect.objectContaining({ stdout: 'out' }) })
+  })
+
+  describe('back to a new chat left behind', () => {
+    // sent, a follow-up queued behind it, and the owner elsewhere
+    async function leaveNewChat(): Promise<string> {
+      useStore.getState().startNewConversation()
+      useStore.getState().setConversationPref({ model: 'picked' })
+      const view = viewKeyOf(useStore.getState())
+      await useStore.getState().send('first')
+      await useStore.getState().send('second')
+      await useStore.getState().openSession('f', 'B')
+      expect(queuedHere(useStore.getState())).toEqual([])
+      return view
+    }
+    const queued = (): string[] => queuedHere(useStore.getState()).map(({ item }) => item.text)
+
+    it('before it has its id: the same new chat, its queue and its picks, and it becomes its conversation on screen', async () => {
+      const view = await leaveNewChat()
+      await useStore.getState().returnToNewConversation('a1', view)
+      expect(queued()).toEqual(['second'])
+      init('late1', 'N')
+      expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'N' })
+      expect(queued()).toEqual(['second'])
+      expect(mockedApi.conversationPrefs.patch).toHaveBeenCalledWith('f', 'N', { model: 'picked' })
+    })
+
+    it('after it got its id: the conversation it became, with its queue', async () => {
+      const view = await leaveNewChat()
+      init('late1', 'N')
+      await useStore.getState().returnToNewConversation('a1', view)
+      expect(useStore.getState().selected).toEqual({ folder: 'f', id: 'N' })
+      expect(queued()).toEqual(['second'])
+    })
+
+    it('a new chat opened after coming back is never one that was handed out before', async () => {
+      const view = await leaveNewChat()
+      useStore.getState().startNewConversation()
+      const other = viewKeyOf(useStore.getState())
+      await useStore.getState().returnToNewConversation('a1', view)
+      useStore.getState().startNewConversation()
+      expect([view, other]).not.toContain(viewKeyOf(useStore.getState()))
+      expect(queued()).toEqual([])
+    })
+  })
+
+  it.each([
+    ['before its POST answers', false, false],
+    ['before chat-init', true, false],
+    ['before chat-init, and the user leaves', true, true],
+  ])('a follow-up typed in a starting new chat %s lands in that same conversation', async (_when, answered, leaves) => {
+    useStore.getState().startNewConversation()
+    const first = useStore.getState().send('first')
+    if (answered) await first
+    await useStore.getState().send('second')
+    await first
+    if (leaves) await useStore.getState().openSession('f', 'B')
+    init('late1', 'N')
+    await endTurn('late1')
+    expect(mockedApi.chat).toHaveBeenCalledTimes(2)
+    expect(mockedApi.chat).toHaveBeenLastCalledWith('a1', 'second', { folder: 'f', id: 'N' })
+    expect(useStore.getState().selected).toEqual({ folder: 'f', id: leaves ? 'B' : 'N' })
+  })
+
+  it('a follow-up queued behind a conversation that lands in a fork goes to the fork', async () => {
+    await useStore.getState().openSession('f', 'A')
+    await useStore.getState().send('one')
+    mockedApi.steer.mockRejectedValue(new Error('409'))
+    await useStore.getState().send('two')
+    init('late1', 'fork')
+    await endTurn('late1')
+    expect(mockedApi.chat).toHaveBeenLastCalledWith('a1', 'two', { folder: 'f', id: 'fork' })
+  })
+
+  it('a message sent right after chat-init, before the overview lists the conversation, is for that conversation', async () => {
+    useStore.getState().startNewConversation()
+    await useStore.getState().send('first')
+    init('late1', 'N')
+    mockedApi.steer.mockRejectedValue(new Error('409'))
+    await useStore.getState().send('second')
+    expect(useStore.getState().queue[0]?.session).toEqual({ folder: 'f', id: 'N' })
+  })
+
+  it('what is half-typed in a new chat moves with it, and stays out of the next new chat', async () => {
+    useStore.getState().startNewConversation()
+    await useStore.getState().send('first')
+    useStore.getState().setDraft('new:a1', 'half')
+    init('late1', 'N')
+    expect(useStore.getState().drafts).toEqual({ 'f/N': 'half' })
+  })
+
+  it('a direct send that fails does not strand what queued behind it for another conversation', async () => {
+    let fail!: () => void
+    mockedApi.chat.mockImplementationOnce(
+      () =>
+        new Promise((_r, reject) => {
+          fail = () => reject(new Error('409'))
+        }),
+    )
+    await useStore.getState().openSession('f', 'A')
+    const sending = useStore.getState().send('for A')
+    await useStore.getState().openSession('f', 'B')
+    await useStore.getState().send('for B')
+    fail()
+    await sending
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mockedApi.chat).toHaveBeenLastCalledWith('a1', 'for B', { folder: 'f', id: 'B' })
+    expect(useStore.getState()).toMatchObject({ queue: [], failedDrafts: { 'f/A': 'for A' } })
   })
 })

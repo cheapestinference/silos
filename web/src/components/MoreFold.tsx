@@ -31,7 +31,7 @@ export function MoreFold({
 }) {
   if (hidden === 0) return null
   return (
-    <button type="button" onClick={onToggle} aria-expanded={open} className={`font-mono text-[11px] text-ink-2 hover:text-terracotta ${className}`}>
+    <button type="button" onClick={onToggle} aria-expanded={open} className={`font-mono text-[11px] text-ink-2 hover:text-terracotta-strong ${className}`}>
       {open ? 'show fewer' : `${hidden} ${noun} ›`}
     </button>
   )

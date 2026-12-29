@@ -1,0 +1,468 @@
+{
+  "apiVersion": "silo-standard/v0",
+  "metadata": {
+    "id": "roam",
+    "version": "0.4.1",
+    "name": "Roam",
+    "description": "Roam, a web workspace for coding agents you host yourself (upstream: the npm package @earendil-works/pi-roam), installed and kept alive by Silos next to itself — on this machine, or wherever your Silos runs — and opened inside Silos, at Silos' own address: nothing to set up, no domain and no port. That makes Roam as trusted as Silos itself: the same address in your browser, the same machine, the same user — and from outside this machine Roam opens only in a browser where you signed in to Silos, unless you open it to anyone on its page (for the people you invite inside Roam): then Roam's own sign-in is all that stands in front. To keep Roam apart, ask for it and Silos also runs it as a service of its own on Railway, with your account and a public address of its own. Silos runs the steps this silo declares and nothing else: it installs the release (on Railway, it starts the image this silo names and tells it which release to run), lays the one plugin that lets Roam be asked through Silos, gives Roam on this machine the model providers you hold in Silos (their addresses, models and keys — what it spends there is not shown in Silos' usage), checks that it answers, hands you its one-use sign-in link (a fresh one each time you ask, on this machine), tells you when a newer release exists and goes back to the previous one when an upgrade does not come up. You start, open, stop, upgrade, roll back and retire each instance from its page; retiring never deletes its data. With ROAM_PROVIDER_KEY in the Vault the Railway instance starts with a model provider already connected (cheapestinference, unless you connect another in Roam); without it, it starts with none. The agents you bind as its keepers run none of this: Silos asks them what went wrong when a step fails."
+  },
+  "spec": {
+    "producer": {
+      "role": "keeper"
+    },
+    "sources": [
+      {
+        "id": "instances",
+        "type": "kernel",
+        "root": "kernel",
+        "kind": "instance"
+      }
+    ],
+    "kinds": {
+      "instance": {
+        "envelope": {
+          "id": {
+            "field": "id"
+          },
+          "identity": {
+            "template": "{{name}} · {{where}}"
+          },
+          "state": {
+            "field": "state"
+          },
+          "at": {
+            "field": "changedAt"
+          },
+          "anchors": [
+            {
+              "hub": "platform",
+              "from": "location"
+            }
+          ],
+          "updatedBy": {
+            "field": "updatedBy",
+            "values": [
+              "kernel"
+            ]
+          }
+        },
+        "states": [
+          {
+            "value": "absent",
+            "label": {
+              "one": "not installed",
+              "many": "not installed"
+            },
+            "terminal": true
+          },
+          {
+            "value": "starting",
+            "label": {
+              "one": "starting",
+              "many": "starting"
+            }
+          },
+          {
+            "value": "running",
+            "label": {
+              "one": "running",
+              "many": "running"
+            }
+          },
+          {
+            "value": "unhealthy",
+            "label": {
+              "one": "not answering",
+              "many": "not answering"
+            }
+          },
+          {
+            "value": "upgrading",
+            "label": {
+              "one": "upgrading",
+              "many": "upgrading"
+            }
+          },
+          {
+            "value": "stopped",
+            "label": {
+              "one": "stopped",
+              "many": "stopped"
+            }
+          },
+          {
+            "value": "failed",
+            "label": {
+              "one": "failed",
+              "many": "failed"
+            }
+          },
+          {
+            "value": "retired",
+            "label": {
+              "one": "retired",
+              "many": "retired"
+            },
+            "terminal": true
+          }
+        ],
+        "fields": {
+          "app": {
+            "type": "string",
+            "required": true
+          },
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "target": {
+            "type": "string",
+            "required": true
+          },
+          "where": {
+            "type": "string",
+            "required": true,
+            "label": "runs on"
+          },
+          "url": {
+            "type": "string",
+            "optional": true,
+            "label": "address"
+          },
+          "door": {
+            "type": "boolean",
+            "optional": true,
+            "label": "opens inside Silos"
+          },
+          "version": {
+            "type": "string",
+            "optional": true
+          },
+          "availableVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "available"
+          },
+          "previousVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "previous"
+          },
+          "upgrades": {
+            "type": "string",
+            "required": true
+          },
+          "health": {
+            "type": "string",
+            "required": true
+          },
+          "healthAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "last answered"
+          },
+          "checkedAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "upstream checked"
+          },
+          "upgradedAt": {
+            "type": "timestamp",
+            "optional": true,
+            "label": "on this version since"
+          },
+          "lastUpgrade": {
+            "type": "string",
+            "optional": true,
+            "label": "last upgrade"
+          },
+          "failedVersion": {
+            "type": "string",
+            "optional": true,
+            "label": "failed to upgrade to"
+          },
+          "why": {
+            "type": "string",
+            "optional": true
+          },
+          "data": {
+            "type": "string",
+            "optional": true,
+            "label": "data kept in"
+          },
+          "changedAt": {
+            "type": "timestamp",
+            "required": true,
+            "label": "since"
+          },
+          "openable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "startable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "stoppable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "upgradable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "revertible": {
+            "type": "boolean",
+            "optional": true
+          },
+          "retirable": {
+            "type": "boolean",
+            "optional": true
+          },
+          "signable": {
+            "type": "boolean",
+            "optional": true
+          }
+        },
+        "unknownFields": "preserve",
+        "examples": [
+          {
+            "id": "roam~roam~this-machine",
+            "app": "roam",
+            "name": "Roam",
+            "target": "this-machine",
+            "where": "this machine",
+            "url": "http://127.0.0.1:41820",
+            "door": true,
+            "version": "1.11.0",
+            "availableVersion": "1.12.0",
+            "previousVersion": "1.10.2",
+            "upgrades": "manual",
+            "health": "ok",
+            "healthAt": "2026-12-20T10:15:00.000Z",
+            "checkedAt": "2026-12-20T09:00:00.000Z",
+            "upgradedAt": "2026-12-18T08:31:10.000Z",
+            "lastUpgrade": "ok",
+            "data": "/home/user/.silos/apps/roam/roam/this-machine/data",
+            "openable": true,
+            "startable": false,
+            "stoppable": true,
+            "upgradable": true,
+            "revertible": true,
+            "retirable": true,
+            "signable": false,
+            "changedAt": "2026-12-18T08:31:10.000Z",
+            "state": "running",
+            "updatedBy": "kernel"
+          },
+          {
+            "id": "roam~roam~railway",
+            "app": "roam",
+            "name": "Roam",
+            "target": "railway",
+            "where": "Railway",
+            "upgrades": "manual",
+            "health": "unknown",
+            "why": "not installed — Start creates one service and one volume on Railway, which bills the owner of RAILWAY_TOKEN for both",
+            "openable": false,
+            "startable": true,
+            "stoppable": false,
+            "upgradable": false,
+            "revertible": false,
+            "retirable": false,
+            "signable": false,
+            "changedAt": "2026-12-18T08:20:00.000Z",
+            "state": "absent",
+            "updatedBy": "kernel"
+          }
+        ]
+      }
+    },
+    "views": [
+      {
+        "id": "instances",
+        "archetype": "list",
+        "kind": "instance",
+        "label": "Instances",
+        "columns": [
+          "identity",
+          "state",
+          "version",
+          "availableVersion",
+          "upgrades",
+          "at"
+        ],
+        "facets": [
+          "state",
+          "target"
+        ],
+        "first": {
+          "when": "state in [failed, unhealthy]"
+        },
+        "fold": {
+          "when": "state = retired",
+          "label": "retired"
+        }
+      }
+    ],
+    "surfaces": {
+      "rail": {
+        "label": "Roam",
+        "view": "instances"
+      },
+      "pulse": {
+        "kind": "instance",
+        "aggregate": "count",
+        "when": "state = running",
+        "label": {
+          "one": "Roam instance running",
+          "many": "Roam instances running"
+        }
+      }
+    },
+    "actions": [
+      {
+        "verb": "open"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "open-instance",
+        "kind": "instance",
+        "when": "openable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "start-instance",
+        "kind": "instance",
+        "when": "startable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "stop-instance",
+        "kind": "instance",
+        "when": "stoppable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "upgrade-instance",
+        "kind": "instance",
+        "when": "upgradable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "rollback-instance",
+        "kind": "instance",
+        "when": "revertible"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "retire-instance",
+        "kind": "instance",
+        "when": "retirable"
+      },
+      {
+        "verb": "kernel-verb",
+        "name": "signin-instance",
+        "kind": "instance",
+        "when": "signable"
+      }
+    ],
+    "apps": [
+      {
+        "id": "roam",
+        "name": "Roam",
+        "upstream": {
+          "npm": "@earendil-works/pi-roam",
+          "line": "1"
+        },
+        "targets": {
+          "this-machine": {
+            "install": {
+              "npm": "{upstream}@{version}",
+              "node": "26.15.1"
+            },
+            "add": [
+              {
+                "bundled": "roam/door",
+                "into": "roam/plugins/silos-door"
+              }
+            ],
+            "providers": {
+              "format": "pi-models",
+              "into": "roam/models.json"
+            },
+            "run": {
+              "command": "pi-roam",
+              "args": [
+                "server",
+                "--dir",
+                "{data}/roam",
+                "--port",
+                "{port}"
+              ]
+            },
+            "port": "http",
+            "health": {
+              "http": "/_pi-roam/sign-in/owner/",
+              "within": "2m"
+            },
+            "data": "keep",
+            "signin": {
+              "from": "output",
+              "match": "/_pi-roam/sign-in/owner/#\\S+",
+              "mint": {
+                "command": "pi-roam",
+                "args": [
+                  "start",
+                  "--dir",
+                  "{data}/roam"
+                ]
+              }
+            },
+            "door": {
+              "prefixes": [
+                "/_chord/",
+                "/_pi-roam/",
+                "/x/",
+                "/fonts/elanor/",
+                "/icons/"
+              ],
+              "paths": [
+                "/chord",
+                "/tokens.css"
+              ],
+              "page": "/"
+            }
+          },
+          "railway": {
+            "image": "ghcr.io/cheapestinference/silos-roam:0.1.0",
+            "env": {
+              "ROAM_VERSION": "{version}",
+              "ROAM_PUBLIC_HOST": "{host}",
+              "ROAM_PRINT_LINK": "1"
+            },
+            "port": 8080,
+            "health": {
+              "http": "/healthz",
+              "within": "10m"
+            },
+            "data": {
+              "mount": "/data"
+            },
+            "signin": {
+              "from": "output",
+              "match": "/_pi-roam/sign-in/owner/#\\S+"
+            }
+          }
+        },
+        "secrets": [
+          "RAILWAY_TOKEN",
+          {
+            "name": "ROAM_PROVIDER_KEY",
+            "optional": true
+          }
+        ]
+      }
+    ]
+  }
+}

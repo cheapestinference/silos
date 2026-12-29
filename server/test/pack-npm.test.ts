@@ -33,6 +33,7 @@ beforeAll(() => {
     'plugin-opencode/package.json',
     'plugin-opencode/README.md',
     'docs/standard',
+    'apps/roam/door',
     'LICENSE',
     'README.md',
   ]) {
@@ -89,7 +90,7 @@ describe('pack-npm smoke', () => {
   it('carries every runtime path the server resolves from its own files, and no source or tests', () => {
     for (const need of ['bin/silos.mjs', 'server/dist/index.js', 'web/dist/index.html', 'plugin-opencode/silos.ts', 'LICENSE', 'README.md'])
       expect(listing).toContain(need)
-    for (const dir of ['plugin/', 'docs/standard/']) expect(listing.some((p) => p.startsWith(dir))).toBe(true)
+    for (const dir of ['plugin/', 'docs/standard/', 'apps/roam/door/']) expect(listing.some((p) => p.startsWith(dir))).toBe(true)
     expect(listing.some((p) => p.startsWith('server/src/') || p.startsWith('web/src/') || p.includes('/test/') || p.startsWith('node_modules/'))).toBe(false)
   })
 

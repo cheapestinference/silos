@@ -3,6 +3,7 @@
 // validator's own check), plans 0.5.1 as a builtin update (loosening says the
 // new verbs and who may do them), the standing list from the manifest, and
 // SiloActions' claim / release / revive judged by the verbs. Generic fixtures.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -170,51 +171,131 @@ describe('loosening — `by` compared on every verb (the class rule)', () => {
   })
 })
 
-describe('updateBuiltin applies plans 0.8.4 over an installed 0.5.0', () => {
-  it('outcome «updated», said with what it loosens', () => {
-    const dataDir = join(base, 'data')
-    const root = join(dataDir, 'silos')
-    const ref = join(base, 'reference')
-    mkdirSync(ref, { recursive: true })
-    const setup = () => {
-      const operator = new SiloOperatorStore(root)
-      const dims = dimensions([{ id: 'plans', name: 'Plans', served: 'builtin', manifest: 'plans.silo.json', slotsOff: ['pulse'] }], ref)
-      const registry = new SiloRegistry({ dataDir, operator, nativeRefusal: (id) => dims.nativeRefusal(id) })
-      registry.load()
-      const locations = { agentStates: () => [], projects: () => [join(base, 'proj')] }
-      const kernel = new SiloKernel({
+describe('a shipped version of a builtin: the switch, then the floor (silo-standard-v0 «The floor»)', () => {
+  const dataDir = (): string => join(base, 'data')
+  const ref = (): string => join(base, 'reference')
+  const setup = () => {
+    const root = join(dataDir(), 'silos')
+    const operator = new SiloOperatorStore(root)
+    const dims = dimensions([{ id: 'plans', name: 'Plans', served: 'builtin', manifest: 'plans.silo.json', slotsOff: ['pulse'] }], ref())
+    const registry = new SiloRegistry({ dataDir: dataDir(), operator, nativeRefusal: (id) => dims.nativeRefusal(id) })
+    registry.load()
+    const locations = { agentStates: () => [], projects: () => [join(base, 'proj')] }
+    const kernel = new SiloKernel({
+      registry,
+      reader: new SiloReader(locations),
+      journal: new TransitionJournal(registry.conventionsDir),
+      overlay: new OverlayStore(registry.conventionsDir),
+      isAgent: () => false,
+    })
+    return {
+      registry,
+      operator,
+      installer: new SiloInstaller({
+        root,
         registry,
-        reader: new SiloReader(locations),
-        journal: new TransitionJournal(registry.conventionsDir),
-        overlay: new OverlayStore(registry.conventionsDir),
+        operator,
+        kernel,
+        events: new SiloEvents(root),
+        locations,
+        agentStateBase: join(base, 'agent-state'),
         isAgent: () => false,
-      })
-      return {
-        registry,
-        installer: new SiloInstaller({
-          root,
-          registry,
-          operator,
-          kernel,
-          events: new SiloEvents(root),
-          locations,
-          agentStateBase: join(base, 'agent-state'),
-          isAgent: () => false,
-          hasBearer: () => true,
-          territoriesOf: () => [],
-          dimensions: dims,
-        }),
-      }
+        hasBearer: () => true,
+        territoriesOf: () => [],
+        dimensions: dims,
+      }),
     }
-    writeFileSync(join(ref, 'plans.silo.json'), JSON.stringify(plans050()))
+  }
+  const ship = (m: Json): void => {
+    mkdirSync(ref(), { recursive: true })
+    writeFileSync(join(ref(), 'plans.silo.json'), JSON.stringify(m))
+  }
+  const bump = (m: Json, version: string, also: (x: Json) => void = () => {}): Json => {
+    const x = structuredClone(m)
+    x.metadata.version = version
+    also(x)
+    return x
+  }
+
+  it('a version that loosens what the silo may do waits for the owner with its diff — never applied by the boot, auto or not', () => {
+    ship(plans050())
     expect(setup().installer.installBuiltins()[0]).toMatchObject({ id: 'plans', outcome: 'installed' })
-    writeFileSync(join(ref, 'plans.silo.json'), JSON.stringify(plans()))
+    ship(plans())
     const { installer, registry } = setup()
     const [o] = installer.installBuiltins()
-    expect(o).toMatchObject({ id: 'plans', outcome: 'updated' })
-    expect(o!.says).toContain('Silos updated Plans 0.5.0 → 0.8.4')
+    expect(o).toMatchObject({ id: 'plans', outcome: 'offered' })
     expect(o!.says).toContain('a new action: claim on plan/task (by owner, task-owner)')
-    expect(registry.get('plans')!.status.manifest.version).toBe('0.8.4')
+    expect(registry.get('plans')!.status.manifest.version).toBe('0.5.0')
+    expect(installer.getSubmission('plans')).toMatchObject({ source: 'shipped' })
+    const c = installer.consequences('plans') as Json
+    expect(c.derived.update.loosening).toContain('a new action: claim on plan/task (by owner, task-owner)')
+    // offered once: the next boot does not offer it again
+    expect(setup().installer.installBuiltins()[0]).toMatchObject({ outcome: 'kept' })
+    // the owner's click applies it, still a builtin
+    const next = setup()
+    expect(approveSeen(next.installer, 'plans', {}).code).toBe(200)
+    expect(next.registry.get('plans')!.status.manifest.version).toBe('0.8.4')
+    expect(next.operator.get('plans')!.provenance).toBe('builtin')
+  })
+
+  it('a change to the words agents read is on the floor too; a declined version is not offered again', () => {
+    ship(plans())
+    setup().installer.installBuiltins()
+    ship(
+      bump(plans(), '0.8.5', (x) => {
+        x.spec.producer.instructions = { ...(x.spec.producer.instructions ?? {}), summary: 'Different words for the agents.' }
+      }),
+    )
+    const a = setup()
+    expect(a.installer.installBuiltins()[0]).toMatchObject({ outcome: 'offered' })
+    expect(a.installer.reject('plans', null).code).toBe(200)
+    expect(setup().installer.installBuiltins()[0]).toMatchObject({ outcome: 'kept' })
+    expect(setup().installer.getSubmission('plans')).toBeNull()
+  })
+
+  it('auto applies a version with nothing on the floor; manual offers it; pinned keeps the installed one', () => {
+    ship(plans())
+    setup().installer.installBuiltins()
+    ship(
+      bump(plans(), '0.8.5', (x) => {
+        x.metadata.description = 'Same powers, new description.'
+      }),
+    )
+    const auto = setup()
+    expect(auto.installer.siloSwitch('plans')).toBe('auto')
+    expect(auto.installer.installBuiltins()[0]).toMatchObject({ outcome: 'updated' })
+    expect(auto.registry.get('plans')!.status.manifest.version).toBe('0.8.5')
+    ship(bump(plans(), '0.8.6'))
+    const manual = setup()
+    expect(manual.installer.setSiloSwitch('plans', 'manual').code).toBe(200)
+    expect(manual.installer.installBuiltins()[0]).toMatchObject({ outcome: 'offered' })
+    expect(manual.registry.get('plans')!.status.manifest.version).toBe('0.8.5')
+    manual.installer.reject('plans', null)
+    ship(bump(plans(), '0.8.7'))
+    const pinned = setup()
+    expect(pinned.installer.setSiloSwitch('plans', 'pinned').code).toBe(200)
+    expect(pinned.installer.installBuiltins()[0]).toMatchObject({ outcome: 'kept' })
+    expect(pinned.installer.getSubmission('plans')).toBeNull()
+    // kept in the operator's store across a restart
+    expect(setup().installer.siloSwitch('plans')).toBe('pinned')
+    expect(pinned.installer.setSiloSwitch('plans', 'sideways').code).toBe(400)
+  })
+
+  it('a silo with no upstream offers no switch: its versions come through the door and land pending', () => {
+    ship(plans())
+    const { installer, registry } = setup()
+    installer.installBuiltins()
+    const other = bump(plans(), '1.0.0', (x) => {
+      x.metadata.id = 'notes'
+      x.metadata.name = 'Notes'
+      delete x.spec.conduct
+    })
+    expect(installer.submit({ manifest: other }, 'owner').code).toBe(201)
+    expect(approveSeen(installer, 'notes', {}).code).toBe(200)
+    expect(installer.setSiloSwitch('notes', 'auto').code).toBe(409)
+    expect(installer.submit({ manifest: bump(other, '1.0.1') }, 'owner').code).toBe(201)
+    expect(registry.get('notes')!.status.manifest.version).toBe('1.0.0')
+    expect(installer.getSubmission('notes')).toMatchObject({ source: 'body' })
   })
 })
 

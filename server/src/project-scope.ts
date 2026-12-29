@@ -138,6 +138,12 @@ export function servable(recipient: string, from: string, all: readonly Member[]
   return mayName(recipient, from, all)
 }
 
+/** An outcome (messages.ts answersFor) is served by the same rule: who
+ *  settled it — and, for one the recipient handed over, who wrote it. */
+export function answerServable(reader: string, a: { by: string; from: string; mine: boolean }, all: readonly Member[]): boolean {
+  return servable(reader, a.by, all) && (a.mine || servable(reader, a.from, all))
+}
+
 /** Does `reader` (an agent id; null = the owner) reach `folder` — a task's
  *  project, a plan key's location? The owner and the owner's desk reach
  *  everything; an agent its projects. */

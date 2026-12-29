@@ -7,7 +7,7 @@
 import { useStore } from '../../store'
 import { relTime } from '../../lib/rel-time'
 import type { AgentView, Automation } from '../../lib/types'
-import { isEnded, endedLabel, nextRunIn, runStatusLabel, triggerSummary } from '../../lib/automations'
+import { isEnded, isPaused, endedLabel, nextRunIn, runStatusLabel, triggerSummary } from '../../lib/automations'
 import { isBeatAutomation } from '../../lib/automations-signal'
 
 // the plain word after the name — only when the row is not simply armed
@@ -17,7 +17,7 @@ import { isBeatAutomation } from '../../lib/automations-signal'
 function stateWord(a: Automation, pending: boolean, ended: boolean): string | null {
   if (pending) return 'needs your approval'
   if (ended) return 'ended'
-  if (a.paused) return 'paused'
+  if (isPaused(a)) return 'paused'
   if (a.lastRun?.status === 'failed') return 'last run failed'
   if (a.approval) return 'asks first'
   return null
@@ -36,11 +36,13 @@ function Row({ automation, pending, nowMs, history = false }: { automation: Auto
       <button
         type="button"
         onClick={() => openAutomation(automation.id)}
-        className="flex w-full items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-canvas/60"
+        className="flex w-full items-baseline gap-2 rounded px-1 py-1 text-left hover:bg-canvas/60 max-md:flex-wrap max-md:gap-y-0.5 max-md:py-1.5"
       >
-        <span className={`min-w-0 flex-1 truncate text-[13px] ${done ? 'text-ink-2' : 'text-ink'}`}>{automation.name}</span>
-        {word ? <span className={`shrink-0 text-xs ${alert ? 'text-terracotta' : 'text-ink-2'}`}>{word}</span> : null}
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-2">
+        <span className={`min-w-0 text-[13px] max-md:line-clamp-2 max-md:basis-full md:flex-1 md:truncate ${done ? 'text-ink-2' : 'text-ink'}`}>
+          {automation.name}
+        </span>
+        {word ? <span className={`shrink-0 text-xs ${alert ? 'text-terracotta-strong' : 'text-ink-2'}`}>{word}</span> : null}
+        <span className="font-mono text-[11px] tabular-nums text-ink-2 md:shrink-0">
           {done
             ? endedLabel(automation)
             : // Now says how it went: its last run first, then the next
@@ -97,7 +99,7 @@ export function AgentAutomations({ agent, history = false, all = false }: { agen
     return (
       <p className="text-[12.5px] text-ink-2" data-testid="agent-automations">
         None yet ·{' '}
-        <button type="button" onClick={openTab} className="hover:text-terracotta">
+        <button type="button" onClick={openTab} className="hover:text-terracotta-strong">
           Automations ›
         </button>
       </p>
@@ -108,7 +110,7 @@ export function AgentAutomations({ agent, history = false, all = false }: { agen
       {automations.length === 0 ? (
         <p className="text-[12.5px] text-ink-2">
           None yet ·{' '}
-          <button type="button" onClick={add} className="hover:text-terracotta">
+          <button type="button" onClick={add} className="hover:text-terracotta-strong">
             New automation ›
           </button>
           <span className="text-ink-3"> — or tell {agent.name} in its console: it proposes, you accept in one touch</span>
@@ -123,7 +125,7 @@ export function AgentAutomations({ agent, history = false, all = false }: { agen
           <p className="flex flex-wrap gap-x-3 text-[12px] text-ink-2">
             {/* the rest live in their house — this agent's Automations page */}
             {history ? (
-              <button type="button" data-testid="agent-automations-all" onClick={openTab} className="hover:text-terracotta">
+              <button type="button" data-testid="agent-automations-all" onClick={openTab} className="hover:text-terracotta-strong">
                 {automations.length > shown.length ? `All ${automations.length} ›` : 'Automations ›'}
               </button>
             ) : automations.length > shown.length ? (
@@ -131,13 +133,13 @@ export function AgentAutomations({ agent, history = false, all = false }: { agen
                 type="button"
                 data-testid="agent-automations-all"
                 onClick={() => useStore.getState().changePage({ kind: 'automations', agent: agent.id })}
-                className="hover:text-terracotta"
+                className="hover:text-terracotta-strong"
               >
                 All {automations.length} ›
               </button>
             ) : null}
             {history ? null : (
-              <button type="button" onClick={add} className="hover:text-terracotta">
+              <button type="button" onClick={add} className="hover:text-terracotta-strong">
                 New automation ›
               </button>
             )}

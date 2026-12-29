@@ -66,19 +66,26 @@ export function wakesWords(w: AgentWakes): string {
 
 export type Opening = { state: 'idle' } | { state: 'opening'; words: string } | { state: 'note'; words: string } | { state: 'error'; words: string }
 
-// the new console's conversation appears once claude writes its first line
-export async function waitForSession(folder: string, id: string, ms = 20_000): Promise<boolean> {
+// the new console's conversation appears once its engine writes its first line.
+// `id`: the session's, or the key of the console it is born in when the engine
+// mints its own ids (SessionView.consoleKey) — so the session is answered
+export async function waitForSession(folder: string, id: string, ms = 20_000): Promise<{ folder: string; id: string } | null> {
   const until = Date.now() + ms
   while (Date.now() < until) {
     try {
       await api.sessionDetail(folder, id, Number.MAX_SAFE_INTEGER)
-      return true
+      return { folder, id }
     } catch {
       /* not listed yet */
     }
+    const born = useStore
+      .getState()
+      .agents.flatMap((a) => a.sessions)
+      .find((s) => s.consoleKey === id)
+    if (born) return { folder: born.folder, id: born.id }
     await new Promise((r) => setTimeout(r, 600))
   }
-  return false
+  return null
 }
 
 // ── the task's ONE door: «Open console ›» / «Open chat ›» ──
@@ -166,18 +173,21 @@ export function useTaskOpen({
       if (mode === 'console') {
         const r = await api.workOnTask(forKey, dark ? 'dark' : 'light', instead)
         onDone()
+        let at = { folder: r.folder, id: r.sessionId }
         if (r.mode === 'new') {
           setO({ state: 'opening', words: `${name} is reading the task…` })
-          if (!(await waitForSession(r.folder, r.sessionId))) {
+          const born = await waitForSession(r.folder, r.sessionId)
+          if (!born) {
             setO({
               state: 'note',
               words: `${name}'s console is open but has not written its first line yet — it shows under Conversations as soon as it does.`,
             })
             return false
           }
+          at = born
         }
         setChatMode('console')
-        await openSession(r.folder, r.sessionId)
+        await openSession(at.folder, at.id)
         // the link's warning (if any) said beside what the opening says
         const said = [
           r.briefed ? null : (r.why ?? 'Opened without the briefing.'),
@@ -257,7 +267,7 @@ export function OpeningLine({ opener }: { opener: TaskOpener }) {
             type="button"
             data-testid="task-door-read"
             onClick={() => void open(refusedTo)}
-            className="font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta/50"
+            className="font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta/50"
           >
             Read it ›
           </button>
@@ -273,7 +283,7 @@ export function OpeningLine({ opener }: { opener: TaskOpener }) {
     )
   if (o.state === 'error') {
     return (
-      <p className="mt-1.5 text-[11.5px] text-terracotta" role="alert">
+      <p className="mt-1.5 text-[11.5px] text-terracotta-strong" role="alert">
         {o.words}
         {refusedTo ? (
           <>
@@ -308,8 +318,8 @@ export function TaskDoor({
   const plan = doorPlan({ name: owner.name, door, engineLabel: engine.label })
   const busy = opener.o.state === 'opening'
   const pill = quiet
-    ? 'rounded-full border border-line px-3 py-1 text-[12.5px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta'
-    : 'rounded-full bg-terracotta px-3.5 py-1 text-[12.5px] font-medium text-on-terracotta shadow-[0_1px_0_var(--shadow-soft)] enabled:hover:brightness-105'
+    ? 'rounded-full border border-line px-3 py-1 text-[12.5px] text-ink enabled:hover:border-terracotta enabled:hover:text-terracotta-strong'
+    : 'rounded-full bg-terracotta-strong px-3.5 py-1 text-[12.5px] font-medium text-on-terracotta shadow-[0_1px_0_var(--shadow-soft)] enabled:hover:brightness-105'
   return (
     <div
       data-testid="task-door"
@@ -354,7 +364,7 @@ export function TurnOnWakes({ status }: { status: TaskModeStatus | null }) {
       data-testid="task-wakes-turn-on"
       title="Let Silos wake it when its task moves"
       onClick={() => changePage(active ? { kind: 'silo', id: status!.silo } : { kind: 'settings', tab: 'silos' })}
-      className="ml-1.5 text-[12px] text-ink-3 hover:text-terracotta"
+      className="ml-1.5 text-[12px] text-ink-3 hover:text-terracotta-strong"
     >
       turn on ›
     </button>
@@ -438,14 +448,16 @@ export function WakeHistory({
       <ol className="flex flex-col" data-testid="task-wakes">
         {lines.map((w) => (
           <li key={w.id} className="grid grid-cols-[7.5rem_1fr] items-baseline gap-3 py-1.5 text-[13px]" data-testid="task-wake" data-state={w.state}>
-            <span className={`text-[11.5px] ${w.state === 'queued' ? 'font-medium text-terracotta' : 'text-ink-3'}`}>{REASON_WORDS[w.reason] ?? w.reason}</span>
+            <span className={`text-[11.5px] ${w.state === 'queued' ? 'font-medium text-terracotta-strong' : 'text-ink-3'}`}>
+              {REASON_WORDS[w.reason] ?? w.reason}
+            </span>
             <span className="min-w-0 text-ink-2">
               <span className={w.state === 'superseded' ? 'text-ink-3' : w.state === 'queued' ? 'text-ink' : 'text-ink-2'}>
                 {wakeFate(w, now, ownerName, said)}
               </span>
               {w.reason === 'unblocked' || w.reason === 'children-done' ? <span className="text-ink-3"> · {w.says}</span> : null}
               {w.session && w.state === 'delivered' ? (
-                <button type="button" onClick={() => onOpen(w.session!)} className="ml-1.5 text-[12px] text-ink-2 hover:text-terracotta">
+                <button type="button" onClick={() => onOpen(w.session!)} className="ml-1.5 text-[12px] text-ink-2 hover:text-terracotta-strong">
                   Open ›
                 </button>
               ) : null}

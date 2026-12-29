@@ -304,6 +304,37 @@ describe('a transcript is a read-only window: no composer, a footer with one way
     expect(useStore.getState().chatMode).toBe('console')
   })
 
+  // a plan that waits is answered in the engine's own dialog: its sheet is
+  // the door to the console — and offers none where no console can open
+  const planTurn = {
+    index: 1,
+    role: 'assistant' as const,
+    text: '',
+    tools: ['ExitPlanMode'],
+    ts: '2026-10-18T10:01:00.000Z',
+    toolUses: [{ name: 'ExitPlanMode', input: '', result: null, plan: { text: '# Dark mode', state: 'proposed' as const } }],
+  }
+  it("a waiting plan opens the console from its sheet; a run's transcript has no such door", async () => {
+    mockedApi.sessionDetail.mockImplementation(async (_f: string, id: string) => ({
+      ...makeDetail(id),
+      turns: [...makeDetail(id).turns, planTurn] as never,
+      total: 2,
+    }))
+    seed([makeSession('s1', 'First'), makeSession('r1', 'Run', { origin: { kind: 'automation', automationId: 'au1', runId: 'x' } })], 'chat')
+    render(<AgentPage />)
+    await act(async () => {
+      await useStore.getState().openSession('f', 'r1')
+    })
+    await waitFor(() => expect(document.querySelector('[data-plan-block]')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: /in the console/ })).toBeNull()
+    await act(async () => {
+      await useStore.getState().openSession('f', 's1')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /in the console/ }))
+    await waitFor(() => expect(mockedApi.console).toHaveBeenCalled())
+    expect(useStore.getState().chatMode).toBe('console')
+  })
+
   it('the live console itself shows no footer', async () => {
     seed([makeSession('s1', 'First')], 'console')
     render(<AgentPage />)
@@ -375,7 +406,8 @@ describe('the sentence beside a new console (consoleCue)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    mockedApi.console.mockResolvedValue({ key: 'new-key', theme: 'dark' })
+    // the conversation the console becomes has an id of its engine's own
+    mockedApi.console.mockImplementation(async (o: { sessionId?: string }) => ({ key: o.sessionId === 's1' ? 's1' : 'new-key', theme: 'dark' }))
     mockedApi.sessionDetail.mockImplementation(async (_f: string, id: string) => makeDetail(id))
     mockedApi.markSeen.mockResolvedValue(undefined as never)
     mockedApi.conversationPrefs = { get: vi.fn().mockResolvedValue(null), patch: vi.fn() } as never
@@ -383,7 +415,7 @@ describe('the sentence beside a new console (consoleCue)', () => {
   })
 
   it("shows beside its agent's new console, is pinned to its key, stays with that conversation, and is never sent", async () => {
-    seed([makeSession('s1', 'First'), makeSession('new-key', 'Sign-in')], 'console')
+    seed([makeSession('s1', 'First'), makeSession('ses_1', 'Sign-in')], 'console')
     useStore.setState({ consoleCue: { agentId: 'a1', console: null, text: 'Sign me in to "x"' }, newChatOpen: true })
     render(<AgentPage />)
     const cue = await screen.findByTestId('console-cue')
@@ -401,7 +433,7 @@ describe('the sentence beside a new console (consoleCue)', () => {
     expect(screen.queryByTestId('console-cue')).toBeNull()
     // the conversation the console became: still there; × drops it
     await act(async () => {
-      await useStore.getState().openSession('f', 'new-key', { exact: true })
+      await useStore.getState().openSession('f', 'ses_1', { exact: true })
     })
     fireEvent.click(within(await screen.findByTestId('console-cue')).getByRole('button', { name: 'Hide this sentence' }))
     expect(useStore.getState().consoleCue).toBeNull()

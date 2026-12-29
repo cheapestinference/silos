@@ -15,7 +15,8 @@
 // of OpenCode's `question` tool, shown with its own options, for as long as
 // its tool call still waits in the DB (stillAsking).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { replaceOwnFile } from '../../replace-file.js'
 import { basename, dirname, join } from 'node:path'
 import type { AgentRegistry } from '../../agent-registry.js'
 import { mungePath } from '../../agent-registry.js'
@@ -133,6 +134,7 @@ export class OpenCodeReader implements HarnessReader {
   // record sealed for that copy across a restart (session-owner.ts).
   private readonly contestedFile: string
   private readonly warnedIds = new Set<string>()
+  private readonly contexts = new Map<string, { key: string; ctx: SessionContext }>()
   private readonly hiddenList: HiddenList
   private readonly muted: Set<string>
   private readonly listeners = new Set<Listener>()
@@ -172,9 +174,7 @@ export class OpenCodeReader implements HarnessReader {
   private saveContested(): void {
     try {
       mkdirSync(dirname(this.contestedFile), { recursive: true })
-      const tmp = `${this.contestedFile}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify([...this.contested].sort()) + '\n', { mode: 0o600 })
-      renameSync(tmp, this.contestedFile)
+      replaceOwnFile(this.contestedFile, JSON.stringify([...this.contested].sort()) + '\n')
     } catch (err) {
       console.warn(`[opencode] could not record contested sessions: ${(err as Error).message}`)
     }
@@ -230,7 +230,16 @@ export class OpenCodeReader implements HarnessReader {
     const db = k && this.dbOf(k.source)
     if (!k || !db) return null
     try {
-      const ctx = contextOf(k.row, db.messages(id), db.parts(id), pendingOf(this.asksOf(id)), db.todos(id))
+      const pending = pendingOf(this.asksOf(id))
+      const todos = db.todos(id)
+      // every board pass asks for every session: one whose rows, session
+      // row, ask and checklist are what they were answers from the last read
+      const stamp = db.stamp(id)
+      const key = stamp === null ? null : JSON.stringify([stamp, k.row, pending, todos])
+      const had = key === null ? undefined : this.contexts.get(id)
+      const read = had && had.key === key ? had.ctx : contextOf(k.row, db.messages(id), db.parts(id), pending, todos)
+      if (key !== null && had?.key !== key) this.contexts.set(id, { key, ctx: read })
+      const ctx = { ...read }
       ctx.agents = [...this.known.values()]
         .flatMap((c) => (c.sub && c.row.parent_id === id ? [c.sub] : []))
         .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
@@ -294,7 +303,10 @@ export class OpenCodeReader implements HarnessReader {
         this.warn(source, err)
       }
     }
-    if (k) this.known.delete(id) // gone from its DB
+    if (k) {
+      this.known.delete(id)
+      this.contexts.delete(id)
+    } // gone from its DB
     return null
   }
 
@@ -414,6 +426,7 @@ export class OpenCodeReader implements HarnessReader {
       const prev = this.known.get(row.id)
       if (prev?.source.agentId) {
         this.known.delete(row.id)
+        this.contexts.delete(row.id)
         if (this.listed(prev)) this.emit(prev, 'removed')
       }
       if (source.agentId) return null

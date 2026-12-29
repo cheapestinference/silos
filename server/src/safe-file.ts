@@ -47,6 +47,7 @@
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -359,8 +360,11 @@ export function readContainedTextOrNull(dir: string | null, name: string, opts: 
  * rename swaps the name, never writes through it). Throws ContainmentError
  * when the directory was swapped at any point — never a write elsewhere.
  * `exclusive`: the name must not exist yet (a new message, a reply).
+ * `keepMode`: a regular file already at the name gives the new one its
+ * permissions (a project's file is not only Silos'); `mode` is then a new
+ * file's.
  */
-export function writeContained(dir: string, name: string, data: string | Buffer, opts: { mode?: number; exclusive?: boolean } = {}): void {
+export function writeContained(dir: string, name: string, data: string | Buffer, opts: { mode?: number; keepMode?: boolean; exclusive?: boolean } = {}): void {
   checkName(name)
   const p = pin(dir)
   if (p === null) throw new ContainmentError(`${dir} is gone — nothing was written`)
@@ -377,6 +381,15 @@ export function writeContained(dir: string, name: string, data: string | Buffer,
       safeFileHooks.afterOpen?.(join(dir, tmpName))
       const st = verifyFd(fd, p, tmpName)
       writeAll(fd, data)
+      if (opts.keepMode) {
+        let prior: Stats | null = null
+        try {
+          prior = lstatSync(p.at(name))
+        } catch {
+          /* a new file */
+        }
+        if (prior?.isFile()) fchmodSync(fd, prior.mode & 0o777)
+      }
       fsyncSync(fd)
       p.verify()
       if (opts.exclusive) {

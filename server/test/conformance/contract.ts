@@ -30,6 +30,8 @@ export interface ReaderUnderTest {
 
 export interface ConformanceFixture {
   harness: Harness
+  /** not a built-in engine (one made from data): the suite registers it for the run */
+  suiteRegisters?: true
   /** what launchSpec carries for this engine */
   provider: ResolvedProvider
   /** an id it owns (disjointness) */

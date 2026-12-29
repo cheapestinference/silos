@@ -90,13 +90,13 @@ export function LinePositions({
               on
                 ? p === 'off'
                   ? own
-                    ? 'bg-terracotta/10 text-terracotta'
+                    ? 'bg-terracotta/10 text-terracotta-strong'
                     : 'bg-ink-3/15 text-ink'
                   : own
                     ? 'bg-ink text-canvas'
                     : 'bg-ink-3/15 text-ink'
                 : asked
-                  ? 'text-terracotta'
+                  ? 'text-terracotta-strong'
                   : 'text-ink-3 hover:text-ink'
             }`}
           >
@@ -216,7 +216,7 @@ export function SkillPlaces({
                   </span>
                   {l.door ? (
                     l.door.url ? (
-                      <a href={l.door.url} target="_blank" rel="noreferrer" className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                      <a href={l.door.url} target="_blank" rel="noreferrer" className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                         Manage in {l.door.where} ›
                       </a>
                     ) : (
@@ -255,7 +255,7 @@ export function SkillPlaces({
                             type="button"
                             onClick={() => void useStore.getState().openSession(here.folder, here.id, { exact: true })}
                             title="Its console takes the change when it restarts — ↻ in the conversation"
-                            className="text-ink-2 hover:text-terracotta"
+                            className="text-ink-2 hover:text-terracotta-strong"
                           >
                             Back to restart its console ›
                           </button>
@@ -285,7 +285,7 @@ export function SkillPlaces({
                         type="button"
                         disabled={busy !== null}
                         onClick={() => void write(l, key, 'off')}
-                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta hover:bg-terracotta/10 disabled:opacity-50"
+                        className="rounded-full border border-terracotta/50 px-2 py-px text-[11px] text-terracotta-strong hover:bg-terracotta/10 disabled:opacity-50"
                       >
                         {busy?.key === key ? '…' : 'Turn off on this machine'}
                       </button>

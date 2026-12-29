@@ -320,7 +320,8 @@ describe('folder-true memory and shared files', () => {
     expect(body.project.path).toBe(join(F, 'CLAUDE.md'))
     expect(body.autoMemory.map((n) => n.name)).toEqual(['F note'])
     // and the folder's CLAUDE.md is editable from its page
-    const put = await app.inject({ method: 'PUT', url: '/api/memory/file', headers: LOCAL, payload: { path: join(F, 'CLAUDE.md'), content: '# F2' } })
+    const { version } = (await app.inject({ url: `/api/memory/file?path=${encodeURIComponent(join(F, 'CLAUDE.md'))}`, headers: LOCAL })).json()
+    const put = await app.inject({ method: 'PUT', url: '/api/memory/file', headers: LOCAL, payload: { path: join(F, 'CLAUDE.md'), content: '# F2', version } })
     expect(put.statusCode).toBe(200)
   })
 

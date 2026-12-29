@@ -12,6 +12,7 @@ import type { TasksQuery } from './routes'
 import { byActivity, inPreset, isYou, YOU_FACET, type PresetContext, type TaskView } from './tasks'
 import { isFinished } from './team-plan'
 import type { AgentView } from './types'
+import { agentNameIn } from './agent-name'
 
 const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
@@ -79,7 +80,7 @@ export interface TaskSearchResult {
 function viewOf(o: TaskOperators, ownerValue: string | null, agents: readonly AgentView[]): { query: TasksQuery; words: string } {
   const view = o.idle ? 'idle' : o.stalled ? 'untouched' : o.mine ? 'mine' : 'open'
   const agent = ownerValue ?? (o.stalled && o.mine ? YOU_FACET : null)
-  const who = agent === YOU_FACET ? 'Your' : agent ? `${agents.find((a) => a.id === agent)?.name ?? agent}'s` : o.mine ? 'Your' : null
+  const who = agent === YOU_FACET ? 'Your' : agent ? `${agentNameIn(agents, agent)}'s` : o.mine ? 'Your' : null
   const what = o.idle ? 'tasks not started, nobody on them' : o.stalled ? 'untouched tasks' : 'open tasks'
   return { query: { view, ...(agent ? { agent: [agent] } : {}) }, words: who ? `${who} ${what}` : `All ${what}` }
 }

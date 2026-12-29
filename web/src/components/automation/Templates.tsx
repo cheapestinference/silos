@@ -82,7 +82,7 @@ export function TemplateShelf({ agentId }: { agentId?: string }) {
   return (
     <section className="mb-8" data-testid="template-shelf" aria-label="Start from a template">
       <h2 className="font-display text-[17px] text-ink">Start from a template</h2>
-      {error ? <p className="mt-2 text-sm text-terracotta">Templates could not be read: {error}</p> : null}
+      {error ? <p className="mt-2 text-sm text-terracotta-strong">Templates could not be read: {error}</p> : null}
       <ul className="mt-2 divide-y divide-line/70">
         {(templates ?? []).map((t) => (
           <li key={t.id}>
@@ -112,7 +112,11 @@ export function TemplateShelf({ agentId }: { agentId?: string }) {
         ))}
       </ul>
       <div className="mt-2 flex items-center gap-3">
-        <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1.5 text-xs text-ink-2 hover:text-terracotta">
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          className="inline-flex items-center gap-1.5 text-xs text-ink-2 hover:text-terracotta-strong"
+        >
           <Upload size={12} /> Import a template file
         </button>
         <input
@@ -128,7 +132,7 @@ export function TemplateShelf({ agentId }: { agentId?: string }) {
           }}
         />
         {importError ? (
-          <span className="text-xs text-terracotta" data-testid="template-import-problem">
+          <span className="text-xs text-terracotta-strong" data-testid="template-import-problem">
             {importError}
           </span>
         ) : null}
@@ -138,9 +142,13 @@ export function TemplateShelf({ agentId }: { agentId?: string }) {
   )
 }
 
-// a blank's words in the shelf: its label, small and lower-case
+// a blank's words in the shelf: what it will hold if nothing is typed (its
+// default — «at 03:00», never «at at»), else its label, small and lower-case
 function useParamsLabels(): (t: AutomationTemplate, key: string) => string {
-  return (t, key) => (t.params.find((p) => p.key === key)?.label ?? key).toLowerCase()
+  return (t, key) => {
+    const p = t.params.find((x) => x.key === key)
+    return p?.default ? p.default : (p?.label ?? key).toLowerCase()
+  }
 }
 
 // ---- filling one in ---------------------------------------------------------
@@ -267,7 +275,7 @@ export function TemplateFill({ templateId, agentId }: { templateId: string; agen
         ) : (
           <>
             <p className="font-display text-lg text-ink">Template not found</p>
-            <button type="button" onClick={back} className="text-sm text-ink underline underline-offset-2 hover:text-terracotta">
+            <button type="button" onClick={back} className="text-sm text-ink underline underline-offset-2 hover:text-terracotta-strong">
               See the templates
             </button>
           </>
@@ -343,7 +351,7 @@ export function TemplateFill({ templateId, agentId }: { templateId: string; agen
                 }}
                 label={sure ? 'Delete — sure?' : 'Delete'}
               >
-                {sure ? <span className="text-terracotta">Delete — sure?</span> : 'Delete'}
+                {sure ? <span className="text-terracotta-strong">Delete — sure?</span> : 'Delete'}
               </HeaderButton>
             </>
           ) : null
@@ -377,7 +385,7 @@ export function TemplateFill({ templateId, agentId }: { templateId: string; agen
 
           <div className="mt-10 border-t border-line pt-5" aria-live="polite">
             {problem ? (
-              <p className="text-sm text-terracotta" data-testid="template-problem">
+              <p className="text-sm text-terracotta-strong" data-testid="template-problem">
                 {problem.error}
               </p>
             ) : a ? (
@@ -391,7 +399,7 @@ export function TemplateFill({ templateId, agentId }: { templateId: string; agen
                 onClick={() => void create()}
                 disabled={busy || !!problem}
                 data-testid="template-create"
-                className="rounded-lg bg-terracotta px-4 py-2 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+                className="rounded-lg bg-terracotta-strong px-4 py-2 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
               >
                 {busy ? 'Creating…' : 'Create automation'}
               </button>

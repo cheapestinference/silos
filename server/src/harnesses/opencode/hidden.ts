@@ -4,7 +4,8 @@
 // sessionId → ISO time it was hidden. Like the trash, an entry lapses after
 // 30 days (trash-purge.ts) — the session shows again if OpenCode still has it.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from '../../replace-file.js'
 import { dirname, join } from 'node:path'
 
 export const HIDDEN_DAYS = 30
@@ -57,8 +58,6 @@ export class HiddenList {
 
   private save(): void {
     mkdirSync(dirname(this.file), { recursive: true })
-    const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, JSON.stringify(this.entries, null, 2))
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, JSON.stringify(this.entries, null, 2))
   }
 }

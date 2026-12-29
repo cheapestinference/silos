@@ -23,6 +23,7 @@ import { apartEdges, flatten, inOrg, liveCounts, liveEdges, orgAgents, orgForest
 import { basename } from '../../lib/routes'
 import type { AgentView, SiloRelationEdge } from '../../lib/types'
 import { missionLine } from '../../lib/mission'
+import { agentNameIn } from '../../lib/agent-name'
 
 // whether the agent is On its own: ⟳ — or Proactive:
 // its radar; the card says it in words, the chip in
@@ -82,7 +83,7 @@ export function OrgTree({
   const rows = useMemo(() => flatten(forest.filter((r) => r.children.length > 0)), [forest])
   const loners = useMemo(() => forest.filter((r) => r.children.length === 0).map((r) => r.id), [forest])
   const byId = (id: string): AgentView | undefined => agents.find((a) => a.id === id)
-  const nameOf = (id: string): string => byId(id)?.name ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   // an edge whose far end was archived or deleted since, or whose ends share
   // no project any more: kept, said, clearable — out of every chain
   const dead = new Map(edges.filter((e) => e.note).map((e) => [e.from, e]))
@@ -187,9 +188,9 @@ export function OrgTree({
                     <button
                       type="button"
                       onClick={() => changePage({ kind: 'agent', id: n.id })}
-                      className={`text-left hover:text-terracotta ${isRoot ? 'text-[14.5px] font-semibold text-ink' : 'text-[14px] font-medium text-ink'}`}
+                      className={`text-left hover:text-terracotta-strong ${isRoot ? 'text-[14.5px] font-semibold text-ink' : 'text-[14px] font-medium text-ink'}`}
                     >
-                      {a?.name ?? n.id}
+                      {nameOf(n.id)}
                     </button>
                     <WorkingDot agent={a} now={now} />
                     {missionLine(a) ? <span className="text-[12.5px] text-ink-2">{missionLine(a)}</span> : null}
@@ -208,7 +209,7 @@ export function OrgTree({
                           type="button"
                           onClick={() => openTasks(n.id, 'open')}
                           data-testid="org-open-tasks"
-                          className="underline-offset-2 hover:text-terracotta hover:underline"
+                          className="underline-offset-2 hover:text-terracotta-strong hover:underline"
                         >
                           {counts.open} open task{counts.open === 1 ? '' : 's'}
                         </button>
@@ -251,7 +252,7 @@ export function OrgTree({
                             </>
                           ) : (
                             <>
-                              Reports to an archived agent <span className="text-ink-3">({dead.get(n.id)!.to})</span>
+                              Reports to an archived agent <span className="text-ink-3">({nameOf(dead.get(n.id)!.to)})</span>
                             </>
                           )
                         ) : up ? (
@@ -268,7 +269,7 @@ export function OrgTree({
                             setEditing(n.id)
                             setError(null)
                           }}
-                          className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+                          className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
                         >
                           Change
                         </button>
@@ -276,7 +277,7 @@ export function OrgTree({
                     )
                   ) : null}
                   {error?.agent === n.id ? (
-                    <p role="alert" className="mt-1 max-w-[60ch] text-[12px] text-terracotta">
+                    <p role="alert" className="mt-1 max-w-[60ch] text-[12px] text-terracotta-strong">
                       {error.text}
                     </p>
                   ) : null}
@@ -303,7 +304,7 @@ export function OrgTree({
                   <button
                     type="button"
                     aria-pressed={editable ? lonerEditing === id : undefined}
-                    title={editable ? `Choose whom ${a?.name ?? id} reports to` : missionLine(a) || undefined}
+                    title={editable ? `Choose whom ${nameOf(id)} reports to` : missionLine(a) || undefined}
                     onClick={() => (editable ? (setEditing(lonerEditing === id ? null : id), setError(null)) : changePage({ kind: 'agent', id }))}
                     className="flex items-center gap-1.5"
                   >
@@ -313,7 +314,7 @@ export function OrgTree({
                     >
                       {a?.emoji ?? '·'}
                     </span>
-                    <span className="text-[12.5px] text-ink">{a?.name ?? id}</span>
+                    <span className="text-[12.5px] text-ink">{nameOf(id)}</span>
                     <OrgMoves id={id} compact />
                     {a?.folder && folder === undefined ? <span className="font-mono text-[10.5px] text-ink-3">{basename(a.folder)}</span> : null}
                   </button>
@@ -324,7 +325,7 @@ export function OrgTree({
                         type="button"
                         onClick={() => openTasks(id, 'open')}
                         data-testid="org-open-tasks"
-                        className="underline-offset-2 hover:text-terracotta hover:underline"
+                        className="underline-offset-2 hover:text-terracotta-strong hover:underline"
                       >
                         {c.open} open
                       </button>
@@ -364,7 +365,7 @@ export function OrgTree({
                 }}
               />
               {error?.agent === lonerEditing ? (
-                <p role="alert" className="mt-1 max-w-[60ch] text-[12px] text-terracotta">
+                <p role="alert" className="mt-1 max-w-[60ch] text-[12px] text-terracotta-strong">
                   {error.text}
                 </p>
               ) : null}
@@ -389,13 +390,13 @@ export function OrgTree({
                   >
                     {from?.emoji ?? '·'}
                   </span>
-                  <button type="button" onClick={() => changePage({ kind: 'agent', id: e.from })} className="text-ink hover:text-terracotta">
+                  <button type="button" onClick={() => changePage({ kind: 'agent', id: e.from })} className="text-ink hover:text-terracotta-strong">
                     {nameOf(e.from)}
                   </button>
                   {/* the line itself, broken: drawn, never walked */}
                   <span aria-hidden="true" className="w-7 border-t border-dashed border-ink-3/70" />
                   <span className="text-ink-2">reports to</span>
-                  <button type="button" onClick={() => changePage({ kind: 'agent', id: e.to })} className="text-ink-2 hover:text-terracotta">
+                  <button type="button" onClick={() => changePage({ kind: 'agent', id: e.to })} className="text-ink-2 hover:text-terracotta-strong">
                     {nameOf(e.to)}
                   </button>
                   {to?.folder ? <span className="font-mono text-[11px] text-ink-3">in {basename(to.folder)}</span> : null}
@@ -407,7 +408,7 @@ export function OrgTree({
                         setEditing(e.from)
                         setError(null)
                       }}
-                      className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+                      className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
                     >
                       Redraw
                     </button>
@@ -415,7 +416,7 @@ export function OrgTree({
                     <button
                       type="button"
                       onClick={() => changePage({ kind: 'silo', id: silo })}
-                      className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+                      className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
                     >
                       Redraw ›
                     </button>
@@ -432,7 +433,11 @@ export function OrgTree({
           <>
             {' '}
             ·{' '}
-            <button type="button" onClick={() => changePage({ kind: 'silo', id: silo })} className="underline-offset-2 hover:text-terracotta hover:underline">
+            <button
+              type="button"
+              onClick={() => changePage({ kind: 'silo', id: silo })}
+              className="underline-offset-2 hover:text-terracotta-strong hover:underline"
+            >
               change who reports to whom
             </button>
           </>
@@ -482,7 +487,7 @@ function ReportsToPicker({
         type="button"
         disabled={busy || value === (current ?? '')}
         onClick={() => onPick(value === '' ? null : value)}
-        className="rounded-full border border-terracotta/40 bg-canvas px-2.5 py-0.5 font-medium text-terracotta hover:border-terracotta disabled:opacity-40"
+        className="rounded-full border border-terracotta/40 bg-canvas px-2.5 py-0.5 font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-40"
       >
         {busy ? 'Saving…' : 'Save'}
       </button>

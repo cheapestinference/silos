@@ -35,9 +35,9 @@ class FakeSocket {
     for (const cb of this.listeners.open) cb({})
   }
 
-  triggerClose(): void {
+  triggerClose(code = 1006): void {
     this.readyState = 3
-    for (const cb of this.listeners.close) cb({})
+    for (const cb of this.listeners.close) cb({ code })
   }
 
   triggerMessage(data: unknown): void {
@@ -178,6 +178,51 @@ describe('WsClient', () => {
 // backoff timer or trust a half-open socket. Each test tracks ITS OWN
 // sockets (per-test makeSocket) so listeners left by other tests can't
 // contaminate the counts.
+describe('WsClient — the credential is over', () => {
+  beforeEach(() => {
+    FakeSocket.instances = []
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('closed as signed out: says so once and never retries, not even on waking', () => {
+    const onSignedOut = vi.fn(),
+      onStatus = vi.fn()
+    // its own sockets: clients of earlier tests also answer 'online'
+    const mine: FakeSocket[] = []
+    const own = (url: string): WebSocket => {
+      const f = new FakeSocket(url)
+      mine.push(f)
+      return f as unknown as WebSocket
+    }
+    new WsClient(() => {}, { makeSocket: own, onSignedOut, onStatus }).connect()
+    mine[0]!.triggerOpen()
+    mine[0]!.triggerClose(4401)
+    window.dispatchEvent(new Event('online'))
+    vi.advanceTimersByTime(60_000)
+    expect(onSignedOut).toHaveBeenCalledOnce()
+    expect(onStatus).not.toHaveBeenCalledWith('reconnecting')
+    expect(mine).toHaveLength(1)
+  })
+
+  it('a handshake that never opens reports it and keeps retrying; a drop of an open socket does not report', () => {
+    const onRefused = vi.fn()
+    const client = new WsClient(() => {}, { makeSocket, onRefused })
+    client.connect()
+    FakeSocket.instances[0]!.triggerOpen()
+    FakeSocket.instances[0]!.triggerClose()
+    expect(onRefused).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(500)
+    FakeSocket.instances[1]!.triggerClose()
+    expect(onRefused).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(8_000)
+    expect(FakeSocket.instances).toHaveLength(3)
+    client.close()
+  })
+})
+
 describe('WsClient — waking up', () => {
   function setVisibility(v: 'hidden' | 'visible'): void {
     Object.defineProperty(document, 'visibilityState', { value: v, configurable: true })

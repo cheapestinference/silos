@@ -6,6 +6,7 @@
 // house's recommended builtins; the native guard runs over the table as it was before the
 // plans flip (PRE_FLIP: plans native) — the mechanism, with the manifest that
 // once tested it for real.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -104,16 +105,41 @@ function fixtureDims(m: Json | string = helpdesk(), served: Dimension['served'] 
   )
 }
 
+describe('an install from before the Console was a silo', () => {
+  it('gets it installed and on at the next boot, asks nothing and changes nothing else', () => {
+    const before = setup(dimensions(DIMENSIONS.filter((d) => d.id !== 'console')))
+    before.installer.installBuiltins()
+    before.installer.operatorPatch('system', { disabled: true })
+    const kept = before.operator.export().silos
+
+    const after = setup()
+    const out = after.installer.installBuiltins()
+    expect(out.map((o) => [o.id, o.outcome])).toEqual([
+      ['console', 'installed'],
+      ['plans', 'kept'],
+      ['task-mode', 'kept'],
+      ['system', 'kept'],
+    ])
+    const { console: added, ...rest } = after.operator.export().silos
+    expect(rest).toEqual(kept)
+    expect(added).toMatchObject({ decision: 'approved', provenance: 'builtin', producers: [] })
+    expect(after.installer.submissions()).toEqual([])
+    expect(after.registry.describe().find((d) => d.id === 'console')).toMatchObject({ state: 'active', part: { path: '/console' } })
+  })
+})
+
 describe('the house table', () => {
   it('the recommended silos are Plans, Task mode and System — Plans and System born with their pulse off, each saying what uninstalling it gives up; none is native any more', () => {
-    expect(DIMENSIONS.map((d) => d.id)).toEqual(['plans', 'memories', 'skills', 'mcps', 'task-mode', 'system'])
+    expect(DIMENSIONS.map((d) => d.id)).toEqual(['console', 'plans', 'memories', 'skills', 'mcps', 'task-mode', 'system'])
     expect(DIMENSIONS.filter((d) => d.served === 'builtin').map((d) => [d.id, d.slotsOff])).toEqual([
+      ['console', undefined],
       ['plans', ['pulse']],
       ['task-mode', undefined],
       ['system', ['pulse']],
     ])
     expect(DIMENSIONS.filter((d) => d.served === 'native')).toEqual([])
     expect(HOUSE_DIMENSIONS.builtins()).toEqual([
+      expect.objectContaining({ id: 'console', manifest: expect.objectContaining({ metadata: expect.objectContaining({ id: 'console' }) }) }),
       expect.objectContaining({ id: 'plans', slotsOff: ['pulse'], manifest: expect.objectContaining({ metadata: expect.objectContaining({ id: 'plans' }) }) }),
       expect.objectContaining({ id: 'task-mode', manifest: expect.objectContaining({ metadata: expect.objectContaining({ id: 'task-mode' }) }) }),
       expect.objectContaining({
@@ -170,7 +196,7 @@ describe('the house table', () => {
 
 describe('the native guard — the catalog never offers a native dimension', () => {
   it('the shipped catalog offers the optional silos — never a recommended one', () => {
-    expect(availableSilos({ heldIds: () => new Set() }).map((x) => x.id)).toEqual(['executions', 'heather', 'hierarchy', 'support'])
+    expect(availableSilos({ heldIds: () => new Set() }).map((x) => x.id)).toEqual(['executions', 'heather', 'hierarchy', 'orca', 'roam', 'support'])
     expect(availableManifest({ heldIds: () => new Set() }, 'plans')).toBeNull()
     expect(availableManifest({ heldIds: () => new Set() }, 'system')).toBeNull()
   })
@@ -232,7 +258,7 @@ describe('the native guard — the door refuses it, in plain words', () => {
       at: '2026-11-01T10:00:00Z',
       source: 'body',
     })
-    expect(installer.approve('plans', { producers: [] })).toMatchObject({ code: 409, body: { native: true } })
+    expect(approveSeen(installer, 'plans', { producers: [] })).toMatchObject({ code: 409, body: { native: true } })
     expect(registry.get('plans')).toBeNull()
     expect(installer.reject('plans', null).code).toBe(200)
     expect(installer.getSubmission('plans')).toBeNull()
@@ -344,8 +370,8 @@ describe('builtin — comes with Silos', () => {
     expect(row).toMatchObject({ provenance: 'builtin', native: null, manifest: { version: '0.2.0' } })
     // the owner's door back is the normal one
     expect(installer.resubmit('helpdesk').code).toBe(201)
-    expect(installer.approve('helpdesk', {}).code).toBe(400) // nobody holds its files: the owner binds someone
-    expect(installer.approve('helpdesk', { producers: ['support'] }).code).toBe(200)
+    expect(approveSeen(installer, 'helpdesk', {}).code).toBe(400) // nobody holds its files: the owner binds someone
+    expect(approveSeen(installer, 'helpdesk', { producers: ['support'] }).code).toBe(200)
     expect(registry.get('helpdesk')!.status.state).toBe('active')
     expect(operator.get('helpdesk')).toMatchObject({ decision: 'approved', provenance: 'builtin' })
   })
@@ -388,6 +414,7 @@ describe('builtin — comes with Silos', () => {
   it('a fresh house boot installs exactly the recommended silos — an optional one waits in the catalog', () => {
     const { installer, registry } = setup()
     expect(installer.installBuiltins().map((o) => [o.id, o.outcome])).toEqual([
+      ['console', 'installed'],
       ['plans', 'installed'],
       ['task-mode', 'installed'],
       ['system', 'installed'],
@@ -399,7 +426,7 @@ describe('builtin — comes with Silos', () => {
     put('agent-state/support/support/cases/c2.json', kase('c2'))
     const { installer, operator, registry } = setup()
     expect(installer.submit({ manifest: ref('support') }, 'owner').code).toBe(201)
-    expect(installer.approve('support', { producers: ['support'] }).code).toBe(200)
+    expect(approveSeen(installer, 'support', { producers: ['support'] }).code).toBe(200)
     operator.patch('support', { provenance: 'builtin' } as Json)
     const before = JSON.stringify(operator.get('support'))
     expect(installer.installBuiltins().find((o) => o.id === 'support')).toBeUndefined()
@@ -486,7 +513,7 @@ describe('builtin — comes with Silos', () => {
     const c = installer.consequences('helpdesk') as Json
     expect(c.derived.slots.find((s: Json) => s.slot === 'pulse')).toMatchObject({ off: true })
     expect(c.derived.slots.find((s: Json) => s.slot === 'rail')).toMatchObject({ off: false })
-    expect(installer.approve('helpdesk', { producers: ['support'] }).code).toBe(200) // what an old dialog sent: no slotsOff
+    expect(approveSeen(installer, 'helpdesk', { producers: ['support'] }).code).toBe(200) // what an old dialog sent: no slotsOff
     expect(operator.get('helpdesk')!.slotsOff).toEqual(['pulse'])
     expect(registry.get('helpdesk')!.status.slots.off).toEqual(['pulse'])
     expect(registry.get('helpdesk')!.status.slots.granted).not.toContain('pulse')
@@ -499,20 +526,20 @@ describe('builtin — comes with Silos', () => {
     installer.installBuiltins()
     installer.uninstall('helpdesk')
     installer.resubmit('helpdesk')
-    expect(installer.approve('helpdesk', { producers: ['support'], slotsOff: [] }).code).toBe(200)
+    expect(approveSeen(installer, 'helpdesk', { producers: ['support'], slotsOff: [] }).code).toBe(200)
     expect(operator.get('helpdesk')!.slotsOff).toEqual([])
   })
   it("an update approved with no slotsOff keeps the owner's switches and audience vetoes (any silo)", () => {
     put('agent-state/finance/silos/invoices/x.json', {})
     const { installer, operator } = setup()
     expect(installer.submit({ manifest: ref('invoices') }, 'owner').code).toBe(201)
-    expect(installer.approve('invoices', { producers: ['finance'], slotsOff: ['pulse'] }).code).toBe(200)
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'], slotsOff: ['pulse'] }).code).toBe(200)
     operator.patch('invoices', { audienceOff: [0] })
     const next = ref('invoices')
     next.metadata.version = '9.0.0'
     expect(installer.submit({ manifest: next }, 'owner').code).toBe(201)
     expect((installer.consequences('invoices') as Json).derived.slots.find((s: Json) => s.slot === 'pulse')).toMatchObject({ off: true })
-    expect(installer.approve('invoices', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'updated' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'updated' } })
     expect(operator.get('invoices')).toMatchObject({ slotsOff: ['pulse'], audienceOff: [0] })
   })
 
@@ -607,14 +634,14 @@ describe('builtin — comes with Silos', () => {
     put('agent-state/finance/silos/invoices/x.json', {})
     const { installer, operator, registry } = setup()
     expect(installer.submit({ manifest: ref('invoices') }, 'owner').code).toBe(201)
-    expect(installer.approve('invoices', { producers: ['finance'] }).code).toBe(200)
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] }).code).toBe(200)
     expect(installer.operatorPatch('invoices', { disabled: true }).code).toBe(200)
     const next = ref('invoices')
     next.metadata.version = '9.0.0'
     expect(installer.submit({ manifest: next }, 'owner').code).toBe(201)
     const c = installer.consequences('invoices') as Json
     expect(c.derived.update).toMatchObject({ off: true, says: 'stays off — turn it on from its page' })
-    expect(installer.approve('invoices', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'updated' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'updated' } })
     expect(operator.get('invoices')!.decision).toBe('disabled')
     expect(registry.get('invoices')!.status.state).toBe('disabled')
     expect(registry.get('invoices')!.status.manifest.version).toBe('9.0.0')
@@ -639,13 +666,13 @@ describe('builtin — comes with Silos', () => {
     put('agent-state/finance/silos/invoices/x.json', {})
     const { installer, operator } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     const next = ref('invoices')
     next.metadata.version = '9.0.0'
     installer.submit({ manifest: next }, 'owner')
     expect((installer.consequences('invoices') as Json).derived.update).toMatchObject({ off: false })
     expect((installer.consequences('invoices') as Json).derived.update.says).toBeUndefined()
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     expect(operator.get('invoices')!.decision).toBe('approved')
   })
 
@@ -736,7 +763,7 @@ describe('adoption — a door install that now comes with Silos', () => {
   function doorInstall(dims: Dimensions) {
     const w = setup(dims)
     expect(w.installer.submit({ manifest: ref('task-mode') }, 'owner').code).toBe(201)
-    expect(w.installer.approve('task-mode', { producers: AGENTS }).code).toBe(200)
+    expect(approveSeen(w.installer, 'task-mode', { producers: AGENTS }).code).toBe(200)
     expect(w.operator.get('task-mode')!.provenance).toBeUndefined()
     return w
   }
@@ -834,7 +861,7 @@ describe('a silo that brings only a look (spec.theme)', () => {
     expect(c.derived.reads).toEqual([])
     // pending: nothing offered yet
     expect(registry.describe().find((d) => d.id === 'heather')?.theme ?? null).toBeNull()
-    expect(installer.approve('heather', {}).code).toBe(200)
+    expect(approveSeen(installer, 'heather', {}).code).toBe(200)
     const d = registry.describe().find((x) => x.id === 'heather')!
     expect(d.state).toBe('active')
     expect(d.theme).toMatchObject({ name: 'Heather', light: { text: '#221a29' }, dark: { 'on-accent': '#2a0f22' } })

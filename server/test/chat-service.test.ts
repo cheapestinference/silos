@@ -25,6 +25,7 @@ const hooked = (own: string, cwd = '/tmp/ci', sources: string[] = ['user', 'proj
 import { MessageStore } from '../src/messages.js'
 import { MessageReads } from '../src/message-reads.js'
 import { LiveTurns } from '../src/live-turns.js'
+import type { ChatEvent } from '../src/chat-types.js'
 import type { QueryArgs, SdkMessage, SdkQueryHandle } from '../src/harnesses/claude-code/sdk-types.js'
 
 function fakeQuery(script: SdkMessage[], calls: QueryArgs[]): (args: QueryArgs) => SdkQueryHandle {
@@ -1131,7 +1132,7 @@ describe('context files added mid-session reach the NEXT turn as news', () => {
 })
 
 describe('liveOn — «is something writing this conversation?»', () => {
-  it('a resumed turn registers while it runs, with its unattended flag, and clears when it ends; a new session registers nothing', async () => {
+  it('a resumed turn registers while it runs, with its unattended flag, and clears when it ends', async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => {
       release = r
@@ -1170,11 +1171,55 @@ describe('liveOn — «is something writing this conversation?»', () => {
     expect(chat.liveOn('sess-1')).toBeNull()
   })
 
-  it('a NEW session (no resume) never registers — it has no id to collide with', async () => {
-    const chat = new ChatService({ registry, native, queryFn: fakeQuery(SCRIPT, calls) })
-    await collect(chat.send({ turnId: 't-new', agentId: 'finance', text: 'hi' }))
-    expect(chat.liveOn('sess-1')).toBeNull()
-  })
+  // a new conversation, a fork, and an engine that answers with its own id for
+  // the key it was asked: the turn is on what it started from AND what it became
+  for (const [what, resume] of [
+    ['a new conversation', undefined],
+    ['a fork', { sessionId: 'source', mode: 'fork' as const }],
+    ["a console key answered with the engine's own id", { sessionId: 'source', mode: 'append' as const }],
+  ] as const) {
+    it(`${what}: live under the conversation it became as soon as the engine names it, and under its source, until it ends`, async () => {
+      let release!: () => void
+      const gate = new Promise<void>((r) => {
+        release = r
+      })
+      const engine = (ctx: HeadlessContext): HeadlessEngine => ({
+        async *send(agent, input) {
+          const init: ChatEvent = { ev: 'chat-init', turnId: input.turnId, folder: 'f', sessionId: 'became' }
+          ctx.hooks.emit(agent.id, init)
+          yield init
+          await gate
+          yield { ev: 'chat-done', turnId: input.turnId, subtype: 'success', costUsd: 0 }
+        },
+        async cancel() {
+          return false
+        },
+        isInflight: () => false,
+        isSessionActive: () => false,
+      })
+      const chat = new ChatService({ registry, native, queryFn: fakeQuery(SCRIPT, calls), headless: { 'claude-code': engine } })
+      const held = (): boolean[] => ['source', 'became', 'other'].map((id) => chat.isSessionActive(id) && chat.liveOn(id)?.turnId === 't-born')
+      let atInit: boolean[] = []
+      const started = new Promise<void>((r) => {
+        chat.on('chat-event', ({ event }: { event: ChatEvent }) => {
+          if (event.ev === 'chat-init') {
+            atInit = held()
+            r()
+          }
+        })
+      })
+      const done = collect(chat.send({ turnId: 't-born', agentId: 'finance', text: 'hi', ...(resume ? { resume } : {}) }))
+      await started
+      expect(atInit).toEqual([resume !== undefined, true, false])
+      await expect(collect(chat.send({ turnId: 't-2', agentId: 'finance', text: 'hi', resume: { sessionId: 'became', mode: 'append' } }))).rejects.toThrow(
+        'already in progress',
+      )
+      expect(held()).toEqual(atInit)
+      release()
+      await done
+      expect([chat.isSessionActive('source'), chat.isSessionActive('became'), chat.liveOn('became')]).toEqual([false, false, null])
+    })
+  }
 })
 
 describe('the unattended provider', () => {
@@ -1186,7 +1231,7 @@ describe('the unattended provider', () => {
   let limitNext: string | null
   const fakeEngine = (ctx: HeadlessContext): HeadlessEngine => ({
     async *send(agent, input) {
-      const turn = ctx.hooks.providerFor(agent, input.overrides?.provider, input.turnId)
+      const turn = ctx.hooks.runsOn(agent, { turn: input.overrides }, input.turnId)
       seen.push({ turnId: input.turnId, provider: turn.provider?.id ?? null })
       yield { ev: 'chat-init', turnId: input.turnId, folder: 'f', sessionId: `s-${input.turnId}` }
       if (limitNext) ctx.hooks.onRateLimit(agent, turn, { ev: 'chat-ratelimit', turnId: input.turnId, status: 'rejected', resetsAt: limitNext })

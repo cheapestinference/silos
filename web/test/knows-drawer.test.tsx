@@ -18,6 +18,7 @@ import { useStore } from '../src/store'
 import { api } from '../src/lib/api'
 import { MASTER_ID } from '../src/lib/constants'
 import type { AgentView, ContextFile, MemoryFileInfo, MemoryLayers, SessionView, SkillCatalogEntry } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api')
 const mockedApi = vi.mocked(api, { deep: true })
@@ -80,6 +81,7 @@ function makeSession(overrides: Partial<SessionView> = {}): SessionView {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   mockedApi.memory.list.mockResolvedValue(layers)
   mockedApi.context.list.mockResolvedValue({ shared: [file('brief.md', 'shared')], agent: [] })
   mockedApi.context.produced.mockResolvedValue([])

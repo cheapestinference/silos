@@ -12,10 +12,18 @@
 //     output — a dead turn eats no message
 //   a bare bearer, an unknown token, the owner, an unknown local reader →
 //     served, never marked (reading fabricates nothing)
+//
+// And only what was delivered WHOLE counts as served, on every path: the
+// agent's own GET (full texts) — all of it; the inbox text, the hook's
+// preview GET and the heartbeat packet — the rows they did not cut
+// (inbox-text.ts). A cut or unlisted one stays unread, and the text says
+// where it is whole. The same rule marks the answers the agent is told
+// (messages.ts answersFor): a served key is a message id or `answer:…`.
 import type { LiveTurn, LiveTurns } from './live-turns.js'
 import type { MessageStore } from './messages.js'
-import { inboxText, LIST_MAX } from './harnesses/inbox-text.js'
+import { answerFits, inboxText, messageFits, shownWhole } from './harnesses/inbox-text.js'
 import type { AskLine } from './task-asks.js'
+import type { AgentAnswer } from './types.js'
 
 /** How a recipient was served: its turn token, or an attended launch that
  *  has no token yet (an OpenCode console is composed before its tmux). */
@@ -25,17 +33,31 @@ export class MessageReads {
   // `asksFor`: the asks other agents left the
   // recipient through Silos — listed after its messages, as inbox.py does
   constructor(
-    private messages: Pick<MessageStore, 'list' | 'markRead'>,
+    private messages: Pick<MessageStore, 'list' | 'markRead' | 'answersFor' | 'markAnswersSeen'>,
     private liveTurns: Pick<LiveTurns, 'get' | 'noteServed'>,
     private asksFor?: (agentId: string) => readonly AskLine[],
   ) {}
 
-  /** The recipient `agentId` was served these messages: mark them (attended),
+  private mark(agentId: string, keys: Iterable<string>): string[] {
+    const all = [...keys]
+    return [
+      ...this.messages.markRead(
+        agentId,
+        all.filter((k) => !k.startsWith('answer:')),
+      ),
+      ...this.messages.markAnswersSeen(
+        agentId,
+        all.filter((k) => k.startsWith('answer:')),
+      ),
+    ]
+  }
+
+  /** The recipient `agentId` was served these WHOLE: mark them (attended),
    *  note them on the turn (unattended), or nothing. */
   served(agentId: string, ids: readonly string[], by: ServedBy): 'marked' | 'noted' | 'none' {
     if (ids.length === 0) return 'none'
     if (by === 'attended') {
-      this.messages.markRead(agentId, ids)
+      this.mark(agentId, ids)
       return 'marked'
     }
     const token = by.turn
@@ -43,7 +65,7 @@ export class MessageReads {
     const t = this.liveTurns.get(token)
     if (!t || t.agentId !== agentId) return 'none'
     if (!t.unattended) {
-      this.messages.markRead(agentId, ids)
+      this.mark(agentId, ids)
       return 'marked'
     }
     this.liveTurns.noteServed(token, ids)
@@ -65,31 +87,31 @@ export class MessageReads {
     } catch {
       asks = []
     }
-    const text = inboxText(fresh, asks)
-    if (fresh.some((m) => m.state === 'new')) {
-      try {
-        this.served(
-          agentId,
-          [...fresh]
-            .sort((a, b) => a.at.localeCompare(b.at))
-            .slice(0, LIST_MAX)
-            .map((m) => m.id),
-          by,
-        )
-      } catch {
-        /* the inbox still reaches the turn */
-      }
+    let answers: readonly AgentAnswer[] = []
+    try {
+      answers = this.messages.answersFor(agentId)
+    } catch {
+      answers = []
+    }
+    const text = inboxText(fresh, asks, answers)
+    try {
+      this.served(agentId, shownWhole(fresh, answers), by)
+    } catch {
+      /* the inbox still reaches the turn */
     }
     return text
   }
 
   /** The turn ended: an unattended one WITH output marks what it was served
-   *  — its notes and its heartbeat packet's messages. The ids marked. */
+   *  — its notes, and what its heartbeat packet showed whole. The keys marked. */
   turnEnded(t: LiveTurn, output: boolean): string[] {
     if (!t.unattended || !output) return []
     const ids = new Set(t.servedMessages ?? [])
-    for (const k of t.packetKeys ?? []) if (k.startsWith('message:')) ids.add(k.slice('message:'.length))
-    if (ids.size === 0) return []
-    return this.messages.markRead(t.agentId, ids)
+    const packet = new Set(t.packetKeys ?? [])
+    if (packet.size > 0) {
+      for (const m of this.messages.list(t.agentId, 'new')) if (packet.has(`message:${m.id}`) && messageFits(m)) ids.add(m.id)
+      for (const a of this.messages.answersFor(t.agentId)) if (packet.has(a.key) && answerFits(a)) ids.add(a.key)
+    }
+    return ids.size === 0 ? [] : this.mark(t.agentId, ids)
   }
 }

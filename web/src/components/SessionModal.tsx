@@ -90,7 +90,7 @@ export function SessionModal() {
               closeReading()
               void openSession(folder, id, { exact: true })
             }}
-            className="shrink-0 rounded-md border border-line px-2 py-0.5 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+            className="shrink-0 rounded-md border border-line px-2 py-0.5 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
           >
             Open conversation →
           </button>

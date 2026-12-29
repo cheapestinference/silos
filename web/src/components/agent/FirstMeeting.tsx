@@ -90,8 +90,8 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
       onClick={onClick}
       className={
         primary
-          ? 'rounded-full bg-terracotta px-3 py-0.5 text-[12px] font-medium text-on-terracotta hover:brightness-105'
-          : 'rounded-full border border-line px-3 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta'
+          ? 'rounded-full bg-terracotta-strong px-3 py-0.5 text-[12px] font-medium text-on-terracotta hover:brightness-105'
+          : 'rounded-full border border-line px-3 py-0.5 text-[12px] text-ink hover:border-terracotta hover:text-terracotta-strong'
       }
     >
       {label}
@@ -105,7 +105,7 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
           {instead.done ? (
             <>
               {name} keeps no mission — it does what you give it ·{' '}
-              <button type="button" onClick={() => changeTab('mission')} className="text-ink-2 hover:text-terracotta">
+              <button type="button" onClick={() => changeTab('mission')} className="text-ink-2 hover:text-terracotta-strong">
                 Write a mission ›
               </button>
             </>
@@ -120,14 +120,14 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
         </p>
       ) : failed ? (
         <p data-testid="first-failed" role="alert" className="text-[14px] leading-snug text-ink">
-          {name} couldn&rsquo;t start: <span className="text-terracotta">{failed}</span>{' '}
+          {name} couldn&rsquo;t start: <span className="text-terracotta-strong">{failed}</span>{' '}
           <button
             type="button"
             onClick={() => {
               sent.current = false
               updateFirstMeeting({ failed: undefined, turnId: undefined })
             }}
-            className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+            className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
           >
             Try again ›
           </button>
@@ -135,7 +135,7 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
           <button
             type="button"
             onClick={() => useStore.getState().changePage({ kind: 'settings', tab: 'engines' })}
-            className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+            className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
           >
             Settings › Engines ›
           </button>
@@ -154,26 +154,26 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
               data-testid="first-instead"
               disabled={instead.busy}
               onClick={() => void makeTask()}
-              className="text-[12px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta disabled:opacity-50"
+              className="text-[12px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong disabled:opacity-50"
             >
               Make it a task instead
             </button>
           </div>
           {instead.error ? (
-            <p role="alert" className="mt-1.5 text-[12px] text-terracotta">
+            <p role="alert" className="mt-1.5 text-[12px] text-terracotta-strong">
               {instead.error}
             </p>
           ) : null}
           <OpeningLine opener={opener} />
           <p className="mt-2 text-[12px] text-ink-2" data-testid="first-control">
             {own && thinksWords(agent) ? (
-              <button type="button" onClick={() => changeTab('control')} className="hover:text-terracotta">
+              <button type="button" onClick={() => changeTab('control')} className="hover:text-terracotta-strong">
                 {thinksWords(agent)}
               </button>
             ) : m.warn ? (
               <>
                 {m.warn.replace(/ ›$/, '')} ·{' '}
-                <button type="button" onClick={() => openAgentSettings(agent.id)} className="hover:text-terracotta">
+                <button type="button" onClick={() => openAgentSettings(agent.id)} className="hover:text-terracotta-strong">
                   {TERRITORY_DOOR_WORDS}
                 </button>
               </>
@@ -193,7 +193,7 @@ export function FirstMeeting({ agent }: { agent: AgentView }) {
               <button
                 type="button"
                 onClick={() => goHome({ kind: 'project', folder: agent.folder!, tab: 'tools' })}
-                className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
               >
                 Tools ›
               </button>

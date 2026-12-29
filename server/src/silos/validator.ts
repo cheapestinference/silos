@@ -1,5 +1,5 @@
 // silos/validator.ts — the validator of a silo manifest (Silo Standard v0,
-// docs/standard/conformance.md «The validator»; step 1 Task 7). The thirteen
+// docs/standard/conformance.md «The validator»; step 1 Task 7). The fourteen
 // checks IN THEIR ORDER, every error in plain words with its position, plus
 // the text preview — the exact sentences Silos will say (the pulse phrase, the
 // needs-you row, the list row) composed from real records when the owner
@@ -37,8 +37,11 @@ import {
 } from './voice.js'
 import { KERNEL_RESERVED_IDS, type SiloRegistry } from './registry.js'
 import { identityFieldOf } from './actions.js'
-import { HOUSE_DIMENSIONS, type Dimensions } from './native.js'
+import { HOUSE_DIMENSIONS, type Dimensions, shippedPart } from './native.js'
 import { resolveTheme, sayRatio, themeFailures } from './theme-rule.js'
+import { appsChange, appsIssues, heldDoors } from '../apps/steps.js'
+import { claimsPart, partOf, PART_REFUSAL } from '../apps/part.js'
+import { isDeepStrictEqual } from 'node:util'
 import { CONDUCT_SLOTS, SLOT_NAMES, conductHash, conductLint, conductUnits, protocolHash, protocolText, slotSpec } from '../conduct/catalog.js'
 
 type Json = Record<string, unknown>
@@ -85,7 +88,10 @@ export interface ValidatorContext extends ReadOptions {
   // bound producers) — the installer decides and says so here
   reinstall?: boolean
   // the dimensions that come with Silos (native.ts); absent = the house's
-  dimensions?: Pick<Dimensions, 'nativeRefusal'>
+  dimensions?: Pick<Dimensions, 'nativeRefusal'> & Partial<Pick<Dimensions, 'builtins'>>
+  // the first segments the kernel uses for itself (default: read now — its
+  // routes, its UI's files and pages: apps/door.ts kernelSegments)
+  kernelSegments?: ReadonlySet<string>
 }
 
 export const CATALOG_VERBS = ['set-field', 'append-item', 'move-item', 'ensure-record', 'agent-record-write', 'ack', 'open', 'message-agent']
@@ -134,8 +140,32 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
     return res
   }
   res.wants = sc.wants
-  if (sc.restrictive.length > 0) err(1, sc.restrictive[0]!, restrictiveReason(sc.restrictive))
-  for (const e of sc.errors) err(1, e.where, e.message)
+  // 14 — apps (spec.apps, restrictive): its own words over the raw manifest.
+  // When check 14 finds something, ITS sentences replace the schema's generic
+  // ones under spec.apps (the same rules, said with the argument and the
+  // brace named); when it finds nothing, the schema's stand.
+  const rawSpec = isObj(raw) && isObj(raw.spec) ? raw.spec : null
+  // the door's addresses are checked against what the kernel uses now and
+  // against every OTHER installed silo's doors (an update: all but the one it
+  // replaces) — at submission and again at the owner's approval
+  const apps =
+    rawSpec && rawSpec.apps !== undefined
+      ? appsIssues(rawSpec, { held: heldDoors(ctx.registry?.list() ?? [], rawId), ...(ctx.kernelSegments ? { segments: ctx.kernelSegments } : {}) })
+      : []
+  // an app that is part of Silos: the manifest Silos ships, byte for byte of
+  // its meaning, or nothing — under that id or under any other
+  const builtins = ctx.dimensions?.builtins ? { builtins: ctx.dimensions.builtins } : HOUSE_DIMENSIONS
+  const shipped = rawId !== null ? shippedPart(rawId, builtins) : null
+  if ((shipped !== null || claimsPart(raw)) && !isDeepStrictEqual(raw, shipped)) {
+    res.id = rawId
+    err(14, 'spec.apps', PART_REFUSAL)
+    return res
+  }
+  const underApps = (w: string): boolean => w === 'spec.apps' || w.startsWith('spec.apps[') || w.startsWith('spec.apps.')
+  const restrictive = apps.length > 0 ? sc.restrictive.filter((w) => !underApps(w)) : sc.restrictive
+  if (restrictive.length > 0) err(1, restrictive[0]!, restrictiveReason(restrictive))
+  for (const e of sc.errors) if (apps.length === 0 || !underApps(e.where)) err(1, e.where, e.message)
+  for (const a of apps) err(14, a.where, a.message)
   if (res.errors.length > 0) {
     sayNative()
     return res
@@ -217,10 +247,18 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
   } else if (producerSpec.role === KERNEL_PRODUCER) {
     err(3, 'spec.producer.role', `${KERNEL_PRODUCER} is the producer of kernel sources only — files are written by agents`)
   }
+  // 14 — the instance source: a silo with apps reads the kernel kind
+  // `instance` as its only source; the kind presents the apps of ITS silo,
+  // so a silo over it with no apps would read nothing
+  const readsInstance = kernelSources.some((s) => String(s.kind) === 'instance')
+  if (spec.apps !== undefined && partOf(m) === null && (sources.length !== 1 || !readsInstance))
+    err(14, 'spec.sources', 'a silo with apps reads the kernel kind instance as its only source — the records of the apps the kernel keeps for it')
+  if (spec.apps === undefined && readsInstance)
+    err(14, 'spec.sources', 'the kernel kind instance presents the apps of its own silo — this silo declares none (spec.apps)')
 
   // 4 — conventions (derived, one per source); a source must feed a kind
   for (const [i, s] of sources.entries()) {
-    const c = deriveConvention(s)
+    const c = deriveConvention(s, id)
     if ('error' in c) {
       if (!res.errors.some((e) => e.where === `spec.sources[${i}].glob`)) err(4, `spec.sources[${i}].glob`, c.error)
       continue
@@ -456,6 +494,12 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
   const needsYou = Array.isArray(surfaces['needs-you']) ? surfaces['needs-you'].filter(isObj) : []
   if (needsYou.length > 0 && !nyKind)
     err(6, 'spec.surfaces.needs-you', 'needs-you entries name no kind and this silo has several — declare the pulse kind, or one kind per silo')
+  if (readsInstance && needsYou.length > 0)
+    err(
+      14,
+      'spec.surfaces.needs-you',
+      "an instance's Needs you rows are the kernel's (a newer release, an upgrade that came back, an app not answering) — a silo over instance declares none",
+    )
   for (const [i, n] of needsYou.entries()) {
     exprAt(`spec.surfaces.needs-you[${i}].when`, n.when, nyKind, 'predicate')
     exprAt(`spec.surfaces.needs-you[${i}].clears`, n.clears, nyKind, 'predicate')
@@ -752,6 +796,9 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
     }
     const look = lookChange(prev, m)
     if (look) res.update.lines.push(look)
+    // every difference under spec.apps, one line each, in the owner's words
+    // (§9, §14 the floor: such a version never applies without the owner)
+    res.update.lines.push(...appsChange(prev, m))
     res.notes.push(...res.update.lines)
   }
 
@@ -770,7 +817,7 @@ export function validateSilo(raw: unknown, ctx: ValidatorContext = {}): Validati
   // its words keep to judgment; a `measured` record is of THESE words
   for (const c of conductIssues(m)) err(13, c.where, c.message)
   if (res.update && installed?.manifest) {
-    const lines = conductChange(installed.manifest, m)
+    const lines = [...instructionsChange(installed.manifest, m), ...conductChange(installed.manifest, m)]
     res.update.lines.push(...lines)
     res.notes.push(...lines)
   }
@@ -870,6 +917,17 @@ export function conductIssues(m: Json): Array<{ where: string; message: string }
       })
   }
   return out
+}
+
+// What an update changes in the producer's instructions — the words its
+// agents read (conformance §9: a line of the diff; silo-standard-v0 «The
+// floor»: such a version never applies by a switch). One line, or none.
+export function instructionsChange(prev: Json, next: Json): string[] {
+  const of = (m: Json): string => {
+    const p = isObj(m.spec) && isObj(m.spec.producer) ? m.spec.producer : {}
+    return JSON.stringify(p.instructions ?? null)
+  }
+  return of(prev) === of(next) ? [] : ['changes what it tells its agents: producer.instructions']
 }
 
 // What an update changes in what agents are told, one line per slot and
@@ -1033,6 +1091,7 @@ function previewOf(m: Json, kinds: Map<string, KindInfo>, ctx: ValidatorContext,
   // an edge-only silo has no records to preview: its relations are drawn
   // by the owner after the approval
   if (!topOrNone) {
+    if (partOf(m)) return { from: 'examples', basis: 'part of Silos — nothing to install or run', pulse: null, needsYou: [], list: null }
     const edges = Array.isArray((m.spec as Json).relations) && ((m.spec as Json).relations as unknown[]).length > 0
     return {
       from: 'examples',

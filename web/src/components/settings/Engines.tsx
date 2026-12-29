@@ -8,30 +8,170 @@
 //
 // Not here, on purpose: the engine's accounts and providers (Accounts &
 // providers), its console colours (Appearance), its phone push (Notifications).
+import { ConsoleDefaults } from '../ProvidersTab'
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import { descriptorIn, useHarnessDescriptors } from '../../lib/harnesses'
+import { descriptorIn, setHarnessDescriptors, useHarnessDescriptors } from '../../lib/harnesses'
 import { relTimeOf } from '../../lib/rel-time'
-import type { EngineCompat, EnginePageLine, HarnessDescriptor, HarnessStatus, HarnessUpdate, OtherHarnessStatus } from '../../lib/types'
-import { Page, QUIET_BTN, Section, SettingRow } from './primitives'
+import type {
+  AddableEngine,
+  EngineCompat,
+  EngineSwitch,
+  EnginePageLine,
+  HarnessDescriptor,
+  HarnessStatus,
+  HarnessUpdate,
+  OtherHarnessStatus,
+} from '../../lib/types'
+import { Page, QUIET_BTN, Section, SettingRow, UpgradeSelect, type UpgradeMode } from './primitives'
 
 export function EnginesTab() {
   // one /api/harness per visit: Claude Code's row reads it, and the other
   // engines' sections are drawn from its `others`
-  const [harness, setHarness] = useState<HarnessStatus | null>(null)
+  // read here, not in a part: a part that is not on screen is not mounted,
+  // and the other engines' parts are drawn from this reading
+  const [status, setStatus] = useState<HarnessStatus | null | undefined>(undefined)
+  useEffect(() => {
+    let cancelled = false
+    Promise.resolve(api.harness()).then(
+      (v) => {
+        if (!cancelled) setStatus(v ?? null)
+      },
+      () => {
+        if (!cancelled) setStatus(null)
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  const harness = status ?? null
   const descriptors = useHarnessDescriptors()
   return (
     <Page>
-      <ClaudeCodeSection onHarness={setHarness} />
+      <ClaudeCodeSection harness={status} upgrades={harness?.switches?.find((w) => w.harness === harness.harness) ?? null} />
       {(harness?.others ?? []).map((o) => (
         <EngineSection
           key={o.harness}
           status={o}
           descriptor={descriptorIn(descriptors, o.harness)}
           compat={harness?.compat?.find((c) => c.harness === o.harness) ?? null}
+          upgrades={harness?.switches?.find((w) => w.harness === o.harness) ?? null}
         />
       ))}
+      <MoreEngines />
+      <ConsoleDefaults />
     </Page>
+  )
+}
+
+// The engines Silos does not ship: the public list of agents that speak the
+// Agent Client Protocol, each added under its own name with one click. What
+// an add will run is on the row before the click — Silos starts that command
+// at every turn of an agent on that engine.
+const ADDABLE_AT_REST = 6
+function MoreEngines() {
+  const [list, setList] = useState<{ engines: AddableEngine[]; stale: boolean; error?: string } | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<{ id: string; text: string } | null>(null)
+  const [filter, setFilter] = useState('')
+  const [all, setAll] = useState(false)
+  const load = (): void => {
+    // an answer that is not a list (a server older than this page) leaves the section quiet, never broken
+    Promise.resolve(api.addableEngines()).then(
+      (r) => {
+        if (Array.isArray(r?.engines)) setList(r)
+      },
+      (err: unknown) => setFailed(err instanceof Error ? err.message : String(err)),
+    )
+  }
+  useEffect(load, [])
+
+  async function act(e: AddableEngine): Promise<void> {
+    setBusy(e.id)
+    setError(null)
+    try {
+      if (e.added) await api.removeEngine(e.id)
+      else await api.addEngine(e.id)
+      // the rest of the product learns the engine exists (the agent form, the pickers)
+      setHarnessDescriptors((await api.harnesses()).harnesses)
+      load()
+    } catch (err) {
+      setError({ id: e.id, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const q = filter.trim().toLowerCase()
+  const engines = list?.engines ?? []
+  const added = engines.filter((e) => e.added)
+  const rest = engines.filter((e) => !e.added && (q === '' || `${e.label} ${e.id} ${e.description}`.toLowerCase().includes(q)))
+  // what can be added first; what cannot, after
+  const ordered = [...rest.filter((e) => e.command !== null), ...rest.filter((e) => e.command === null)]
+  const shown = all || q !== '' ? ordered : ordered.slice(0, ADDABLE_AT_REST)
+  const row = (e: AddableEngine) => (
+    <SettingRow
+      key={e.id}
+      label={
+        <span data-testid={`addable-engine-${e.id}`}>
+          {e.label}
+          {e.version ? <span className="ml-1.5 font-mono text-[11px] text-ink-3">{e.version}</span> : null}
+        </span>
+      }
+      hint={
+        <>
+          {e.description ? <span className="block">{e.description}</span> : null}
+          {e.command ? (
+            <span className="block">
+              {e.added ? 'Runs' : 'Adding it runs'}{' '}
+              <span className="font-mono">{[...Object.entries(e.env ?? {}).map(([k, v]) => `${k}=${v}`), ...e.command].join(' ')}</span> at every turn, on its
+              own login.
+            </span>
+          ) : (
+            <span className="block">Not offered here — {e.unavailable}.</span>
+          )}
+          {error?.id === e.id ? <span className="block text-terracotta-strong">{error.text}</span> : null}
+        </>
+      }
+    >
+      {e.command || e.added ? (
+        <button type="button" onClick={() => void act(e)} disabled={busy !== null} className={QUIET_BTN}>
+          {busy === e.id ? (e.added ? 'Removing…' : 'Adding…') : e.added ? 'Remove' : 'Add'}
+        </button>
+      ) : null}
+    </SettingRow>
+  )
+  return (
+    <Section
+      title="More engines"
+      description="Other coding agents Silos can run in chat, from their public list. An added engine appears wherever an agent’s engine is chosen. Silos checks what such an agent asks it — not what it does on its own — so its fence is partial."
+    >
+      {failed ? <p className="text-xs text-terracotta-strong">The list could not be read — {failed}</p> : null}
+      {list === null && !failed ? <p className="text-xs text-ink-3">Reading the list…</p> : null}
+      {added.map(row)}
+      {list !== null ? (
+        <div className="border-t border-line py-3 first:border-t-0">
+          <input
+            value={filter}
+            onChange={(ev) => setFilter(ev.target.value)}
+            placeholder={`Search ${engines.length - added.length} engines`}
+            aria-label="Search engines to add"
+            className="w-full max-w-xs rounded-md border border-line bg-panel px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-3 focus:border-ink-2 focus:outline-none"
+          />
+          {list.stale ? <p className="mt-1.5 text-xs text-ink-3">An earlier copy of the list: it could not be refreshed ({list.error}).</p> : null}
+          {list.error && !list.stale ? <p className="mt-1.5 text-xs text-terracotta-strong">The list could not be read — {list.error}</p> : null}
+        </div>
+      ) : null}
+      {shown.map(row)}
+      {shown.length < ordered.length ? (
+        <button type="button" onClick={() => setAll(true)} className="mt-2 text-xs text-ink-2 underline-offset-2 hover:underline">
+          Show all {ordered.length}
+        </button>
+      ) : null}
+      {list !== null && q !== '' && ordered.length === 0 ? <p className="py-2 text-xs text-ink-3">No engine matches.</p> : null}
+    </Section>
   )
 }
 
@@ -48,34 +188,70 @@ function newer(a: string, b: string): boolean {
 
 const mono = (x: string) => <span className="font-mono text-ink">{x}</span>
 
+// An engine's upgrade switch: written in the engine's OWN setting (the
+// server's EngineSwitch names it), so what the engine does is what this
+// says. Absent: the engine has no update setting Silos may set.
+function UpgradeRow({ initial }: { initial: EngineSwitch }) {
+  const [sw, setSw] = useState(initial)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  async function change(mode: UpgradeMode): Promise<void> {
+    setSaving(true)
+    setError(null)
+    try {
+      setSw(await api.setHarnessSwitch(sw.harness, mode))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <SettingRow
+      label="Updates"
+      hint={
+        <>
+          <span className="block">
+            {sw.mode === 'auto' ? (
+              `${sw.name} updates itself.`
+            ) : sw.mode === 'manual' ? (
+              `${sw.name} does not update itself; Home says when a newer one is out.`
+            ) : sw.mode === 'pinned' ? (
+              `${sw.name} stays on this version; nothing is said.`
+            ) : (
+              <span className="text-terracotta-strong">Could not read its setting.</span>
+            )}{' '}
+            Set by <span className="font-mono">{sw.where}</span>.
+          </span>
+          {error ? <span className="block text-terracotta-strong">{error}</span> : null}
+        </>
+      }
+    >
+      <UpgradeSelect
+        label={`${sw.name} updates`}
+        testId={`engine-upgrades-${sw.harness}`}
+        value={sw.mode ?? 'manual'}
+        disabled={saving}
+        onChange={(m) => void change(m)}
+        words={{ manual: 'you update it', auto: 'it updates itself', pinned: 'stays on this version' }}
+      />
+    </SettingRow>
+  )
+}
+
 // The harness's version, and the one button that updates it.
 // ONE Claude Code: the `claude` on PATH runs consoles and chats alike, so
 // `claude update` moves both; the Agent SDK library ships with Silos and is
 // shown with the release it is paired with, never offered a button. The
 // engine's compatibility verdict (server harness.ts) is said under the
 // versions in its own words: terracotta when Silos refuses something on it.
-function HarnessRow({ onStatus }: { onStatus?: (s: HarnessStatus) => void }) {
-  const [info, setInfo] = useState<HarnessStatus | null | undefined>(undefined)
+function HarnessRow({ status }: { status: HarnessStatus | null | undefined }) {
+  // the tab's one reading (EnginesTab), then this row's own after an update
+  const [own, setInfo] = useState<HarnessStatus | null | undefined>(undefined)
+  const info = own !== undefined ? own : status
   const [state, setState] = useState<'idle' | 'updating' | 'error'>('idle')
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<HarnessUpdate | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    Promise.resolve(api.harness())
-      .then((v) => {
-        if (cancelled) return
-        setInfo(v ?? null)
-        if (v) onStatus?.(v)
-      })
-      .catch(() => {
-        if (!cancelled) setInfo(null)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   async function update(): Promise<void> {
     if (!info) return
@@ -93,7 +269,7 @@ function HarnessRow({ onStatus }: { onStatus?: (s: HarnessStatus) => void }) {
   }
 
   if (info === undefined) return <SettingRow label="Version" hint="Checking…" />
-  if (info === null) return <SettingRow label="Version" hint={<span className="text-terracotta">Could not read Claude Code&rsquo;s version.</span>} />
+  if (info === null) return <SettingRow label="Version" hint={<span className="text-terracotta-strong">Could not read Claude Code&rsquo;s version.</span>} />
 
   const installed = info.console.version
   // the verdict as of the update, when one ran: a fresh status says it again
@@ -138,7 +314,7 @@ function HarnessRow({ onStatus }: { onStatus?: (s: HarnessStatus) => void }) {
           ) : null}
           <CompatLine compat={compat} />
           {info.latest === null ? <span className="block">Could not check npm for a newer version.</span> : null}
-          {state === 'error' ? <span className="block text-terracotta">Update failed — {error}</span> : null}
+          {state === 'error' ? <span className="block text-terracotta-strong">Update failed — {error}</span> : null}
         </>
       }
     >
@@ -170,7 +346,7 @@ function CompatLine({ compat }: { compat: EngineCompat | null | undefined }) {
       </span>
     )
   }
-  return <span className={`block ${compat.refuses.length > 0 ? 'text-terracotta' : 'text-ink-2'}`}>{compat.message}</span>
+  return <span className={`block ${compat.refuses.length > 0 ? 'text-terracotta-strong' : 'text-ink-2'}`}>{compat.message}</span>
 }
 
 // Claude Code: its version, then what Silos keeps in ~/.claude/settings.json
@@ -178,7 +354,7 @@ function CompatLine({ compat }: { compat: EngineCompat | null | undefined }) {
 // deletes transcripts older than cleanupPeriodDays (default 30); for a
 // product that promises history and routines that never die, Silos
 // surfaces it and offers to pin it.
-function ClaudeCodeSection({ onHarness }: { onHarness?: (s: HarnessStatus) => void }) {
+function ClaudeCodeSection({ harness, upgrades }: { harness: HarnessStatus | null | undefined; upgrades?: EngineSwitch | null }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof api.claudeSettings>> | null | undefined>(undefined)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [hooksStatus, setHooksStatus] = useState<'idle' | 'saving' | 'removing' | 'error'>('idle')
@@ -267,11 +443,12 @@ function ClaudeCodeSection({ onHarness }: { onHarness?: (s: HarnessStatus) => vo
       title="Claude Code"
       description="The engine every Claude agent runs on, in consoles and chats alike. It cleans old transcripts from disk; Silos keeps its own history and routines — the retention below decides whether the transcripts under them survive."
     >
-      <HarnessRow onStatus={onHarness} />
+      <HarnessRow status={harness} />
+      {upgrades ? <UpgradeRow initial={upgrades} /> : null}
       {info === undefined ? (
         <SettingRow label="Transcript retention" hint="Reading settings.json…" />
       ) : info === null ? (
-        <SettingRow label="Transcript retention" hint={<span className="text-terracotta">Could not read ~/.claude/settings.json.</span>} />
+        <SettingRow label="Transcript retention" hint={<span className="text-terracotta-strong">Could not read ~/.claude/settings.json.</span>} />
       ) : (
         <>
           <SettingRow
@@ -287,7 +464,7 @@ function ClaudeCodeSection({ onHarness }: { onHarness?: (s: HarnessStatus) => vo
                   <>Kept (~{Math.round(info.cleanupPeriodDays / 365)} years).</>
                 )}
                 {status === 'saved' ? ` Saved${backup ? ` · backup: ${backup}` : ''}.` : ''}
-                {status === 'error' ? <span className="text-terracotta"> Could not write settings.json.</span> : null}
+                {status === 'error' ? <span className="text-terracotta-strong"> Could not write settings.json.</span> : null}
               </>
             }
           >
@@ -326,7 +503,7 @@ function ClaudeCodeSection({ onHarness }: { onHarness?: (s: HarnessStatus) => vo
                 The engine ships its checklist (TaskCreate) on only for 4.x models — on the current 5 family a conversation shows no step list. On writes the
                 documented <span className="font-mono">CLAUDE_CODE_ENABLE_TODO_TOOLS=1</span> under <span className="font-mono">env</span> in{' '}
                 <span className="font-mono">~/.claude/settings.json</span>, for every Claude Code session on this machine; off removes only that key.
-                {todoStatus === 'error' ? <span className="text-terracotta"> Could not write settings.json.</span> : null}
+                {todoStatus === 'error' ? <span className="text-terracotta-strong"> Could not write settings.json.</span> : null}
               </>
             }
           >
@@ -342,13 +519,13 @@ function ClaudeCodeSection({ onHarness }: { onHarness?: (s: HarnessStatus) => vo
                 the Silos briefing at session start, and a gate that sends an agent’s recurring crons to Silos automations (in sessions you start yourself only
                 durable ones — /loop keeps working).
                 {hooks.includes('broken') ? (
-                  <span className="text-terracotta">
+                  <span className="text-terracotta-strong">
                     {' '}
                     {hooks.every((h) => h === 'broken') ? 'Both hooks point' : 'A hook points'} at a script that is no longer there (the Silos folder moved?) —
                     every session logs a hook error until you repair it.
                   </span>
                 ) : null}
-                {hooksStatus === 'error' ? <span className="text-terracotta"> Could not write settings.json.</span> : null}
+                {hooksStatus === 'error' ? <span className="text-terracotta-strong"> Could not write settings.json.</span> : null}
               </>
             }
           >
@@ -457,7 +634,17 @@ function changeWords(l: EnginePageLine): string {
 // anatomy as Claude Code's. Update runs its own command (`opencode
 // upgrade`); there is no published-latest lookup, so the button is always
 // there while the engine is installed.
-function EngineSection({ status, descriptor, compat }: { status: OtherHarnessStatus; descriptor: HarnessDescriptor; compat?: EngineCompat | null }) {
+function EngineSection({
+  status,
+  descriptor,
+  compat,
+  upgrades,
+}: {
+  status: OtherHarnessStatus
+  descriptor: HarnessDescriptor
+  compat?: EngineCompat | null
+  upgrades?: EngineSwitch | null
+}) {
   const [version, setVersion] = useState(status.version)
   const [state, setState] = useState<'idle' | 'updating' | 'error'>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -523,7 +710,7 @@ function EngineSection({ status, descriptor, compat }: { status: OtherHarnessSta
                 )
               ) : null}
               {done ? null : <CompatLine compat={compat} />}
-              {state === 'error' ? <span className="block text-terracotta">Update failed — {error}</span> : null}
+              {state === 'error' ? <span className="block text-terracotta-strong">Update failed — {error}</span> : null}
             </>
           }
         >
@@ -532,6 +719,7 @@ function EngineSection({ status, descriptor, compat }: { status: OtherHarnessSta
           </button>
         </SettingRow>
       )}
+      {version !== null && upgrades ? <UpgradeRow initial={upgrades} /> : null}
     </Section>
   )
 }

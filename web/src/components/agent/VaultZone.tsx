@@ -14,6 +14,7 @@ import { ScopePill, scopeWords } from '../knows/ScopePill'
 import { installProjects, joinNames } from '../../lib/vault-page'
 import { basename } from '../../lib/routes'
 import { MODE_DELIVERED, MODE_SIGNED, SignedCallsFold, egressUrl, hostOf } from '../VaultSigning'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function AgentVaultZone({ agent }: { agent: AgentView }) {
   const changePage = useStore((s) => s.changePage)
@@ -75,7 +76,7 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
     v.source === 'global' && projects.length > 1
       ? `Every agent · ${projects.join(' + ')}`
       : v.source === 'agent' && v.entry.scope.type === 'agents' && v.entry.scope.agentIds.length > 1
-        ? `Agents · ${joinNames(v.entry.scope.agentIds.map((id) => agents.find((a) => a.id === id)?.name ?? id))}`
+        ? `Agents · ${joinNames(v.entry.scope.agentIds.map((id) => agentNameIn(agents, id)))}`
         : v.source === 'agent'
           ? scopeWords('agent', agent.name)
           : scopeWords(v.source, agent.name, agent.folder ? basename(agent.folder) : null)
@@ -147,8 +148,8 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
                     onConfirm={() => void deleteEntry(v.entry.id)}
                     ariaLabel={`delete secret ${v.entry.name}`}
                     confirmLabel="sure?"
-                    className="shrink-0 rounded px-1 py-0.5 text-[10px] text-ink-2 hover:text-terracotta"
-                    armedClassName="shrink-0 rounded bg-terracotta px-1 py-0.5 text-[10px] text-on-terracotta"
+                    className="shrink-0 rounded px-1 py-0.5 text-[10px] text-ink-2 hover:text-terracotta-strong"
+                    armedClassName="shrink-0 rounded bg-terracotta-strong px-1 py-0.5 text-[10px] text-on-terracotta"
                   >
                     delete
                   </ConfirmButton>
@@ -158,7 +159,7 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
                     data-testid="secret-in-vault"
                     onClick={() => changePage({ kind: 'vault', entry: v.entry.id })}
                     title={`${v.name} is managed in the Vault — its visibility, value and delete`}
-                    className="shrink-0 rounded px-1 py-0.5 text-[10px] text-ink-2 hover:text-terracotta"
+                    className="shrink-0 rounded px-1 py-0.5 text-[10px] text-ink-2 hover:text-terracotta-strong"
                   >
                     in the Vault ›
                   </button>
@@ -184,7 +185,7 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
       )}
       {effective.some((v) => v.entry.binding) ? (
         <div className="border-t border-line/60 px-3 py-2">
-          <SignedCallsFold filter={{ agent: agent.id }} showEntry nameOf={(id) => (id === null ? 'you' : (agents.find((a) => a.id === id)?.name ?? id))} />
+          <SignedCallsFold filter={{ agent: agent.id }} showEntry nameOf={(id) => (id === null ? 'you' : agentNameIn(agents, id))} />
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 px-3 py-2">
@@ -211,11 +212,11 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
           type="button"
           onClick={() => void add()}
           disabled={!name.trim() || !value || saving}
-          className="shrink-0 rounded bg-terracotta px-2 py-1 text-[11px] font-medium text-on-terracotta disabled:opacity-50"
+          className="shrink-0 rounded bg-terracotta-strong px-2 py-1 text-[11px] font-medium text-on-terracotta disabled:opacity-50"
         >
           Add for {agent.name}
         </button>
-        <button type="button" onClick={() => changePage({ kind: 'vault' })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={() => changePage({ kind: 'vault' })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
           Manage in the Vault ›
         </button>
         {agent.folder ? (
@@ -225,13 +226,13 @@ export function AgentVaultZone({ agent }: { agent: AgentView }) {
             type="button"
             data-testid="secret-for-project"
             onClick={() => changePage({ kind: 'vault', add: `project:${agent.folder}` })}
-            className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta"
+            className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong"
           >
             For all of {basename(agent.folder)} ›
           </button>
         ) : null}
       </div>
-      {error ? <p className="px-3 pb-2 text-xs text-terracotta">{error}</p> : null}
+      {error ? <p className="px-3 pb-2 text-xs text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }

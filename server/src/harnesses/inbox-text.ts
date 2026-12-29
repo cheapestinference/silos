@@ -11,19 +11,29 @@
 // follows).
 //
 // Both render the recipient's `new` messages as the server's store holds
-// them (the script asks GET /api/agents/<self>/messages?state=new, this
-// reads the same store in-process), oldest first. Nothing unread → ''. The
-// text has no final newline (what the hook's `$(…)` captures).
+// them (the script asks GET /api/agents/<self>/messages?state=new&preview=1,
+// this reads the same store in-process), oldest first. Nothing unread → ''.
+// The text has no final newline (what the hook's `$(…)` captures).
+//
+// Then the answers it still has to be told (messages.ts answersFor). A row
+// that does not fit is cut and says so; shownWhole names the rows that were
+// not — the only ones this text delivers (message-reads.ts).
 //
 // Then the asks other agents left it through Silos (B2.4,
 // H7 — inbox.py's GET /api/agents/<self>/asks, here task-asks.ts asksTo):
 // linked, open, oldest first, in the same twin rule.
-import type { AgentMessage } from '../types.js'
+import type { AgentAnswer, AgentMessage } from '../types.js'
 import type { AskLine } from '../task-asks.js'
 
-// how many messages the text lists — only those were SERVED (message-reads.ts)
-export const LIST_MAX = 5
+const LIST_MAX = 5
 const TEXT_MAX = 140
+// an answer is a sentence or two: it fits whole more often than a message
+const ANSWERS_MAX = 3
+const ANSWER_SHOWN_MAX = 400
+const ABOUT_MAX = 80
+const CUT = '… [cut]'
+/** Where everything cut or left out is whole. */
+export const WHOLE_AT = 'GET /api/agents/$SILOS_AGENT_ID/messages?state=new'
 const ASK_TITLE_MAX = 120
 
 // Python's str.split() whitespace (str.isspace), not JS's \s
@@ -47,16 +57,56 @@ const cmp = (a: string, b: string): number => {
   return x.length - y.length
 }
 
+// The one rule of «whole»: every word of it is in the row. A cut row says so.
+const fits = (v: string, n: number): boolean => cps(clean(v)).length <= n
+const preview = (v: string, n: number): string => (fits(v, n) ? clean(v) : cps(clean(v)).slice(0, n).join('') + CUT)
+export const messageFits = (m: Pick<AgentMessage, 'text'>): boolean => fits(m.text, TEXT_MAX)
+export const messagePreview = (m: Pick<AgentMessage, 'text'>): string => preview(m.text, TEXT_MAX)
+export const answerFits = (a: Pick<AgentAnswer, 'answer'>): boolean => fits(a.answer ?? '', ANSWER_SHOWN_MAX)
+
+// oldest first (a stable sort, as Python's)
+const oldestFirst = <T extends { at: string }>(l: readonly T[]): T[] => [...l].sort((a, b) => cmp(a.at, b.at))
+
+/** What the inbox text delivers whole: message ids and answer keys. */
+export function shownWhole(messages: readonly AgentMessage[], answers: readonly AgentAnswer[]): string[] {
+  return [
+    ...oldestFirst(messages.filter((m) => m.state === 'new'))
+      .slice(0, LIST_MAX)
+      .filter(messageFits)
+      .map((m) => m.id),
+    ...oldestFirst(answers)
+      .slice(0, ANSWERS_MAX)
+      .filter(answerFits)
+      .map((a) => a.key),
+  ]
+}
+
+/** One outcome in words, without its key or date — the inbox's row and the
+ *  heartbeat packet's line. */
+export function answerWords(a: AgentAnswer): string {
+  const who = a.by === 'owner' ? 'the owner' : clean(a.by)
+  const what = a.mine ? `your message to ${clean(a.to)}` : `the message from ${clean(a.from)} you handed to the owner`
+  const said = clean(a.answer ?? '') !== '' ? `: ${preview(a.answer ?? '', ANSWER_SHOWN_MAX)}` : ' — with no words'
+  return `${who} ${a.state === 'answered' ? 'answered' : 'saw'} ${what} (${clean(a.id)}) «${clip(a.text, ABOUT_MAX)}»${said}`
+}
+
+/** The answers part inbox.py prints (render_answers), without the final newline. */
+function answersText(answers: readonly AgentAnswer[]): string {
+  if (answers.length === 0) return ''
+  const todo = oldestFirst(answers)
+  const n = todo.length
+  const lines = [
+    `Answers to messages you sent or handed to the owner: ${n}. They are not new messages: nothing to close or reply to. One that ends in «${CUT}» or is not listed is whole under "answers" in ${WHOLE_AT}.`,
+  ]
+  for (const a of todo.slice(0, ANSWERS_MAX)) lines.push(`- ${cps(clean(a.at)).slice(0, 16).join('')} ${answerWords(a)}`)
+  if (n > ANSWERS_MAX) lines.push(`- … and ${n - ANSWERS_MAX} more`)
+  return lines.join('\n')
+}
+
 function row(m: AgentMessage): string {
-  let text = clean(m.text)
-  if (cps(text).length > TEXT_MAX)
-    text =
-      cps(text)
-        .slice(0, TEXT_MAX - 1)
-        .join('') + '…'
   // the provenance of a message sent by a turn that read outside
   const outside = m.readOutside && m.readOutside.length > 0 ? ` — sent after reading the web (${m.readOutside.join(', ')})` : ''
-  return `- ${cps(clean(m.at)).slice(0, 16).join('')} from ${clean(m.from)} (${clean(m.id)}): ${text}${outside}`
+  return `- ${cps(clean(m.at)).slice(0, 16).join('')} from ${clean(m.from)} (${clean(m.id)}): ${messagePreview(m)}${outside}`
 }
 
 // Python's `s[: n - 1] + "…" if len(s) > n else s`, over clean(s)
@@ -95,20 +145,19 @@ export function asksText(asks: readonly AskLine[]): string {
 }
 
 /** The inbox text inbox.py prints for these messages (the `new` ones are
- *  taken) and these asks, without the final newline. */
-export function inboxText(messages: readonly AgentMessage[], asks: readonly AskLine[] = []): string {
-  return [messagesText(messages), asksText(asks)].filter((t) => t !== '').join('\n')
+ *  taken), these answers and these asks, without the final newline. */
+export function inboxText(messages: readonly AgentMessage[], asks: readonly AskLine[] = [], answers: readonly AgentAnswer[] = []): string {
+  return [messagesText(messages), answersText(answers), asksText(asks)].filter((t) => t !== '').join('\n')
 }
 
 function messagesText(messages: readonly AgentMessage[]): string {
   const fresh = messages.filter((m) => m.state === 'new')
   if (fresh.length === 0) return ''
-  // oldest first (a stable sort, as Python's)
-  const todo = [...fresh].sort((a, b) => cmp(a.at, b.at))
+  const todo = oldestFirst(fresh)
   const n = todo.length
   const lines = [
     `Your Silos inbox: ${n} unread message${n !== 1 ? 's' : ''}. Read them before other work unless the owner's request in this conversation is more urgent — ` +
-      'GET /api/agents/$SILOS_AGENT_ID/messages?state=new, then PATCH each to answered (with an "answer") / read / needs_owner ' +
+      `one that ends in «${CUT}» or is not listed stays unread until you read it whole: ${WHOLE_AT}. PATCH each by its id to answered (with an "answer") / read / needs_owner ` +
       '(your Messages rule has the exact curl).',
   ]
   for (const m of todo.slice(0, LIST_MAX)) lines.push(row(m))

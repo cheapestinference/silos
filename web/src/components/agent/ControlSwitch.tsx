@@ -369,7 +369,7 @@ export function ControlSwitch({
         data-testid={`${testId}-${value}`}
         title={door ? `${words} — on ${agent.name}'s page` : undefined}
         className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30 disabled:cursor-default min-[400px]:px-2.5 ${
-          on ? 'bg-terracotta font-medium text-canvas' : 'text-ink-2 enabled:hover:bg-terracotta-soft enabled:hover:text-ink'
+          on ? 'bg-terracotta-strong font-medium text-canvas' : 'text-ink-2 enabled:hover:bg-terracotta-soft enabled:hover:text-ink'
         }`}
       >
         {value === 'own' ? (
@@ -406,7 +406,7 @@ export function ControlSwitch({
             openEditor()
           }
         }}
-        className="cursor-pointer rounded-sm text-ink-2 underline decoration-dotted underline-offset-2 hover:text-terracotta focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30"
+        className="cursor-pointer rounded-sm text-ink-2 underline decoration-dotted underline-offset-2 hover:text-terracotta-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/30"
       >
         {said.rest}
         <ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" className="ml-0.5 inline-block align-[-1px]" />
@@ -478,7 +478,7 @@ export function ControlSwitch({
             disabled={busy || draftProblem !== null}
             data-testid={`${testId}-period-save`}
             onClick={() => void savePeriod(editing)}
-            className="rounded-full bg-terracotta px-3 py-0.5 font-medium text-canvas transition-opacity enabled:hover:opacity-90 disabled:opacity-40"
+            className="rounded-full bg-terracotta-strong px-3 py-0.5 font-medium text-canvas transition-opacity enabled:hover:opacity-90 disabled:opacity-40"
           >
             Save
           </button>
@@ -488,7 +488,7 @@ export function ControlSwitch({
               setEditing(null)
               setEditError(null)
             }}
-            className="text-ink-2 hover:text-terracotta"
+            className="text-ink-2 hover:text-terracotta-strong"
           >
             Cancel
           </button>
@@ -515,7 +515,7 @@ export function ControlSwitch({
     void patch({ ownExemptDay: periodDay(Date.now()) })
   }
   const skipDoor = (s: SkipRow): React.ReactNode => {
-    const quiet = 'text-ink-2 underline-offset-2 hover:text-terracotta hover:underline'
+    const quiet = 'text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline'
     if (s.door === 'continue') {
       return (
         <>
@@ -526,7 +526,7 @@ export function ControlSwitch({
             disabled={busy}
             onClick={continueToday}
             data-testid={`${testId}-skip-continue`}
-            className="font-medium text-terracotta underline-offset-2 hover:underline"
+            className="font-medium text-terracotta-strong underline-offset-2 hover:underline"
           >
             Let it continue today
           </button>{' '}
@@ -580,7 +580,7 @@ export function ControlSwitch({
           ) : (
             <>
               Let it finish ·{' '}
-              <button type="button" onClick={() => void stop({ turns: [t.turnId] }, t.turnId)} className="text-terracotta hover:underline">
+              <button type="button" onClick={() => void stop({ turns: [t.turnId] }, t.turnId)} className="text-terracotta-strong hover:underline">
                 Stop
               </button>
             </>
@@ -596,11 +596,11 @@ export function ControlSwitch({
             <span className="text-ink-3">kept — it runs under Only when told</span>
           ) : (
             <>
-              <button type="button" onClick={() => void stop({ keep: [a.id] }, a.id)} className="text-terracotta hover:underline">
+              <button type="button" onClick={() => void stop({ keep: [a.id] }, a.id)} className="text-terracotta-strong hover:underline">
                 Keep (it runs under Only when told)
               </button>{' '}
               ·{' '}
-              <button type="button" onClick={() => void stop({ pause: [a.id] }, a.id)} className="text-terracotta hover:underline">
+              <button type="button" onClick={() => void stop({ pause: [a.id] }, a.id)} className="text-terracotta-strong hover:underline">
                 Pause too
               </button>
             </>
@@ -609,14 +609,14 @@ export function ControlSwitch({
       ))}
       {pending.queued > 0 ? <p className="text-ink-2">Queued: {pending.queued} waiting wakes — they are dropped</p> : null}
       <p className="text-ink-2">Its heartbeat stops.</p>
-      <button type="button" onClick={() => setPending(null)} className="mt-1 text-[12px] text-ink-3 hover:text-terracotta">
+      <button type="button" onClick={() => setPending(null)} className="mt-1 text-[12px] text-ink-3 hover:text-terracotta-strong">
         Done
       </button>
     </div>
   ) : null
 
   const errorLine = error ? (
-    <p role="alert" data-testid={`${testId}-error`} className="text-[12px] text-terracotta">
+    <p role="alert" data-testid={`${testId}-error`} className="text-[12px] text-terracotta-strong">
       {error.text.replace(/ ›$/, '')}
       {error.door === 'mission' ? (
         <>
@@ -714,7 +714,7 @@ export function ControlSwitch({
                   data-testid={`${testId}-position-door`}
                   onClick={() => openAgentControl(agent.id)}
                   title={`Where ${agent.name}’s control is set — its Automations`}
-                  className="hover:text-terracotta"
+                  className="hover:text-terracotta-strong"
                 >
                   {positionWords}
                   {schedule ? <span className="text-ink-2"> · {schedule}</span> : null} ›
@@ -737,7 +737,7 @@ export function ControlSwitch({
                       data-testid={`${testId}-period-change`}
                       onClick={openEditor}
                       aria-expanded={editing !== null}
-                      className="text-ink-2 hover:text-terracotta"
+                      className="text-ink-2 hover:text-terracotta-strong"
                     >
                       change
                     </button>
@@ -751,7 +751,7 @@ export function ControlSwitch({
                       data-testid={`${testId}-heartbeat-runs`}
                       onClick={() => openCheckIn(agent.id)}
                       title={`${agent.name}’s heartbeat — every run, on its own page`}
-                      className="text-ink-2 hover:text-terracotta"
+                      className="text-ink-2 hover:text-terracotta-strong"
                     >
                       Runs ›
                     </button>
@@ -763,7 +763,7 @@ export function ControlSwitch({
                           data-testid={`${testId}-heartbeat-run`}
                           disabled={beatRun.busy}
                           onClick={runBeatNow}
-                          className="text-ink-2 hover:text-terracotta disabled:opacity-50"
+                          className="text-ink-2 hover:text-terracotta-strong disabled:opacity-50"
                         >
                           Run now
                         </button>
@@ -773,7 +773,7 @@ export function ControlSwitch({
                 ) : null}
               </p>
               {beatRun.said ? (
-                <p role="alert" className="text-[12px] text-terracotta">
+                <p role="alert" className="text-[12px] text-terracotta-strong">
                   {beatRun.said}
                 </p>
               ) : null}
@@ -781,7 +781,7 @@ export function ControlSwitch({
               {acts && lines?.made ? (
                 <p data-testid={`${testId}-made`} className="text-[12px] text-ink-2">
                   {lines.made.door && (view?.decided.length ?? 0) > 0 ? (
-                    <button type="button" data-testid={`${testId}-made-door`} onClick={showDecided} className="text-left hover:text-terracotta">
+                    <button type="button" data-testid={`${testId}-made-door`} onClick={showDecided} className="text-left hover:text-terracotta-strong">
                       {lines.made.text} ›
                     </button>
                   ) : (
@@ -792,7 +792,7 @@ export function ControlSwitch({
               {acts && lines?.asleep ? (
                 <p data-testid={`${testId}-last`} className="text-[12px] text-ink-2">
                   {lines.asleep} ·{' '}
-                  <button type="button" onClick={() => void api.agents.heartbeatWake(agent.id).then(reload)} className="hover:text-terracotta">
+                  <button type="button" onClick={() => void api.agents.heartbeatWake(agent.id).then(reload)} className="hover:text-terracotta-strong">
                     Wake now
                   </button>
                 </p>
@@ -812,7 +812,7 @@ export function ControlSwitch({
                   className={`-ml-2 border-l-2 pl-1.5 text-[12px] ${position === 'proactive' ? 'border-terracotta' : 'border-line'}`}
                 >
                   <p data-testid={`${testId}-last`} className="text-ink">
-                    <span className={position === 'proactive' ? 'font-medium text-terracotta' : 'text-ink-2'}>Skipped {when(lines.skip.at)}</span>
+                    <span className={position === 'proactive' ? 'font-medium text-terracotta-strong' : 'text-ink-2'}>Skipped {when(lines.skip.at)}</span>
                     <span className="text-ink-2"> — {lines.skip.text}</span>
                     {skipDoor(lines.skip)}
                   </p>
@@ -823,7 +823,7 @@ export function ControlSwitch({
                         data-testid={`${testId}-skips-more`}
                         aria-expanded={moreOpen}
                         onClick={() => setMoreOpen((o) => !o)}
-                        className="text-ink-3 hover:text-terracotta"
+                        className="text-ink-3 hover:text-terracotta-strong"
                       >
                         {lines.more.length} more skipped today {moreOpen ? '‹' : '›'}
                       </button>
@@ -859,7 +859,7 @@ export function ControlSwitch({
                     type="button"
                     disabled={busy}
                     onClick={() => void patch({ cut: null })}
-                    className="font-medium text-terracotta underline-offset-2 hover:underline"
+                    className="font-medium text-terracotta-strong underline-offset-2 hover:underline"
                   >
                     Allow again
                   </button>
@@ -877,7 +877,7 @@ export function ControlSwitch({
                         {row.head} ·{' '}
                         {pro ? (
                           <>
-                            <span data-testid={`${testId}-proactive-today`} className={row.atMax ? 'text-terracotta' : ''}>
+                            <span data-testid={`${testId}-proactive-today`} className={row.atMax ? 'text-terracotta-strong' : ''}>
                               {row.today}
                             </span>{' '}
                             ·{' '}
@@ -890,12 +890,12 @@ export function ControlSwitch({
                             setError(null)
                             setMaking(true)
                           }}
-                          className="text-ink-2 hover:text-terracotta"
+                          className="text-ink-2 hover:text-terracotta-strong"
                         >
                           change
                         </button>
                       </p>
-                      {row.open ? <p className="text-[12px] text-terracotta">{row.open}</p> : null}
+                      {row.open ? <p className="text-[12px] text-terracotta-strong">{row.open}</p> : null}
                       <p className="text-[12px] text-ink-2">{proactiveToolsWords(agent.proactive?.tools ?? true)}</p>
                     </>
                   )
@@ -944,7 +944,11 @@ export function ControlSwitch({
             <div data-testid={`${testId}-measured`} className="flex min-w-0 flex-col gap-0.5 text-[12px] text-ink-2">
               {today ? (
                 <p>
-                  <button type="button" onClick={raise} className={today.used >= today.ceiling ? 'text-terracotta hover:underline' : 'hover:text-terracotta'}>
+                  <button
+                    type="button"
+                    onClick={raise}
+                    className={today.used >= today.ceiling ? 'text-terracotta-strong hover:underline' : 'hover:text-terracotta-strong'}
+                  >
                     Started {today.used} {today.used === 1 ? 'time' : 'times'} today · max {today.ceiling} ›
                   </button>
                 </p>
@@ -959,7 +963,7 @@ export function ControlSwitch({
                   type="button"
                   data-testid={`${testId}-measured-usage`}
                   onClick={() => changePage(seeTodayDoor(agent.id))}
-                  className="hover:text-terracotta"
+                  className="hover:text-terracotta-strong"
                 >
                   See today ›
                 </button>
@@ -984,7 +988,7 @@ export function ControlSwitch({
                   return (
                     <li key={t.key}>
                       {page ? (
-                        <button type="button" onClick={() => changePage(page)} className="text-left text-ink hover:text-terracotta">
+                        <button type="button" onClick={() => changePage(page)} className="text-left text-ink hover:text-terracotta-strong">
                           {t.title} ›
                         </button>
                       ) : (

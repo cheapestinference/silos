@@ -9,7 +9,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Page } from '@playwright/test'
-import { test, expect, startServer, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { test, expect, startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('2026-08-18-f4-consolidated')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -38,9 +38,11 @@ async function openAgentAndSession(page: Page, agentName: string, session: RegEx
       /* ignore */
     }
   })
-  await page.goto(`${srv.url}/?token=${srv.token}`)
-  // a phone lands on Home: the list is one tap away
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
+  // Home first; the list of conversations is the Console's sidebar, and on a
+  // phone also one tap away on Home's own line
   if (phone) await page.getByRole('button', { name: 'agents and conversations' }).click()
+  else await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
   // the session row sits under its (expanded) agent in the unified sidebar
   // — one gesture, on every viewport (on a phone, opening the agent first
@@ -81,22 +83,25 @@ test('desktop-dark: same layout in dark, session with a code block (hljs)', asyn
   await context.close()
 })
 
-test('mobile-home: a phone lands on Home at 390x844, lenses hidden, the list one tap away', async ({ browser }) => {
+test('mobile-home: a phone lands on Home at 390x844; the Console one tap away, its lenses hidden', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
   const page = await context.newPage()
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await expect(page.locator('main').getByTestId('home-title')).toBeVisible()
+  await page.screenshot({ path: join(SHOTS_DIR, 'mobile-home.png') })
+  await page.getByTestId('apps-rail').getByTestId('rail-app-console').click()
   await expect(page.locator('main').getByTestId('pulse')).toBeVisible()
   await expect(page.locator('aside').first()).toBeHidden()
   // lenses are desk tools: hidden on a phone
   await expect(page.getByTestId('home-lenses')).toBeHidden()
-  await page.screenshot({ path: join(SHOTS_DIR, 'mobile-home.png') })
+  await page.screenshot({ path: join(SHOTS_DIR, 'mobile-console.png') })
   await context.close()
 })
 
 test('mobile-team: team at full screen at 390x844', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
   const page = await context.newPage()
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await page.getByRole('button', { name: 'agents and conversations' }).click()
   await expect(page.getByText('Silos').first()).toBeVisible()
   await expect(page.getByRole('button', { name: /API/ }).first()).toBeVisible()

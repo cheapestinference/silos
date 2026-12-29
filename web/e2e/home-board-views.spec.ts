@@ -31,7 +31,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 test('the pulse opens the Working now sheet, which says on what each parked conversation waits', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   // Right now left Home: the sheet's door is the pulse — its
   // «X is working on…» sentence, or the quiet line under it while the pulse
   // speaks of something else
@@ -51,7 +51,7 @@ test('the pulse opens the Working now sheet, which says on what each parked conv
 })
 
 test("the digest's sheet lists what finished today, each one a door to it", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const done = page.locator('main').getByTestId('today-done')
   await expect(done).toContainText(/\d+ conversations? finished today/)
   await done.click()

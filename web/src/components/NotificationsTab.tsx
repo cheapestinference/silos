@@ -229,14 +229,14 @@ export function NotificationsTab({ ops = browserOps }: { ops?: PushOps } = {}) {
                 <li key={d.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
                   <div className="min-w-0">
                     <span className="text-[13px] text-ink">{d.label}</span>
-                    {thisDevice?.id === d.id ? <span className="ml-2 font-mono text-[10.5px] text-terracotta">this device</span> : null}
+                    {thisDevice?.id === d.id ? <span className="ml-2 font-mono text-[10.5px] text-terracotta-strong">this device</span> : null}
                     <div className="text-xs text-ink-3">{deliveryWords(d, now)}</div>
                   </div>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void revoke(d.id)}
-                    className="shrink-0 text-xs text-ink-2 underline-offset-2 hover:text-terracotta hover:underline disabled:opacity-50"
+                    className="shrink-0 text-xs text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline disabled:opacity-50"
                   >
                     Revoke
                   </button>
@@ -252,7 +252,7 @@ export function NotificationsTab({ ops = browserOps }: { ops?: PushOps } = {}) {
                   Every day at this hour Silos writes down what waits, what happened and what’s coming. Home shows it until you mark it seen; each device above
                   gets one notification.
                   {hourStatus === 'saved' ? ' Saved.' : ''}
-                  {hourStatus === 'error' ? <span className="text-terracotta"> Could not save the hour.</span> : null}
+                  {hourStatus === 'error' ? <span className="text-terracotta-strong"> Could not save the hour.</span> : null}
                 </>
               }
             >
@@ -329,12 +329,12 @@ function ClaudeCodePush() {
             on === undefined ? (
               'Reading Claude Code’s settings…'
             ) : on === null ? (
-              <span className="text-terracotta">Could not read ~/.claude/settings.json.</span>
+              <span className="text-terracotta-strong">Could not read ~/.claude/settings.json.</span>
             ) : (
               <>
                 When an agent is left waiting — a question open, a long task finished unattended.
                 {status === 'saved' ? ' Saved.' : ''}
-                {status === 'error' ? <span className="text-terracotta"> Could not write settings.json.</span> : null}
+                {status === 'error' ? <span className="text-terracotta-strong"> Could not write settings.json.</span> : null}
               </>
             )
           }

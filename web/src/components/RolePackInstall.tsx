@@ -8,14 +8,12 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { useStore } from '../store'
 import type { RolePack, RolePackConsequences, RolePackReport } from '../lib/types'
-import { slugify } from './AgentModal'
 
 const input = 'w-full rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm outline-none focus:border-terracotta'
 
 export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }: { pack: RolePack; folder: string; onBack: () => void; onDone: () => void }) {
   const [name, setName] = useState(pack.name)
   const [folder, setFolder] = useState(initialFolder)
-  const id = slugify(name)
   const [c, setC] = useState<RolePackConsequences | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [chosen, setChosen] = useState<Set<string> | null>(null)
@@ -26,7 +24,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
   useEffect(() => {
     let alive = true
     const h = setTimeout(() => {
-      api.rolePacks.preview(pack, { id, name, folder }).then(
+      api.rolePacks.preview(pack, { name, folder }).then(
         (r) => {
           if (!alive) return
           setC(r)
@@ -45,7 +43,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
       alive = false
       clearTimeout(h)
     }
-  }, [pack, id, name, folder])
+  }, [pack, name, folder])
 
   async function install(): Promise<void> {
     setBusy(true)
@@ -53,7 +51,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
     try {
       const filled = Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== ''))
       const commands = (c?.automations ?? []).filter((a) => a.ownerOnly && chosen?.has(a.template)).map((a) => a.template)
-      const r = await api.rolePacks.install(pack, { id, name, folder }, [...(chosen ?? [])], filled, commands)
+      const r = await api.rolePacks.install(pack, { name, folder }, [...(chosen ?? [])], filled, commands)
       await useStore.getState().loadOverview()
       setDone({ agentId: r.agent.id, report: r.report, ...(r.startWarn ? { startWarn: r.startWarn } : {}) })
     } catch (e) {
@@ -101,7 +99,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
             Name
           </label>
           <input id="pack-name" className={input} value={name} onChange={(e) => setName(e.target.value)} />
-          <p className="mt-0.5 text-xs text-ink-2">id: {id || '—'}</p>
+          <p className="mt-0.5 text-xs text-ink-2">id: {c?.agent.id || '—'}</p>
         </div>
         <div>
           <label htmlFor="pack-folder" className="mb-1 block text-xs text-ink-2">
@@ -118,13 +116,13 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
       </div>
 
       {problems.length > 0 ? (
-        <ul className="mt-3 space-y-0.5 text-sm text-terracotta" data-testid="pack-problems">
+        <ul className="mt-3 space-y-0.5 text-sm text-terracotta-strong" data-testid="pack-problems">
           {problems.map((p) => (
             <li key={p}>{p}</li>
           ))}
         </ul>
       ) : null}
-      {error ? <p className="mt-3 text-sm text-terracotta">{error}</p> : null}
+      {error ? <p className="mt-3 text-sm text-terracotta-strong">{error}</p> : null}
 
       {c ? (
         <div className="mt-5 space-y-4 border-t border-line pt-4 text-sm text-ink-2" data-testid="pack-consequences">
@@ -177,7 +175,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
                     ) : s.action === 'submit' ? (
                       '— comes with the pack; it waits for your OK in Settings › Silos'
                     ) : (
-                      <span className="text-terracotta">— not installed here, and the pack doesn’t carry it</span>
+                      <span className="text-terracotta-strong">— not installed here, and the pack doesn’t carry it</span>
                     )}
                   </li>
                 ))}
@@ -266,7 +264,7 @@ export function RolePackInstall({ pack, folder: initialFolder, onBack, onDone }:
           disabled={busy || !c || problems.length > 0}
           onClick={() => void install()}
           data-testid="pack-install"
-          className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
+          className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-40"
         >
           {busy ? 'Installing…' : `Install ${name || pack.name}`}
         </button>
@@ -318,13 +316,13 @@ function Installed({ name, report, startWarn, onOpen }: { name: string; report: 
       <h2 className="font-display text-lg">{name} is in place</h2>
       <ul className="mt-3 space-y-1 text-sm">
         {lines.map((l, i) => (
-          <li key={i} className={l.bad ? 'text-terracotta' : 'text-ink-2'}>
+          <li key={i} className={l.bad ? 'text-terracotta-strong' : 'text-ink-2'}>
             {l.text}
           </li>
         ))}
       </ul>
       <div className="mt-6 flex justify-end">
-        <button type="button" onClick={onOpen} className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90">
+        <button type="button" onClick={onOpen} className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90">
           Open {name}
         </button>
       </div>

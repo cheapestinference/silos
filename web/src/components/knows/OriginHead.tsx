@@ -71,7 +71,7 @@ export function OriginHead({
         onClick={() => onAct(head.on ? 'off' : 'on')}
         aria-pressed={head.on}
         title={head.on ? `none of ${what} loads in new conversations here` : `all of ${what} loads here — what it sends later too`}
-        className={`rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${head.on ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta hover:bg-terracotta/10'}`}
+        className={`rounded-full border px-2 py-px text-[11px] disabled:opacity-50 ${head.on ? 'border-line text-ink-2 hover:text-ink' : 'border-terracotta/50 text-terracotta-strong hover:bg-terracotta/10'}`}
       >
         {busy ? '…' : head.on ? 'Turn all off in this project' : 'Turn all on in this project'}
       </button>
@@ -86,7 +86,7 @@ export function OriginHead({
 export function SwitchRefused({ words, onUpdate }: { words: { short: string; long: string; update?: true }; onUpdate: () => void }) {
   if (words.update) {
     return (
-      <button type="button" onClick={onUpdate} title={words.long} className="shrink-0 pt-px text-[11px] text-ink-2 hover:text-terracotta">
+      <button type="button" onClick={onUpdate} title={words.long} className="shrink-0 pt-px text-[11px] text-ink-2 hover:text-terracotta-strong">
         {words.short} · Update ›
       </button>
     )

@@ -28,7 +28,7 @@ test.use({ viewport: { width: 1440, height: 900 } })
 
 // the seeded transcripts are dated August: the matrix is asked for all time
 async function openUses(page: import('@playwright/test').Page): Promise<void> {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page.getByTestId('home-lenses').getByRole('button', { name: 'map', exact: true }).click()
   await expect(page).toHaveURL(/\/map$/)

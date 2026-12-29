@@ -136,7 +136,7 @@ function TaskLine({
       {live ? (
         <span aria-label="a conversation is working on it" className="dot-blink h-1.5 w-1.5 shrink-0 rounded-full bg-terracotta" />
       ) : mine ? (
-        <span className="shrink-0 text-[10px] text-terracotta">you</span>
+        <span className="shrink-0 text-[10px] text-terracotta-strong">you</span>
       ) : person ? (
         <span data-testid="sidebar-task-person" title={`${person} — not an agent here`} className="max-w-[5.5rem] shrink-0 truncate text-[10px] text-ink-3">
           {person}
@@ -202,7 +202,7 @@ export function SidebarTasks() {
   if (reading.state === 'absent') return <SiloDoor silo="plans" says="Tasks come with the Plans silo" className="px-3 py-2 text-[12px]" />
   if (reading.state === 'error' && reading.tasks.length === 0)
     return (
-      <p role="alert" className="px-3 py-2 text-[12px] text-terracotta">
+      <p role="alert" className="px-3 py-2 text-[12px] text-terracotta-strong">
         The plans could not be read.
       </p>
     )
@@ -291,7 +291,7 @@ export function SidebarTasks() {
                     </span>
                     <span className="flex items-center gap-1.5" data-testid="sidebar-plan-counts" data-done={f.done} data-total={f.total} data-yours={f.onYou}>
                       <Progress done={f.done} total={f.total} />
-                      {f.onYou > 0 ? <span className="font-mono text-[10px] tabular-nums text-terracotta">· {f.onYou} yours to do</span> : null}
+                      {f.onYou > 0 ? <span className="font-mono text-[10px] tabular-nums text-terracotta-strong">· {f.onYou} yours to do</span> : null}
                     </span>
                   </button>
                 </div>

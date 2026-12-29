@@ -9,7 +9,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer, shotsDir } from './helpers'
 
 const SHOTS_DIR = shotsDir('artifacts-list')
 mkdirSync(SHOTS_DIR, { recursive: true })
@@ -29,6 +29,7 @@ test('dossier › Machinery: Artifacts block with the real artifacts from the se
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
 
   // clicking the E2E agent lands on its page; artifacts are what it

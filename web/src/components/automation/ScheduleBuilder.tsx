@@ -183,7 +183,7 @@ export function ScheduleBuilder({
                   <button
                     type="button"
                     onClick={() => set({ window: null })}
-                    className="rounded text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                    className="rounded text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                   >
                     or at any hour
                   </button>
@@ -192,7 +192,7 @@ export function ScheduleBuilder({
                 <button
                   type="button"
                   onClick={() => set({ window: { from: 8, to: 20 } })}
-                  className="mt-1 block rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                  className="mt-1 block rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                 >
                   only during some hours
                 </button>
@@ -262,7 +262,7 @@ export function ScheduleBuilder({
               <button
                 type="button"
                 onClick={() => set({ tz: browserTz })}
-                className="rounded text-ink underline decoration-line underline-offset-2 hover:text-terracotta"
+                className="rounded text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
               >
                 Use {browserTz}
               </button>
@@ -292,7 +292,7 @@ export function ScheduleBuilder({
         ) : null}
       </dl>
       {problem ? (
-        <p role="alert" className="mt-2 text-[13px] text-terracotta" data-testid="schedule-problem">
+        <p role="alert" className="mt-2 text-[13px] text-terracotta-strong" data-testid="schedule-problem">
           {problem}
         </p>
       ) : null}

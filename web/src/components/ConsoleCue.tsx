@@ -33,7 +33,7 @@ export function ConsoleCue({ text, onDrop }: { text: string; onDrop: () => void 
           type="button"
           onClick={() => void copy()}
           data-testid="console-cue-copy"
-          className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-2 hover:bg-veil-dark/[0.05] hover:text-terracotta"
+          className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-ink-2 hover:bg-veil-dark/[0.05] hover:text-terracotta-strong"
         >
           {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
           {copied ? 'Copied' : 'Copy'}

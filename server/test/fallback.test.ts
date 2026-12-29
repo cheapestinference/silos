@@ -40,6 +40,13 @@ describe('classifyChainEntry — one chain entry, the runtime semantics', () => 
   it('usable / unknown — a Claude account is as usable as a key', () => {
     expect(classifyChainEntry('ci', resolve)).toEqual({ status: 'usable', provider: PROVIDERS.ci })
     expect(classifyChainEntry('deleted', resolve)).toEqual({ status: 'unknown' })
+    // a cleared key can run nothing: skipped, the next one is tried
+    const cleared = (id: string): ResolvedProvider | null => {
+      const p = resolve(id)
+      return p && id === 'ci' ? ({ ...p, apiKey: '' } as ResolvedProvider) : p
+    }
+    expect(classifyChainEntry('ci', cleared)).toEqual({ status: 'no-key' })
+    expect(pickFallback(['ci', 'byok'], cleared, 'default')?.id).toBe('byok')
     expect(classifyChainEntry('account:alt', resolve)).toEqual({ status: 'usable', provider: PROVIDERS['account:alt'] })
     expect(classifyChainEntry('default', resolve)).toEqual({ status: 'usable', provider: PROVIDERS.default })
   })

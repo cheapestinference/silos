@@ -30,6 +30,7 @@ import { harnessOf } from '../harnesses/registry.js'
 import type { ProvidersStore } from '../providers-store.js'
 import type { Resident } from '../resident.js'
 import type { VitalsService } from '../vitals.js'
+import { slugRefusal } from '../slug.js'
 import { TemplateError, fillTemplate, fromAutomation, templateIdFrom, type AutomationTemplates, type Secret } from '../automation-templates.js'
 import { ofProject, seesAll } from '../project-scope.js'
 import { MASTER_ID } from '../agent-registry.js'
@@ -64,6 +65,9 @@ export interface AutomationRoutesCtx {
   // how an `http` watch's host resolves (net-guard.ts publicUrlRefusal) —
   // absent: the system's DNS. A test's seam, never the network
   resolveHost?: (host: string) => Promise<string[]>
+  // who calls a webhook beside its secret: null — no agent's bearer; else the
+  // run whose live turn it names, null when it names none
+  webhookCaller?: (req: FastifyRequest) => { run: { automationId: string; runId: string } | null } | null
 }
 
 // The only owner-deletes refusal a bearer hears on DELETE
@@ -82,7 +86,7 @@ export interface AutomationCreateApi {
    *  stamped with who proposed it — never the self-creation limits */
   createStamped(
     body: unknown,
-    stamp: Pick<Automation, 'createdBy' | 'origin' | 'acceptedFrom' | 'proposedIn'> & { paused?: true },
+    stamp: Pick<Automation, 'createdBy' | 'origin' | 'acceptedFrom' | 'proposedIn' | 'spent'> & { paused?: true },
   ): { automation: Automation; generatedSecret?: string } | { code: number; error: string }
   /** the owner's «Run now» (POST /api/automations/:id/run-now): the same
    *  resident call, the same honest 409s */
@@ -101,9 +105,15 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
     // URL is /api/hooks/:id); the UI shows neither.
     const visibleTo = (req: FastifyRequest, a: Automation): boolean => req.agentId === undefined || a.agentId === req.agentId
     const shownTo = (req: FastifyRequest, a: Automation): Automation => {
-      if (req.agentId === undefined || a.trigger.kind !== 'webhook') return a
+      if (req.agentId === undefined || a.trigger.kind !== 'webhook') return named(a)
       const { secret: _secret, ...trigger } = a.trigger
-      return { ...a, trigger: trigger as Automation['trigger'] }
+      return named({ ...a, trigger: trigger as Automation['trigger'] })
+    }
+    // an automation says whose it is by name, archived or not: the web lists
+    // only the agents in play
+    const named = (a: Automation): Automation & { agentName?: string; agentArchived?: true } => {
+      const agent = registry.get(a.agentId)
+      return agent ? { ...a, agentName: agent.name, ...(agent.archived ? { agentArchived: true as const } : {}) } : a
     }
     app.get('/api/automations', async (req) => {
       const list = automations
@@ -397,7 +407,7 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
           const no = selfPatchRefusal(req.body)
           if (no) return reply.code(403).send({ error: no })
           if ((req.body as { paused?: unknown } | null)?.paused !== true || current.paused) return { automation: shownTo(req, current) }
-          const updated = automations.update(current.id, { paused: true, autoPaused: undefined })
+          const updated = automations.update(current.id, automations.switchPatch(current.id, true))
           resident.reconcileFileWatchers()
           if (req.turn) initiative()?.recordAct(req.agentId, current, 'paused', req.turn)
           setImmediate(() => checkInbox())
@@ -449,7 +459,10 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
         // so the resident recomputes it from the NEW trigger on the next tick
         // (fireCronIfDue/fireOnceIfDue/fireWatchIfDue only compute it when it's
         // unset). Without this, an edited schedule keeps firing at the OLD time.
-        const patch1 = patch.trigger !== undefined ? { ...patch, nextRunAt: undefined } : patch
+        // A `once` moved to another moment has a slot again (it stays paused
+        // until the owner resumes it).
+        const moved = patch.trigger !== undefined && JSON.stringify(patch.trigger) !== JSON.stringify(current.trigger)
+        const patch1 = patch.trigger !== undefined ? { ...patch, nextRunAt: undefined, ...(moved ? { spent: undefined } : {}) } : patch
         // an accepted proposal the OWNER reshapes (its trigger, prompt or
         // run) becomes the owner's own: origin and acceptedFrom go
         const reshaped =
@@ -458,7 +471,10 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
         // Setting `paused` by hand — in either direction — hands the switch
         // back to the user: the platform's auto-pause marker is dropped so
         // nothing resumes (or re-pauses) this automation behind their back.
-        const updated = automations.update(req.params.id, patch2.paused !== undefined ? { ...patch2, autoPaused: undefined } : patch2)
+        const updated = automations.update(
+          req.params.id,
+          patch2.paused !== undefined ? { ...patch2, ...automations.switchPatch(current.id, patch2.paused), ...(moved ? { spent: undefined } : {}) } : patch2,
+        )
         resident.reconcileFileWatchers() // if folder/glob/kind/paused changed, the watcher reopens with the new values
         return { automation: shownTo(req, updated), ...once(extras.generatedSecret) }
       } catch (err) {
@@ -525,12 +541,12 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
       if (!target) return reply.code(404).send({ error: 'automation not found' })
       // no Pause per agent (R2, G4-r7): a heartbeat stops by its rhythm
       if (isHeartbeat(target)) return reply.code(409).send({ error: heartbeatPauseRefusal(registry.get(target.agentId)?.name ?? target.agentId) })
-      return { automation: resident.pause(req.params.id) }
+      return { automation: named(resident.pause(req.params.id)) }
     })
 
     app.post<{ Params: { id: string } }>('/api/automations/:id/resume', async (req, reply) => {
       if (!automations.get(req.params.id)) return reply.code(404).send({ error: 'automation not found' })
-      return { automation: resident.resume(req.params.id) }
+      return { automation: named(resident.resume(req.params.id)) }
     })
 
     app.get<{ Params: { id: string }; Querystring: { limit?: string } }>('/api/automations/:id/runs', async (req, reply) => {
@@ -581,7 +597,7 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
     // Same criterion — an immediate 202, fire-and-forget.
     app.post<{ Params: { id: string } }>('/api/automations/runs/:id/approve', async (req, reply) => {
       const res = resident.approveRun(req.params.id)
-      if ('error' in res) return reply.code(404).send(res)
+      if ('error' in res) return reply.code(res.code ?? 404).send({ error: res.error })
       return reply.code(202).send(res)
     })
 
@@ -719,7 +735,10 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
         const a = automations.get(req.params.id)
         if (!a) return reply.code(404).send({ error: 'automation not found' })
         const b = (req.body ?? {}) as { name?: unknown; description?: unknown }
-        const name = typeof b.name === 'string' && b.name.trim() !== '' ? b.name.trim().slice(0, 200) : a.name
+        const typed = typeof b.name === 'string' && b.name.trim() !== '' ? b.name.trim().slice(0, 200) : null
+        const name = typed ?? a.name
+        const refusal = slugRefusal(name, typed === null ? 'automation' : 'template')
+        if (refusal) return reply.code(400).send({ error: refusal, field: 'name' })
         const id = templateIdFrom(name, (x) => templates.get(x) !== null)
         try {
           const t = fromAutomation(
@@ -740,7 +759,16 @@ export function automationRoutes(app: FastifyInstance, ctx: AutomationRoutesCtx)
     app.post<{ Params: { id: string }; Body: unknown }>('/api/hooks/:id', async (req, reply) => {
       const secret = req.headers['x-hook-secret']
       if (typeof secret !== 'string' || secret === '') return reply.code(401).send({ error: 'secret required' })
-      const result = resident.fireWebhook(req.params.id, secret, req.body)
+      // the secret alone fires it; a run that also says who it is (its bearer
+      // and turn) makes the call part of its chain (resident/chain.ts). The
+      // turn's token leaves the body here: it is never part of the payload
+      const caller = ctx.webhookCaller?.(req) ?? null
+      let payload = req.body
+      if (caller && typeof payload === 'object' && payload !== null && !Array.isArray(payload)) {
+        const { turn: _turn, ...rest } = payload as Record<string, unknown>
+        payload = rest
+      }
+      const result = resident.fireWebhook(req.params.id, secret, payload, caller?.run ?? null)
       if ('error' in result) return reply.code(result.code).send({ error: result.error })
       return reply.code(202).send({ ok: true })
     })

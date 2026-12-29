@@ -6,7 +6,7 @@
 // button is not touched here (its fetch is covered by server tests with an
 // injected fetch).
 import { test, expect } from '@playwright/test'
-import { startServer, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
+import { startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
 
 let srv: E2EServer
 
@@ -28,16 +28,16 @@ test('Settings › Accounts & providers: Claude accounts + cheapestinference wid
   await page.getByLabel('Settings').click()
   await page.locator('main').getByRole('button', { name: 'Accounts & providers' }).click()
 
-  // accounts: the machine's own + the seeded 'work' one (logged in, fixture email)
-  await expect(page.locator('main').getByText('Claude accounts')).toBeVisible()
-  await expect(page.locator('main').getByText('This machine', { exact: true })).toBeVisible()
-  await expect(page.locator('main').getByText('work@e2e.test', { exact: true })).toBeVisible()
+  // one list: the machine's own + the seeded 'work' one (signed in, fixture
+  // email) and the seeded provider
+  const list = page.getByTestId('accounts-list')
+  await expect(list.getByText('Claude (this machine)', { exact: true })).toBeVisible()
+  await expect(list.getByText('work@e2e.test', { exact: true })).toBeVisible()
 
-  // cheapestinference widget: connected (the seeded provider) and the key NEVER shown in full
-  await expect(page.locator('main').getByText('Inference providers')).toBeVisible()
+  // cheapestinference: connected (the seeded provider) and the key NEVER shown in full
   // a key is seeded: the link reads "Your keys" (100e1a7); with none it reads "Get your key"
   await expect(page.locator('main').getByRole('link', { name: /Your keys/ })).toBeVisible()
-  await expect(page.locator('main').getByText('sk-…9999')).toBeVisible()
+  await expect(list.getByText('sk-…9999')).toBeVisible()
   await expect(page.locator('main').getByText('sk-e2e-fake-key-12349999')).toHaveCount(0)
 
   // "Connect another account" asks for a name; the sign-in is Claude's own (next test)
@@ -49,6 +49,7 @@ test('Settings › Accounts & providers: Claude accounts + cheapestinference wid
 })
 
 test('agent › Settings › Runs on: Provider selector and seeded fallback chain', async ({ page }) => {
+  await openConsole(page)
   await page
     .getByRole('button', { name: agentRow('API') })
     .first()

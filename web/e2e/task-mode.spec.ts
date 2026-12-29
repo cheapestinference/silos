@@ -63,6 +63,23 @@ test.beforeAll(async ({ request }) => {
   webFolder = list.find((a) => a.id === 'web')!.folder!
 })
 
+// the turn Silos wrote to wake the agent on a task is never the owner's
+// bubble: the transcript names the task and folds what the agent was told
+test('a conversation read as its transcript says the task Silos gave it, not a message of the owner', async ({ page }) => {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('silos.chatMode', 'chat')
+    } catch {
+      /* ignore */
+    }
+  })
+  await page.goto(`${srv.url}/agent/web/c/${encodeURIComponent(webFolder.replace(/[^a-zA-Z0-9]/g, '-'))}/${TASK_MODE_WEB_SESSION}?token=${srv.token}`)
+  const brief = page.locator('[data-task-brief]')
+  await expect(brief).toHaveCount(1)
+  await expect(brief).toContainText(`${TASKS_PLAN_SLUG}#l8`)
+  await shot(page, 'task-brief-note.png')
+})
+
 test('the Task mode silo says who is in task mode', async ({ page, request }) => {
   const st = await (await request.get(`${srv.url}/api/task-mode?token=${srv.token}`)).json()
   expect(st).toEqual({ silo: 'task-mode', installed: true, active: true, bound: ['web'] })

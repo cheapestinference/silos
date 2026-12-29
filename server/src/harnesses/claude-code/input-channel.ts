@@ -33,11 +33,15 @@ export interface InputChannel {
   /** no more input: the stream ends after what is already pushed */
   close(): void
   readonly closed: boolean
+  /** how many pushes the stream took — more than none, and the engine may
+   *  answer one as a second turn of its own after the first `result` */
+  readonly pushes: number
 }
 
 export function inputChannel(first: string): InputChannel {
   const pending: StreamedUserMessage[] = [{ type: 'user', message: { role: 'user', content: first }, parent_tool_use_id: null }]
   let closed = false
+  let pushes = 0
   let wake: (() => void) | null = null
   const nudge = (): void => {
     const w = wake
@@ -65,6 +69,7 @@ export function inputChannel(first: string): InputChannel {
     push(text: string): boolean {
       if (closed || text.trim() === '') return false
       pending.push({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, priority: 'next' })
+      pushes++
       nudge()
       return true
     },
@@ -75,6 +80,9 @@ export function inputChannel(first: string): InputChannel {
     },
     get closed() {
       return closed
+    },
+    get pushes() {
+      return pushes
     },
   }
 }

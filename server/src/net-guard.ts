@@ -53,7 +53,7 @@ function v6Reason(ip: string): string | null {
 }
 
 /** The 8 hextets of an IPv6 string node's isIP accepted, or null. */
-function hextets(s: string): number[] | null {
+export function hextets(s: string): number[] | null {
   let body = s
   // trailing dotted v4 → two hextets
   if (body.includes('.')) {
@@ -162,8 +162,17 @@ export interface GuardedFetchOptions {
   reason?: PrivateReason
   maxRedirects?: number
   maxBytes?: number
+  /** how long the socket may stay silent */
   timeoutMs?: number
+  /** how long the whole fetch may take, every redirect included */
+  deadlineMs?: number
+  signal?: AbortSignal
 }
+
+/** What one server-side fetch of an automation's url may take, whoever wrote
+ *  the url: the total time, redirects and body included, and the body's size. */
+export const FETCH_DEADLINE_MS = 120_000
+export const FETCH_MAX_BYTES = 2_000_000
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
@@ -171,8 +180,25 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308])
  *  the IP literal judged before connecting, every DNS answer through
  *  guardedLookup AS the connection's lookup (no window between the check
  *  and the connect — rebinding dies there), and each redirect followed by
- *  hand through the same gate. A refusal throws (code EPRIVATE). */
+ *  hand through the same gate. A refusal throws (code EPRIVATE); so does an
+ *  answer over the size cap, a silent socket, and the total deadline (an
+ *  answer that drips never trips the idle timeout). */
 export async function guardedFetch(raw: string, o: GuardedFetchOptions = {}): Promise<{ status: number; body: string }> {
+  const ctl = new AbortController()
+  const onAbort = (): void => ctl.abort(o.signal?.reason)
+  if (o.signal?.aborted) onAbort()
+  o.signal?.addEventListener('abort', onAbort)
+  const deadlineMs = o.deadlineMs ?? FETCH_DEADLINE_MS
+  const timer = setTimeout(() => ctl.abort(new Error(`not finished in ${deadlineMs / 1000} s`)), deadlineMs)
+  try {
+    return await followGuarded(raw, o, ctl.signal)
+  } finally {
+    clearTimeout(timer)
+    o.signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+async function followGuarded(raw: string, o: GuardedFetchOptions, signal: AbortSignal): Promise<{ status: number; body: string }> {
   const reason = o.reason ?? privateAddressReason
   const lookup = o.lookup ?? guardedLookup(reason, 'a watch an agent set')
   const maxRedirects = o.maxRedirects ?? 5
@@ -187,7 +213,7 @@ export async function guardedFetch(raw: string, o: GuardedFetchOptions = {}): Pr
       if (why !== null)
         throw Object.assign(new Error(`${host} is ${why} — a watch an agent set only talks to public addresses`), { code: 'EPRIVATE', why, address: host })
     }
-    const res = await requestOnce(url, method, headers, lookup, o.maxBytes ?? 2_000_000, o.timeoutMs ?? 30_000)
+    const res = await requestOnce(url, method, headers, lookup, o.maxBytes ?? FETCH_MAX_BYTES, o.timeoutMs ?? 30_000, signal)
     const loc = res.location
     if (!REDIRECTS.has(res.status) || loc === undefined) return { status: res.status, body: res.body }
     if (hop >= maxRedirects) throw new Error(`more than ${maxRedirects} redirects`)
@@ -205,9 +231,22 @@ async function requestOnce(
   lookup: typeof dnsLookup,
   maxBytes: number,
   timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<{ status: number; body: string; location?: string }> {
   const mod = url.protocol === 'https:' ? await import('node:https') : await import('node:http')
-  return new Promise((ok, fail) => {
+  return new Promise((ok, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const onAbort = (): void => {
+      req.destroy(signal.reason as Error)
+      fail(signal.reason)
+    }
+    const fail = (err: unknown): void => {
+      signal.removeEventListener('abort', onAbort)
+      reject(err)
+    }
     const req = mod.request(url, { method, headers, lookup, timeout: timeoutMs }, (res) => {
       const chunks: Buffer[] = []
       let size = 0
@@ -220,6 +259,7 @@ async function requestOnce(
         chunks.push(c)
       })
       res.on('end', () => {
+        signal.removeEventListener('abort', onAbort)
         const loc = res.headers.location
         ok({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), ...(typeof loc === 'string' ? { location: loc } : {}) })
       })
@@ -227,6 +267,7 @@ async function requestOnce(
     })
     req.on('timeout', () => req.destroy(new Error(`no answer in ${timeoutMs} ms`)))
     req.on('error', fail)
+    signal.addEventListener('abort', onAbort)
     req.end()
   })
 }

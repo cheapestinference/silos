@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react'
 import { useConversationRef, type Found } from '../lib/conversation-refs'
 import { useStore } from '../store'
+import { agentNameIn } from '../lib/agent-name'
 
 export function ConversationRefLink({ token, kind, code = false }: { token: string; kind: Found['kind']; code?: boolean }): ReactNode {
   const ref = useConversationRef(token, kind)
@@ -11,7 +12,7 @@ export function ConversationRefLink({ token, kind, code = false }: { token: stri
   if (!ref) {
     return code ? <code className="break-words rounded bg-panel px-1 font-mono text-[0.9em]">{token}</code> : <>{token}</>
   }
-  const who = agent ? `${agent.emoji ? `${agent.emoji} ` : ''}${agent.name}` : ref.agentId
+  const who = agent ? `${agent.emoji ? `${agent.emoji} ` : ''}${agent.name}` : agentNameIn([], ref.agentId)
   return (
     <button
       type="button"
@@ -21,7 +22,7 @@ export function ConversationRefLink({ token, kind, code = false }: { token: stri
         e.preventDefault()
         void useStore.getState().openSession(ref.folder, ref.sessionId)
       }}
-      className="inline rounded-sm text-left text-ink underline decoration-ink-3/60 decoration-1 underline-offset-[3px] hover:text-terracotta hover:decoration-terracotta focus-visible:outline-2 focus-visible:outline-terracotta"
+      className="inline rounded-sm text-left text-ink underline decoration-ink-3/60 decoration-1 underline-offset-[3px] hover:text-terracotta-strong hover:decoration-terracotta focus-visible:outline-2 focus-visible:outline-terracotta"
     >
       {ref.live ? <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 -translate-y-px rounded-full bg-terracotta align-middle" /> : null}
       {ref.title}

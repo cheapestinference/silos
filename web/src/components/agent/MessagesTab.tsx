@@ -38,6 +38,7 @@ import {
   type StateFilter,
 } from '../../lib/messages-view'
 import { Section } from './Section'
+import { agentNameIn } from '../../lib/agent-name'
 
 const PAGE = 25
 
@@ -45,7 +46,7 @@ function nameIn(agents: AgentView[], self: string, id: string): string {
   if (id === 'owner') return 'you'
   if (id === self) return 'itself'
   if (id === MASTER_ID) return ANYWHERE_LABEL
-  return agents.find((a) => a.id === id)?.name ?? id
+  return agentNameIn(agents, id)
 }
 
 export function MessagesTab({ agent }: { agent: AgentView }) {
@@ -126,10 +127,10 @@ export function MessagesTab({ agent }: { agent: AgentView }) {
                   <MessageText text={r.m.text} />
                 </span>
                 <span className="flex shrink-0 items-center gap-3 self-center text-[12px]">
-                  <button type="button" onClick={() => settle(r.m, 'answered')} className="text-terracotta hover:underline">
+                  <button type="button" onClick={() => settle(r.m, 'answered')} className="text-terracotta-strong hover:underline">
                     Answered
                   </button>
-                  <button type="button" onClick={() => settle(r.m, 'read')} className="text-ink-2 hover:text-terracotta">
+                  <button type="button" onClick={() => settle(r.m, 'read')} className="text-ink-2 hover:text-terracotta-strong">
                     Seen
                   </button>
                 </span>
@@ -207,7 +208,7 @@ export function MessagesTab({ agent }: { agent: AgentView }) {
                   <button
                     type="button"
                     onClick={() => setF(NO_FILTERS)}
-                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-ink-3 hover:text-terracotta"
+                    className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-ink-3 hover:text-terracotta-strong"
                   >
                     <X size={10} aria-hidden="true" />
                     clear
@@ -222,7 +223,7 @@ export function MessagesTab({ agent }: { agent: AgentView }) {
           {rows.length > 0 && shown.length === 0 ? (
             <p className="text-[12px] text-ink-3">
               Nothing matches —{' '}
-              <button type="button" onClick={() => setF(NO_FILTERS)} className="underline hover:text-terracotta">
+              <button type="button" onClick={() => setF(NO_FILTERS)} className="underline hover:text-terracotta-strong">
                 clear the filters
               </button>
               .
@@ -241,7 +242,11 @@ export function MessagesTab({ agent }: { agent: AgentView }) {
           ))}
 
           {shown.length > page.length ? (
-            <button type="button" onClick={() => setLimit((n) => n + PAGE)} className="self-start font-mono text-[11px] text-ink-2 hover:text-terracotta">
+            <button
+              type="button"
+              onClick={() => setLimit((n) => n + PAGE)}
+              className="self-start font-mono text-[11px] text-ink-2 hover:text-terracotta-strong"
+            >
               Show {Math.min(PAGE, shown.length - page.length)} more · {shown.length - page.length} left
             </button>
           ) : null}
@@ -324,7 +329,7 @@ function MessageLine({ r, nameOf, now }: { r: MessageRow; nameOf: (id: string) =
         <span className={`truncate ${unanswered ? 'text-ink' : 'text-ink-2'}`}>{firstLine}</span>
         <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-ink-3">
           {/* a phone keeps the first words: the state goes, unless it waits on you */}
-          <span className={waiting ? 'text-terracotta' : `max-sm:hidden ${r.m.state === 'new' ? 'text-ink-2' : ''}`}>
+          <span className={waiting ? 'text-terracotta-strong' : `max-sm:hidden ${r.m.state === 'new' ? 'text-ink-2' : ''}`}>
             {stateWord(r)}
             <span> · </span>
           </span>
@@ -354,7 +359,7 @@ export function Answer({ m }: { m: Pick<AgentMessage, 'answer'> }) {
         {m.answer}
       </span>
       {long ? (
-        <button type="button" onClick={() => setOpen((v) => !v)} className="font-mono text-[11px] text-ink-3 hover:text-terracotta">
+        <button type="button" onClick={() => setOpen((v) => !v)} className="font-mono text-[11px] text-ink-3 hover:text-terracotta-strong">
           {open ? 'less' : 'read all ›'}
         </button>
       ) : null}
@@ -370,7 +375,7 @@ function MessageText({ text }: { text: string }) {
     <>
       <span className={`max-w-[62ch] whitespace-pre-wrap text-[13.5px] leading-snug text-ink ${long && !open ? 'line-clamp-3' : 'block'}`}>{text}</span>
       {long ? (
-        <button type="button" onClick={() => setOpen((v) => !v)} className="font-mono text-[11px] text-ink-3 hover:text-terracotta">
+        <button type="button" onClick={() => setOpen((v) => !v)} className="font-mono text-[11px] text-ink-3 hover:text-terracotta-strong">
           {open ? 'less' : 'read all ›'}
         </button>
       ) : null}

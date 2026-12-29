@@ -86,12 +86,12 @@ describe("a task's origin", () => {
   })
 })
 
-describe('a Home sheet', () => {
-  it.each(['/?sheet=needs-you', '/?sheet=yours', '/project/%2Fhome%2Fu%2Fproj?sheet=needs-you'])('%s survives the round trip', (p) => {
+describe('a sheet over a list', () => {
+  it.each(['/console?sheet=needs-you', '/console?sheet=yours', '/project/%2Fhome%2Fu%2Fproj?sheet=needs-you'])('%s survives the round trip', (p) => {
     expect(roundTrip(p)).toBe(p)
   })
   it('an unknown sheet opens nothing; another project tab carries none', () => {
-    expect(routeToState('/?sheet=nope').sheet).toBeUndefined()
+    expect(routeToState('/console?sheet=nope').sheet).toBeUndefined()
     expect(stateToRoute(snap({ kind: 'project', folder: '/p' }, { projectTab: 'memory', sheet: 'yours' }))).toBe('/project/%2Fp/memory')
   })
 })

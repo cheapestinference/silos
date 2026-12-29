@@ -8,9 +8,13 @@ An automation is for work that is scheduled, recurring or fired by a trigger. Ru
 
 - `{"kind":"cron","expr":"<5-field cron>"}`
 - `{"kind":"once","at":"<ISO>"}`
-- `{"kind":"files","glob":"<pattern>"}` (fires on file changes; optional `"folder"` — your own folder when left out)
-- `{"kind":"webhook"}` (optional `"secret"` — when left out Silos makes one and shows it once, as `generatedSecret` in the answer)
-- `{"kind":"conversation","when":"finished"|"needs_you"}`
+- `{"kind":"files","glob":"<pattern>"}` (fires on file changes; optional `"folder"` — your own folder when left out. One run gets every file changed. What changes while a run is live, except what that run is known to have written, goes in one follow-up run; what changes during a follow-up starts nothing and is recorded as a skip — so a run that writes files its own glob matches never loops. Nor do automations that write each other's files — see Loops. What changed while Silos was stopped goes in one run when it starts again)
+- `{"kind":"webhook"}` (optional `"secret"` — when left out Silos makes one and shows it once, as `generatedSecret` in the answer. Fired by `POST ${SILOS_API:-http://127.0.0.1:3210}/api/hooks/<automation id>` with `-H "x-hook-secret: <secret>"`; from inside a run add `-H "Authorization: Bearer $SILOS_AGENT_TOKEN" -H "x-silos-turn: $SILOS_TURN"`, so Silos knows which run called — see Loops)
+- `{"kind":"conversation","when":"finished"|"needs_you"}` (`finished`: each turn that ends, in the chat or in a console Silos runs)
+
+## Loops
+
+What a run causes never fires an automation that led to that run: a file it writes, a webhook it calls saying who it is, a question asked in its conversation. The skip in that automation's history names the run, and the webhook answers 409. A webhook called with only its secret counts as an outside call and always fires, so leave your identity out only when that is what you mean. `cron` and `once` always fire. The daily budget (`maxRunsPerDay`) is the limit for everything else.
 
 ## Options
 

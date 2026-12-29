@@ -24,6 +24,10 @@
 // - Every refusal leaves {at, agentId, host, port, reason} in
 //   <dataDir>/egress/rejected.jsonl (egress-log.ts). Never a path, a query
 //   or a body.
+// - Neither side outlives the other: every pipe is a stream.pipeline, so a
+//   side that breaks ends the other (a response cut upstream is a cut
+//   response, never one that hangs), and a connection that moves nothing for
+//   EGRESS_IDLE_MS is closed — forward and tunnel alike.
 //
 // `open` agents get no proxy env (agent-state.ts). One that calls the proxy
 // anyway with its bearer is let through to any PUBLIC host: open means open
@@ -31,7 +35,7 @@
 // not the agent's policy).
 import http from 'node:http'
 import net from 'node:net'
-import type { Duplex } from 'node:stream'
+import { pipeline, type Duplex } from 'node:stream'
 import { guardedLookup, privateAddressReason, type PrivateReason } from './net-guard.js'
 import type { EgressRejectLog } from './egress-log.js'
 import type { EgressPolicy } from './territory-store.js'
@@ -43,6 +47,10 @@ import { findHarness, harnessOf } from './harnesses/registry.js'
 export function egressProxyPort(apiPort: number): number {
   return apiPort + 1
 }
+
+/** How long a connection may move nothing, either way, before it is closed.
+ *  Above the 10 minutes an engine waits for a silent answer. */
+export const EGRESS_IDLE_MS = 15 * 60_000
 
 /** The documented value both engines accept: loopback by name and by both
  *  literals — the Silos API (SILOS_API) is never reached through the proxy. */
@@ -139,6 +147,8 @@ export interface EgressProxyOptions {
    *  port after a restart): attempts and the pause between them. */
   retries?: number
   retryMs?: number
+  /** default EGRESS_IDLE_MS */
+  idleMs?: number
 }
 
 export interface EgressProxy {
@@ -206,6 +216,8 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
   const privateReason = deps.privateReason ?? privateAddressReason
   const lookup = guardedLookup(privateReason, 'the egress proxy')
   const sockets = new Set<Duplex>()
+  const idleMs = opts.idleMs ?? EGRESS_IDLE_MS
+  const idle = (): Error => Object.assign(new Error('nothing moved for too long'), { code: 'EIDLE' })
 
   const reject = (agentId: string, host: string, port: number, reason: string): void => {
     deps.log?.append({ at: new Date().toISOString(), agentId, host, port, reason })
@@ -239,6 +251,7 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
       reject(agentId, host, port, `resolves to ${err.why ?? 'a private address'} (${err.address ?? '?'})`)
       return { status: 502, text: err.message }
     }
+    if (err.code === 'EIDLE') return { status: 504, text: `${host}:${port} did not answer in time` }
     return { status: 502, text: `${host}:${port} could not be reached` }
   }
 
@@ -301,7 +314,8 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
       headers[k] = v
     }
     headers.host = url.host
-    const up = http.request({ hostname: host, port, method: req.method, path: `${url.pathname}${url.search}`, headers, agent: false, lookup })
+    const up = http.request({ hostname: host, port, method: req.method, path: `${url.pathname}${url.search}`, headers, agent: false, lookup, timeout: idleMs })
+    up.on('timeout', () => up.destroy(idle()))
     up.on('response', (ures) => {
       const out: Record<string, string | string[]> = {}
       const ulisted = new Set(
@@ -315,11 +329,13 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
         out[k] = v
       }
       res.writeHead(ures.statusCode ?? 502, out)
-      ures.pipe(res)
+      pipeline(ures, res, () => {})
     })
     up.on('error', (err: NodeJS.ErrnoException) => {
+      if (res.destroyed) return
+      // an answer already whole is left to reach the client
       if (res.headersSent) {
-        res.destroy()
+        if (!res.writableEnded) res.destroy()
         return
       }
       const f = failed(agentId, host, port, err)
@@ -329,13 +345,19 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
     res.on('close', () => {
       if (!res.writableFinished) up.destroy()
     })
-    req.pipe(up)
+    // the iterator leaves `req` alone when `up` fails: destroying it would take
+    // the client's socket, and the refusal above with it
+    pipeline(req.iterator({ destroyOnReturn: false }), up, () => {})
   })
 
   server.on('connect', (req: http.IncomingMessage, client: Duplex, head: Buffer) => {
     sockets.add(client)
     client.on('close', () => sockets.delete(client))
     client.on('error', () => client.destroy())
+    let connecting = false
+    ;(client as net.Socket).setTimeout(idleMs, () => {
+      if (!connecting) client.destroy()
+    })
     const agentId = proxyIdentity(req.headers['proxy-authorization'], deps.agentOf)
     if (agentId === null) {
       rawReply(client, 407, "the egress proxy needs the agent's identity: Proxy-Authorization Basic agent:<its bearer>", { 'Proxy-Authenticate': CHALLENGE })
@@ -354,15 +376,23 @@ export function startEgressProxy(deps: EgressProxyDeps, opts: EgressProxyOptions
     // the connection's own lookup is the guard: the socket connects to the
     // address guardedLookup checked (a literal skips it — judged above)
     const upstream = net.connect({ host: target.host, port: target.port, lookup })
+    connecting = true
     sockets.add(upstream)
-    upstream.on('close', () => sockets.delete(upstream))
+    upstream.on('close', () => {
+      connecting = false
+      sockets.delete(upstream)
+    })
     let open = false
+    // every byte of the tunnel crosses both sockets: either one idle = both.
+    // Until it opens, the upstream's timer answers the client
+    upstream.setTimeout(idleMs, () => upstream.destroy(idle()))
     upstream.once('connect', () => {
       open = true
+      connecting = false
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length > 0) upstream.write(head)
-      upstream.pipe(client)
-      client.pipe(upstream)
+      pipeline(upstream, client, () => {})
+      pipeline(client, upstream, () => {})
     })
     upstream.on('error', (err: NodeJS.ErrnoException) => {
       if (open) {

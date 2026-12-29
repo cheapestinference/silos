@@ -20,11 +20,11 @@
 // is verified to fall INSIDE the root via realpath (symlinks included). An
 // agent with no folder (master/Anywhere) has no context: callers guard for it.
 import { existsSync, linkSync, lstatSync, readdirSync, statSync, realpathSync, unlinkSync } from 'node:fs'
-import { basename, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { removeContained, writeContained } from './safe-file.js'
-import { classifyFile, FileError, type FileKind } from './file-service.js'
+import { classifyFile, FileError, fileKindAt, type FileKind } from './file-service.js'
 import { registeredHarnesses } from './harnesses/registry.js'
-import { containedDir, ContainmentError } from './contained-dir.js'
+import { containedDir, ContainmentError, FolderGoneError } from './contained-dir.js'
 import { THREAD_ID_RE } from './context-news.js'
 
 export type ContextScope = 'shared' | 'agent' | 'conversation'
@@ -188,6 +188,7 @@ export class ContextService {
       }
       return real
     } catch (err) {
+      if (err instanceof FolderGoneError) throw new FileError(err.message, 409)
       if (err instanceof ContainmentError) throw new FileError(err.message, 400)
       throw err
     }
@@ -262,7 +263,7 @@ export class ContextService {
           scope,
           size: st.size,
           mtime: st.mtimeMs,
-          kind: classifyFile(extname(name)).kind,
+          kind: fileKindAt(p).kind,
         })
       }
     }
@@ -351,13 +352,13 @@ export class ContextService {
     // the name (a link at the name is replaced, never followed) — a dir
     // swapped mid-way refuses instead of writing elsewhere
     try {
-      writeContained(real, name, content, { mode: 0o644 })
+      writeContained(real, name, content, { mode: 0o644, keepMode: true })
     } catch (err) {
       if (err instanceof ContainmentError) throw new FileError(err.message, 400)
       throw err
     }
     const st = lstatSync(into)
-    return { name, rel: name, path: resolve(join(base, name)), folder, scope, size: st.size, mtime: st.mtimeMs, kind: classifyFile(extname(name)).kind }
+    return { name, rel: name, path: resolve(join(base, name)), folder, scope, size: st.size, mtime: st.mtimeMs, kind: classifyFile(name, () => content).kind }
   }
 
   // Deletes a context file (strict containment: the scope's real directory,
@@ -411,7 +412,7 @@ export class ContextService {
       scope: 'agent',
       size: now.size,
       mtime: now.mtimeMs,
-      kind: classifyFile(extname(name)).kind,
+      kind: fileKindAt(dst).kind,
     }
   }
 

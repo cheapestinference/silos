@@ -358,6 +358,84 @@ describe('integrity — retired never shrinks; the live child wins; retired ids 
   })
 })
 
+describe('an id on two tasks of one file — nothing is written on a guess', () => {
+  const key = (id: string): string => `${loc()}/tasks/tasks/${id}`
+  const bytes = (): string => readFileSync(join(proj, 'plans', 'tasks.plan.json'), 'utf8')
+  const refused = { ok: false, code: 409, reason: expect.stringMatching(/plans\/tasks\.plan\.json: id "t8" is on 2 entries \(tasks\[0\], tasks\[1\]\)/) }
+  const verbs = (w: ReturnType<typeof world>): unknown[] => [
+    w.actions.setField('plans', key('t8'), 'status', 'done'),
+    w.actions.appendItem('plans', key('t8'), 'notes', { text: 'hello' }),
+    w.actions.linkAndSet('plans', key('t8'), 'conversations', 'c1', 'status', 'in_progress'),
+    w.actions.appendRelease('plans', key('t8'), 'c1', true),
+    w.actions.taskGesture('plans', key('t8'), 'done', { state: 'pending' }),
+    w.actions.taskGesture('plans', key('t8'), 'drop', { state: 'pending' }),
+    w.actions.taskGesture('plans', key('t8'), 'reopen', {}),
+    w.actions.silosWriteChild('plans', key('t8'), () => ({ write: true }), { by: 'silos', text: 'x' }),
+  ]
+  it('every write by key refuses — read already, or written after the last reading; a file just fixed is not refused', () => {
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', tasks: [task('t8', 'pending')] })
+    const w = world()
+    w.kernel.refresh()
+    // the second t8 lands after the reading: the file at the write decides
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', tasks: [task('t8', 'pending'), task('t8', 'pending', { title: 'another' })] })
+    const before = bytes()
+    expect(w.actions.setField('plans', key('t8'), 'status', 'done')).toMatchObject(refused)
+    w.kernel.refresh()
+    for (const r of verbs(w)) expect(r).toMatchObject(refused)
+    expect(bytes()).toBe(before)
+    // renumbered, not read again yet
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', tasks: [task('t8', 'pending'), task('t9', 'pending', { title: 'another' })] })
+    expect(w.actions.setField('plans', key('t8'), 'status', 'done').ok).toBe(true)
+    expect(read('tasks.plan.json').tasks.map((t: Json) => t.status)).toEqual(['done', 'pending'])
+  })
+  it('the rotation leaves both where they are, and what they name', () => {
+    put('tasks.plan.json', {
+      title: '',
+      rotatedAt: '2026-10',
+      tasks: [task('t8', 'done'), task('t8', 'pending', { dependsOn: ['t2'] }), task('t2', 'done'), task('t3', 'done')],
+    })
+    const w = world()
+    w.kernel.refresh()
+    expect(w.actions.rotateExisting('plans', proj)).toMatchObject({ ok: true, value: [{ rotated: ['t3'] }] })
+    expect(read('tasks.plan.json').tasks.map((t: Json) => t.id)).toEqual(['t8', 't8', 't2'])
+  })
+  it('an archive that has the id twice is never written over: the rotation waits, both files as they were', () => {
+    const arch = {
+      title: 'acme — closed 2026-10',
+      rotatedFrom: 'tasks',
+      tasks: [task('t8', 'done', { title: 'one' }), task('t8', 'done', { title: 'another' })],
+    }
+    put('closed/tasks-2026-10.plan.json', arch)
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-10', tasks: [task('t8', 'done')] })
+    const w = world()
+    w.kernel.refresh()
+    const before = bytes()
+    w.actions.rotateExisting('plans', proj)
+    expect(read('closed/tasks-2026-10.plan.json')).toEqual(arch)
+    expect(bytes()).toBe(before)
+  })
+  it('a born id is judged on the file at the write: one landed since the reading, one only an archive still knows', () => {
+    put('closed/tasks-2026-10.plan.json', { title: 'acme — closed 2026-10', tasks: [task('t6', 'done')] })
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', tasks: [task('t1', 'pending')] })
+    const w = world()
+    w.kernel.refresh()
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', tasks: [task('t1', 'pending'), task('t2', 'later')] })
+    const add = (id: string) => w.actions.appendItem('plans', `${loc()}/tasks`, 'tasks', { id, title: 'new', owner: 'writer' })
+    for (const id of ['t2', 't6']) expect(add(id)).toMatchObject({ ok: false, code: 409, reason: expect.stringContaining('t7 is free') })
+    expect(w.actions.newTask('plans', `${loc()}/tasks`, { title: 'new', owner: 'writer' })).toMatchObject({ ok: true, value: { id: 't7' } })
+    expect(read('tasks.plan.json').tasks.map((t: Json) => t.id)).toEqual(['t1', 't2', 't7'])
+  })
+  it("a named plan does not count the list's archives; an id live and retired is the live one", () => {
+    put('closed/tasks-2026-10.plan.json', { title: 'acme — closed 2026-10', tasks: [task('t6', 'done')] })
+    put('ship.plan.json', { title: 'Ship', tasks: [task('t1', 'pending')] })
+    put('tasks.plan.json', { title: '', rotatedAt: '2026-11', retired: ['t6'], tasks: [task('t6', 'pending')] })
+    const w = world()
+    w.kernel.refresh()
+    expect(w.actions.newTask('plans', `${loc()}/ship`, { title: 'new', owner: 'writer' })).toMatchObject({ ok: true, value: { id: 't2' } })
+    expect(w.actions.setField('plans', key('t6'), 'status', 'done').ok).toBe(true)
+  })
+})
+
 describe('release with dispose', () => {
   const S1 = 'aaaaaaaa-0001'
   const S2 = 'bbbbbbbb-0002'

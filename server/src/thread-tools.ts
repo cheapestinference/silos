@@ -36,6 +36,7 @@ export function makeAbsorbRotations(o: {
   terminals: Pick<TerminalService, 'rotationsDir'>
   index: Pick<SessionIndex, 'allSessions' | 'isReady'>
   announce: AnnounceBox
+  onCleared?: (folder: string, id: string) => void
 }): () => void {
   return () => {
     const { lineage, terminals, index } = o
@@ -46,6 +47,17 @@ export function makeAbsorbRotations(o: {
       (key) => index.allSessions().find((m) => `${m.folder}/${m.id}` === key)?.mtime ?? null,
       index.isReady(),
     )
+    // the conversation each /clear left behind (a stored resend of its goes)
+    for (const key of keys) {
+      const parent = lineage.parentOf(key)
+      if (parent === null) continue
+      const slash = parent.lastIndexOf('/')
+      try {
+        o.onCleared?.(parent.slice(0, slash), parent.slice(slash + 1))
+      } catch (err) {
+        console.warn('thread-tools: a cleared conversation was not settled —', err instanceof Error ? err.message : err)
+      }
+    }
     if (keys.length > 0) o.announce.send(keys)
   }
 }

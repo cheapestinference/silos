@@ -22,7 +22,7 @@ test.afterAll(async () => {
 })
 
 async function openConversation(page: Page): Promise<void> {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByText('Silos').first()).toBeVisible()
   await page
     .getByRole('button', { name: agentRow('API') })

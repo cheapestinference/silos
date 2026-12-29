@@ -109,11 +109,11 @@ export function CheckHead({ check, agentName }: { check: LoadsCheckState; agentN
                 onClick={() => check.run(t)}
                 aria-busy={runningHere}
                 title={`Starts Claude in this folder on ${loginName(t)}${agentName ? ` as ${agentName}’s conversations start — with its own switches` : ''} with no prompt, reads every server once, then closes it`}
-                className={`flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[11.5px] transition-colors ${runningHere ? 'border-terracotta/60 text-terracotta' : 'border-line text-ink hover:border-terracotta hover:text-terracotta disabled:text-ink-3 disabled:hover:border-line'}`}
+                className={`flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[11.5px] transition-colors ${runningHere ? 'border-terracotta/60 text-terracotta-strong' : 'border-line text-ink hover:border-terracotta hover:text-terracotta-strong disabled:text-ink-3 disabled:hover:border-line'}`}
               >
                 <RefreshCw size={11} aria-hidden="true" className={`shrink-0 ${runningHere ? 'animate-spin motion-reduce:animate-none' : ''}`} />
                 <span className="shrink-0">{runningHere ? 'Checking' : 'Check now'}</span>
-                <span className={`truncate ${runningHere ? 'text-terracotta/80' : 'text-ink-3'}`}>· {loginName(t)}</span>
+                <span className={`truncate ${runningHere ? 'text-terracotta-strong' : 'text-ink-3'}`}>· {loginName(t)}</span>
               </button>
               {t.cost ? (
                 <span className="ml-auto min-w-0 truncate text-right text-[10.5px] text-ink-3" title={t.cost}>
@@ -124,7 +124,8 @@ export function CheckHead({ check, agentName }: { check: LoadsCheckState; agentN
             <p className="mt-1 min-w-0 pl-1 text-[11px] leading-snug" role="status" aria-live="polite">
               {runningHere ? (
                 <span className="text-ink-2">
-                  <span className="font-mono tabular-nums text-terracotta">{check.running!.seconds} s</span> · {runningWords(check.running!.seconds, false)}
+                  <span className="font-mono tabular-nums text-terracotta-strong">{check.running!.seconds} s</span> ·{' '}
+                  {runningWords(check.running!.seconds, false)}
                 </span>
               ) : err ? (
                 <span className="text-[var(--health-red)]">{err}</span>
@@ -181,7 +182,7 @@ export function SendsLine({ check, target: t }: { check: LoadsCheckState; target
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-4 pb-1 pl-[34px] text-[11.5px] leading-snug" data-testid="sends-line">
         {runningHere ? (
           <span className="text-ink-2" role="status" aria-live="polite">
-            <span className="font-mono tabular-nums text-terracotta">{check.running!.seconds} s</span> · {runningWords(check.running!.seconds, true)}
+            <span className="font-mono tabular-nums text-terracotta-strong">{check.running!.seconds} s</span> · {runningWords(check.running!.seconds, true)}
           </span>
         ) : err ? (
           <span className="text-[var(--health-red)]">{err}</span>
@@ -201,7 +202,7 @@ export function SendsLine({ check, target: t }: { check: LoadsCheckState; target
             disabled={check.running !== null}
             onClick={() => check.run(t, true)}
             title={`Starts Claude on ${loginName(t)} without this project’s local settings, lists what the account sends, then closes it — nothing is written to the folder`}
-            className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta disabled:text-ink-3"
+            className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong disabled:text-ink-3"
           >
             {list ? 'See again ›' : 'See what it sends ›'}
           </button>

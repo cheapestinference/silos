@@ -1,4 +1,5 @@
 // fills the harness registry (harnesses/registry.ts) before anything reads it
+import { TurnChanges } from './turn-changes.js'
 import { setNoteOutside } from './silos/views.js'
 import { setSiloActivity } from './briefing-fragments.js'
 import { CreationsStore } from './creations.js'
@@ -10,21 +11,24 @@ import { folderOfTaskKey } from './routes/limits.js'
 import { PlansOrigins, noteReadOutside } from './plans-origins.js'
 import { PlansProvenance, plansSnapshotOf, writesFile } from './plans-provenance.js'
 import { AutomationTemplates } from './automation-templates.js'
-import './harnesses/index.js'
+import { addedEngines as addedEnginesDoor, registerAddedEngines } from './harnesses/index.js'
 import { SkillCopyFollower } from './skill-install.js'
 import { heldSkills } from './skill-states.js'
 import { ownMcpServerNames, withRoleSkills } from './role-plugin.js'
-import { basename, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { PLUGIN_HOOKS_DIR } from './repo-paths.js'
 import { defaultConfig, ensureData } from './config.js'
 import { initServerLog } from './server-log.js'
 import { acquireInstanceLock } from './instance-lock.js'
 import { openBrowser } from './open-browser.js'
 import { scrubDevRunEnv, scrubInheritedEngineEnv } from './inherited-env.js'
 import { scrubOwnerCredentials } from './env.js'
+import { DECLARED_APPS_ENV, addDeclaredApps, declaredApps } from './silos/declared-apps.js'
 import { loadMuted } from './muted.js'
 import { ensurePtyHelpersExecutable, helperFix } from './pty-helper.js'
 import { resolveEphemeralPrefixes } from './ephemeral.js'
-import { watch } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, watch } from 'node:fs'
 import { AgentRegistry, mungePath } from './agent-registry.js'
 import { fallbackHarness, findHarness, harnessById, harnessForId, harnessOf } from './harnesses/registry.js'
 import { completeEnginePath } from './engine-path.js'
@@ -37,6 +41,7 @@ import { SessionOwners } from './session-owner.js'
 import { makeThreadIdOf, taskThreads, type TaskThreads } from './task-threads.js'
 import { continuableOf, makeAbsorbRotations, makeThreadRootKey, type AnnounceBox } from './thread-tools.js'
 import { makeTranscriptOnly, type TranscriptOnly } from './transcript-only.js'
+import { ConsoleMoves } from './console-moves.js'
 import { bindNativeOnTasks, nativeBindPass } from './task-native-bind.js'
 import { BirthsStore } from './births-store.js'
 import { AsksStore } from './asks-store.js'
@@ -52,8 +57,9 @@ import { ContextService } from './context-service.js'
 import { TerminalService } from './terminal-service.js'
 import { AutomationsStore } from './automations-store.js'
 import { SessionOriginsStore } from './session-origins.js'
-import { ProvidersStore } from './providers-store.js'
+import { ProvidersStore, type ResolvedProvider } from './providers-store.js'
 import { GatewayModelsRefresher } from './gateway-models.js'
+import { ListPricesStore } from './list-prices.js'
 import { TuiPinFollower } from './pin-follower.js'
 import { VaultStore, type VaultCredential, type VaultEntry } from './vault-store.js'
 import { AgentStateStore } from './agent-state.js'
@@ -101,7 +107,7 @@ import { TransitionJournal } from './silos/journal.js'
 import { OverlayStore } from './silos/overlay.js'
 import { createSiloValidate } from './silos/validator.js'
 import { bearerLocations, bearerMayReadLocation } from './silos/bearer-scope.js'
-import { knows, mayName, ofLocation, ofProject, ownerOutside, servable } from './project-scope.js'
+import { answerServable, knows, mayName, ofLocation, ofProject, ownerOutside, servable } from './project-scope.js'
 import { SiloSurfaces } from './silos/surfaces.js'
 import { SiloOperatorStore } from './silos/operator.js'
 import { SiloInstaller } from './silos/installer.js'
@@ -110,10 +116,11 @@ import { boundProducers, producerBriefFor } from './silos/producer-brief.js'
 import { conductFor, turnConduct } from './conduct/resolve.js'
 import { SiloActions, SiloAcks, SiloEvents, SiloProposals } from './silos/actions.js'
 import { houseLocations } from './silos/files-source.js'
+import { mainCheckoutOf } from './execution-plan-join.js'
 import { BACKGROUND_BUSY, CONVERSATION_BUSY_MS, backgroundBusy, conversationLive, wakesOfControl } from './conversation-live.js'
 import { endPass, perPass } from './pass.js'
 import { AccountsService } from './harnesses/claude-code/accounts.js'
-import { ClaudeIdentityReader } from './harnesses/claude-code/auth-status.js'
+import { claudeIdentities } from './harnesses/claude-code/auth-status.js'
 import { AccountLoadService } from './harnesses/claude-code/account-load.js'
 import { PlanUsageService } from './harnesses/claude-code/plan-usage.js'
 import { Resident } from './resident.js'
@@ -130,8 +137,9 @@ import { PushSubscriptionsStore, WebPushDoorbell, loadOrCreateVapidKeys } from '
 import { RESIDENT_TICK_MS, limitedWindow } from './inbox.js'
 import { ExecutionStore, ledgerPathsOf } from './execution-store.js'
 import type { SessionMeta } from './types.js'
-import { PendingResumesStore } from './pending-resumes-store.js'
+import { PendingResumesStore, withdrawPendingOnLeave } from './pending-resumes-store.js'
 import { ModelCatalog } from './model-catalog.js'
+import { shippedOptionalManifests } from './silos/catalog.js'
 import { startKnowsWatcher } from './knows-watcher.js'
 import { PLANS_SILO } from './plans-floor.js'
 import { ClosedPlans } from './plans-closed.js'
@@ -154,8 +162,15 @@ import { setShellProof, shellAlive } from './work-live.js'
 import { CONSOLE_BUSY, CONSOLE_UNSURE, TaskModeEngine, TASK_MODE_SILO } from './task-mode/engine.js'
 import { OwnerNoteLedger } from './task-mode/owner-notes.js'
 import { SILOS_AUTHOR } from './system-author.js'
+import { accountLogins, appEngine } from './apps/engines.js'
+import { projectFolders } from './apps/projects.js'
+import { InstanceRecords } from './apps/instances.js'
+import { railwayTarget } from './apps/railway.js'
+import type { KernelRecordSource } from './silos/kernel-kinds.js'
+import { linuxMachine } from './apps/machine.js'
 import { SilosIdClient, silosIdSettingsFromEnv } from './silos-id.js'
 import { OwnerStore, allowedEmails } from './owner-store.js'
+import { PeopleStore } from './people-store.js'
 import { InstanceUsage, silosVersion, telemetryOn } from './instance-usage.js'
 import { readServerEnv, serverEnvWarning, serverSettings } from './server-env.js'
 import { SessionTokenStore } from './session-tokens.js'
@@ -163,14 +178,16 @@ import { buildServer } from './server.js'
 import { silosApiUrl } from './agent-env.js'
 import { PeerRegistry } from './harnesses/claude-code/peer-registry.js'
 import { sdkQueryFn, sdkSettingsIn } from './harnesses/claude-code/sdk.js'
-import { purgeTrash, TRASH_PURGE_INTERVAL_MS } from './trash-purge.js'
+import { purgeTrash, trashLeftovers, TRASH_PURGE_INTERVAL_MS } from './trash-purge.js'
 import { MachineSampler } from './machine-sampler.js'
 import { LoopStalls, startLoopStallMonitor } from './loop-stalls.js'
 import { Seals, SEAL_TICK_MS, READS_EVERY_TICKS, validateAgentsJson, degradeAgentsJson } from './seals.js'
 import { claudeManagedSettingsDir } from './plugin-enablement.js'
 import { registeredHarnesses } from './harnesses/registry.js'
 import { askTasksOf, bindingAsksOf, resolveBindingWaits, type AskTask, type BindingAsk } from './binding-asks.js'
-import { UpdateCheck } from './update-check.js'
+import { UpdateCheck, detectInstallKind, installedVersion } from './update-check.js'
+import { SelfUpdate, autoRefusal, underService } from './self-update.js'
+import { thisSilosOrigin } from './silos-origin.js'
 
 const cfg = defaultConfig()
 // the server's real address: SILOS_API in every agent process (agent-env.ts)
@@ -244,6 +261,10 @@ const token = seals.bootOwnerToken(ensured.token, { fromEnv: tokenFromEnv })
 // chat turn, command run, shell, a tmux server born later) inherits the
 // owner's key (env.ts OWNER_CREDENTIAL_ENV)
 scrubOwnerCredentials()
+// SILOS_APPS, the deploy's declaration (silos/declared-apps.ts): read once,
+// and no process started from here inherits it
+const declaredAppsValue = process.env[DECLARED_APPS_ENV]
+delete process.env[DECLARED_APPS_ENV]
 // the shell that started Silos never chooses what its engines run on —
 // before anything is spawned (inherited-env.ts)
 const inheritedEngineVars = scrubInheritedEngineEnv()
@@ -327,6 +348,13 @@ const asks = new AsksStore(agentState, { dataDir: cfg.dataDir })
 // the start phases used below. SILOS_NO_MODEL_CATALOG=1 turns off the model
 // sources (same pattern/use as SILOS_NO_AUTOTITLES: only for harnesses that
 // must never spawn the CLI — npm run e2e sets it and seeds model-catalog.json).
+// the engines the operator added (the registration list's data entries):
+// registered before the engines boot, each under its own id
+{
+  const added = registerAddedEngines(cfg.dataDir)
+  if (added.registered.length > 0) console.log(`engines added: ${added.registered.join(', ')}`)
+  for (const line of added.skipped) console.warn(`engines added: ${line}`)
+}
 const booted = bootHarnesses({
   dataDir: cfg.dataDir,
   home: cfg.home,
@@ -338,6 +366,12 @@ const booted = bootHarnesses({
   muted,
   ephemeral,
   modelCatalog: process.env.SILOS_NO_MODEL_CATALOG !== '1',
+  // read on every model fetch, never at boot: the store is made just below
+  providers: () =>
+    providers.list().flatMap((p) => {
+      const r = providers.resolve(p.id)
+      return r ? [r] : []
+    }),
   log: (line) => console.log(line),
 })
 // a runtime may load a module lazily (Claude Code: its transcript watcher);
@@ -354,7 +388,19 @@ const prefs = new PrefsStore(cfg.dataDir)
 // resolve the env per agent on every turn (turn boundary, see fallback.ts).
 const providers = new ProvidersStore(cfg.dataDir)
 // a gateway's models are live data: re-read from each gateway at boot and on a timer
-const gatewayModels = new GatewayModelsRefresher({ providers, log: (line) => console.log(line) })
+const gatewayModels = new GatewayModelsRefresher({
+  providers,
+  log: (line) => console.log(line),
+  onChange: () => {
+    try {
+      instanceRecords.refreshChoices()
+    } catch {
+      /* the next start writes them */
+    }
+  },
+})
+// what a model costs by the token, for usage a plan left at $0 (display only)
+const listPrices = new ListPricesStore(cfg.dataDir, { log: (line) => console.log(line) })
 providers.load()
 // The Vault: env credentials for agent processes (vault.json 0600).
 const vault = new VaultStore(join(cfg.dataDir, 'vault.json'))
@@ -456,7 +502,7 @@ const taskNowOf = (key: string): TaskNow | null => {
 }
 // Each engine's versions + the Settings update buttons (harness.ts), from its
 // runtime's own options.
-const harness = new HarnessService({ engines: booted.versionOptions(), completePath })
+const harness = new HarnessService({ engines: booted.versionOptions(), completePath, switchFile: join(cfg.dataDir, 'engine-switches.json') })
 // Claude-named features (accounts, account load, titler, peers, accountPath,
 // backupsDir, the skills catalog, the SDK query
 // function) and the TUI pin follower stay here as they are — docs/harnesses.md
@@ -468,7 +514,7 @@ const harness = new HarnessService({ engines: booted.versionOptions(), completeP
 const accounts = new AccountsService({
   dataDir: cfg.dataDir,
   defaultConfigDir: join(cfg.home, '.claude'),
-  identity: new ClaudeIdentityReader({ home: cfg.home }),
+  identity: claudeIdentities(cfg.home),
 })
 // Extra accounts follow the machine's settings (accounts.ts FOLLOWED_*):
 // applied at boot and again whenever ~/.claude/settings.json or the
@@ -610,11 +656,15 @@ const conversationFactsOf: ConversationLookup = (ids) => {
       continue
     }
     // a /clear rotated it: the conversation is its thread's tip now
-    const { tip, ids: thread } = conversationThread(meta, { metas, lineage, ancestry: owners.ancestry })
+    const { tip, ids: thread } = conversationThread(meta, { metaById: (id) => byId.get(id), lineage, ancestry: owners.ancestry })
     // the last tmux listing (no fork here: a stale one is refreshed in the background)
     consoles ??= new Set(terminals.knownConsoleKeys() ?? [])
     const live = consoles
-    const running = thread.some((t) => chat.isSessionActive(t) || live.has(t)) || terminals.holdersOf(tip.id).length > 0
+    const running =
+      thread.some((t) => {
+        const key = terminals.consoleKeyOf(t)
+        return chat.isSessionActive(t) || (key !== null && live.has(key))
+      }) || terminals.holdersOf(tip.id).length > 0
     out.set(id, { session: tip.id, folder: tip.folder, agent: owners.agentIdOf(tip), title: sessionTitleOf(tip.id)?.title ?? null, running })
   }
   return out
@@ -656,7 +706,7 @@ const processRecords = new ProcessRecords({
 const shellProofs = shellProof({
   threadOf: (sessionId) => {
     const meta = index.metaById(sessionId)
-    return meta ? conversationThread(meta, { metas: index.allSessions(), lineage, ancestry: owners.ancestry }).ids : []
+    return meta ? conversationThread(meta, { metaById: (id) => index.metaById(id), lineage, ancestry: owners.ancestry }).ids : []
   },
   awaitsShell: (sessionId) => index.metaById(sessionId)?.shellSince !== undefined,
   processes: processRecords,
@@ -720,7 +770,105 @@ const worktreeRecords = new WorktreeRecords({
     }
   },
 })
-const kernelKinds = (kind: string): TaskModeStore | ExecutionsSource | ProcessRecords | WorktreeRecords | null =>
+// The kernel kind `instance` (apps/instances.ts): the apps a silo has the
+// kernel install and keep alive — one record per app and declared target,
+// published at approval (`absent`), started only by the owner's
+// start-instance, supervised every 30 s, taken back after a restart by pid
+// and start time. Two targets: `this-machine` (apps/machine.ts — its
+// runtimes, installs and data under <dataDir>/apps) and `railway`
+// (apps/railway.ts — a service and a volume on Railway). A secret is
+// read by name from the Vault entries the owner keeps for the whole install
+// (global, the owner's own — never an agent's or a folder's, never a signed
+// one). SILOS_NO_APPS_SUPERVISION=1 keeps the store and supervises nothing.
+// SILOS_APPS_REGISTRY: another npm registry asked and installed from (a
+// mirror, or a local one for a test bench) — the public one otherwise
+const appsMachine = linuxMachine({
+  runtimesDir: join(cfg.dataDir, 'apps', 'runtimes'),
+  cacheDir: join(cfg.dataDir, 'apps', 'npm-cache'),
+  ...(process.env.HOME ? { home: process.env.HOME } : {}),
+  ...(process.env.SILOS_APPS_REGISTRY ? { registry: process.env.SILOS_APPS_REGISTRY } : {}),
+})
+// the accounts and providers the operator holds, as a launch resolves them
+const heldProviders = (): ResolvedProvider[] =>
+  providers.knownIds().flatMap((p) => {
+    const r = providers.resolve(p)
+    return r ? [r] : []
+  })
+const instanceRecords = new InstanceRecords({
+  file: InstanceRecords.fileIn(join(cfg.dataDir, 'silos')),
+  appsDir: join(cfg.dataDir, 'apps'),
+  trashDir: join(cfg.dataDir, 'trash'),
+  hosts: { 'this-machine': appsMachine },
+  // railway: Railway's GraphQL API with RAILWAY_TOKEN from the Vault (apps/railway.ts);
+  // SILOS_RAILWAY_API points it at another endpoint (a test bench's fake one)
+  targets: {
+    railway: railwayTarget({
+      newest: (pkg, line) => appsMachine.newest(pkg, line),
+      ...(process.env.SILOS_RAILWAY_API ? { api: process.env.SILOS_RAILWAY_API } : {}),
+    }),
+  },
+  // the switch lives in the operator's store, beside the silo's other choices
+  switches: {
+    get: (silo, id) => siloOperator.instanceSwitch(silo, id),
+    set: (silo, id, mode) => {
+      siloOperator.setInstanceSwitch(silo, id, mode)
+    },
+  },
+  // upstreams asked at most once a day, anonymously — never with SILOS_NO_UPDATE_CHECK (update-check.ts)
+  upstreamCheck: !(process.env.SILOS_NO_UPDATE_CHECK === '1' || process.env.SILOS_NO_UPDATE_CHECK === 'true'),
+  appsOf: (silo) => {
+    const e = siloRegistry.get(silo)
+    if (!e || e.status.state !== 'active' || !e.manifest) return null
+    const spec = e.manifest.spec as { apps?: unknown } | undefined
+    return Array.isArray(spec?.apps) ? spec.apps.filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null) : []
+  },
+  uninstalled: (silo) => siloOperator.get(silo)?.decision === 'uninstalled',
+  secret: (name) =>
+    vault
+      .list()
+      .filter((x) => x.name === name && x.scope.type === 'global' && x.createdBy === undefined && x.binding === undefined)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.value ?? null,
+  providers: () =>
+    providers.list().flatMap((p) => {
+      const r = providers.resolve(p.id)
+      return r ? [r] : []
+    }),
+  projects: () => projectFolders(registry.list(), { main: mainCheckoutOf, never: [cfg.home, cfg.dataDir] }),
+  engine: (id) => appEngine(id, heldProviders(), cfg.home),
+  logins: (id) => accountLogins(id, heldProviders(), cfg.home),
+  gitConfig: () => {
+    const f = join(process.env.HOME ?? '', '.gitconfig')
+    return existsSync(f) ? f : null
+  },
+  keepers: (silo) => boundProducersOf(silo) ?? [],
+  tell: (to, text) => {
+    messages.send({ from: SILOS_AUTHOR, to, text })
+  },
+  forbidden: () => [...siloLocations.projects(), ...registry.list(true).flatMap((a) => territoriesOf(a))],
+  baseEnv: { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, TZ: process.env.TZ },
+  // an app with a door is health-checked the way the door asks it: told the
+  // request came to Silos' own loopback address
+  doorHost: () => `127.0.0.1:${cfg.port}`,
+  onChange: (silo) => {
+    try {
+      siloKernel.refresh(silo)
+    } catch {
+      /* read at the kernel's next pass */
+    }
+  },
+  onSaid: () => {
+    broadcastBox.send({ ev: 'silos' })
+  },
+})
+// a project that comes or goes reaches the apps that run (the step `projects`)
+registry.onChange(() => {
+  try {
+    instanceRecords.refreshProjects()
+  } catch {
+    /* the next pass lays them */
+  }
+})
+const kernelKinds = (kind: string, silo?: string): KernelRecordSource | null =>
   kind === 'task-wake'
     ? taskModeStore
     : kind === 'execution'
@@ -729,7 +877,9 @@ const kernelKinds = (kind: string): TaskModeStore | ExecutionsSource | ProcessRe
         ? processRecords
         : kind === 'worktree'
           ? worktreeRecords
-          : null
+          : kind === 'instance' && silo !== undefined
+            ? instanceRecords.forSilo(silo)
+            : null
 const siloReader = new SiloReader(siloLocations, kernelKinds)
 const isAgentId = (v: string): boolean => registry.list(true).some((a) => a.id === v)
 // an agent IN PLAY (listed, not archived): who works a silo's rows — routing,
@@ -848,6 +998,7 @@ const siloInstaller = new SiloInstaller({
   messages,
   credentialNames: vaultCredentialsOf,
   kernelKinds, // the owner's dry-run of a kernel source reads what the kernel holds
+  apps: instanceRecords, // approval publishes a silo's instances (absent); uninstall retires them
   producersOf: boundProducersOf, // who a silo's conduct reaches (Task mode's derived)
   agents: () => registry.list().map((a) => a.id),
 })
@@ -1005,8 +1156,8 @@ function taskFlowsNow(now: number): TaskFlowFact[] {
 }
 // (A1.7) the closed plans (plans/closed/) that still hold
 // open tasks — read through the Plans silo's own rules (plans-closed.ts,
-// parsed once per file mtime), only for the inbox's one routine row: never a
-// list, never a wake
+// parsed once per change), only for the inbox's rows (open tasks left in
+// them, an id on two tasks, a file that can't be read): never a list, never a wake
 const closedPlansReader = new ClosedPlans({
   siloId: PLANS_SILO,
   manifest: () => {
@@ -1029,11 +1180,19 @@ function closedPlansNow(): Array<{ key: string; title: string; folder: string | 
       .length,
   }))
 }
+// the apps the deploy declares (SILOS_APPS): asked BEFORE anything is
+// installed, when a first start still looks like one (nobody decided on any
+// silo); added after the listen
+const declared = declaredApps({ dataDir: cfg.dataDir, value: declaredAppsValue, fresh: siloOperator.list().length === 0 })
+if (declared.note) console.warn(`warning: ${declared.note}`)
 // the silos that come WITH Silos (silos/native.ts, served 'builtin'): installed
 // by the platform now, born active, said as an event — unless the owner ever
 // decided on that id (an uninstall is respected at every boot). Support
 // and plans are builtin; the table flips a dimension only with its kernelectomy.
 for (const b of siloInstaller.installBuiltins()) if (b.outcome !== 'kept') console.log(`silos: builtin ${b.id} ${b.outcome} — ${b.says}`)
+// a silo the owner installed from the catalog is OFFERED the newer version
+// Silos ships (never applied: it waits for the owner like any update)
+for (const b of siloInstaller.offerOptionalUpdates(shippedOptionalManifests())) console.log(`silos: shipped ${b.id} ${b.outcome} — ${b.says}`)
 // POST /api/silos/validate: the eleven checks + the text preview (owner-only).
 // The producer role is a word of the manifest, never an agent id: the
 // approval dialog binds it to agents and checks their bearers there.
@@ -1105,6 +1264,18 @@ index.on('session', (m: SessionMeta) => {
     /* best effort */
   }
 })
+// what each turn changed in its folder: a snapshot as the turn opens and as
+// it closes (turn-changes.ts); old ones are dropped once a day
+const turnChanges = new TurnChanges(join(cfg.dataDir, 'turn-changes'))
+index.on('session', (m: SessionMeta) => {
+  void turnChanges.onSession(m).catch(() => undefined)
+})
+index.on('removed', (_folder: string, id: string) => {
+  void turnChanges.forget(id).catch(() => undefined)
+})
+setInterval(() => {
+  void turnChanges.sweep().catch(() => undefined)
+}, 24 * 3600_000).unref()
 index.on('session', (m: SessionMeta) => {
   try {
     // no ledger named: nothing to copy (the detail route still serves a saved copy)
@@ -1136,9 +1307,11 @@ const liveTurns = new LiveTurns({ file: join(cfg.dataDir, 'live-turns.json'), on
 // the chat engines and the messages route. What reaches a recipient is what
 // is SERVABLE to it (project-scope.ts): a message from an agent it does not
 // know stays unread and unserved, and the owner sees it in the unread row
-const servedMessages: Pick<typeof messages, 'list' | 'markRead'> = {
+const servedMessages: Pick<typeof messages, 'list' | 'markRead' | 'answersFor' | 'markAnswersSeen'> = {
   list: (agentId, state) => messages.list(agentId, state).filter((m) => servable(agentId, m.from, registry.list(true))),
   markRead: (agentId, ids) => messages.markRead(agentId, ids),
+  answersFor: (agentId) => messages.answersFor(agentId).filter((a) => answerServable(agentId, a, registry.list(true))),
+  markAnswersSeen: (agentId, keys) => messages.markAnswersSeen(agentId, keys),
 }
 const messageReads = new MessageReads(servedMessages, liveTurns, (agentId) => taskAsksBox.v?.asksTo(agentId) ?? [])
 // Usage: the windows each turn and console opens
@@ -1177,6 +1350,7 @@ const usage = new UsageService({
   // «Silos itself» and a loose record whose conversation named no provider
   // are billed to the machine's default (a plan: no dollars)
   defaultProvider: () => providers.resolve(undefined),
+  consoleSession: (key) => terminals.boundSessionOf(key),
   planReading: (account) => {
     const u = planUsage.peek(account)
     if (!u) {
@@ -1364,13 +1538,14 @@ const terminals = new TerminalService(registry, index, undefined, undefined, {
   // PeerRegistry — the e2e harness read the machine's real ones
   sessionsDir: join(cfg.home, '.claude', 'sessions'),
   rotationsDir: join(cfg.dataDir, 'console-rotations'),
+  inboxHook: join(PLUGIN_HOOKS_DIR, 'prompt-inbox.sh'),
   appendDir: join(cfg.dataDir, 'console-append'),
   // Silos-owned records of engine consoles (agent, port, password, bound
   // id) — what a restart rebuilds the console maps from (registrar rehydrate)
   consolesDir: join(cfg.dataDir, 'consoles'),
   liveTurns,
   // Usage's console windows: open while the tmux lives; the provider
-  // is the console's own cascade (ChatService.consoleProviderFor)
+  // is the console's own cascade (ChatService.consoleProviderOf)
   // the update gates the seal's marketplace judge reads (Harness.marketplaceGateEnv)
   consoleEnvNames: () => registeredHarnesses().flatMap((h) => h.marketplaceGateEnv ?? []),
   consoleLife: {
@@ -1380,23 +1555,25 @@ const terminals = new TerminalService(registry, index, undefined, undefined, {
         agentId: c.agentId,
         folder: mungePath(c.cwd),
         sessionId: c.sessionId,
-        provider: chat.consoleProviderFor(c.agentId, c.cwd, c.sessionId, c.providerPick),
+        provider: chat.consoleProviderOf(c.agentId, c.cwd, c.sessionId, c.providerPick),
       }),
-    gone: (key) => usage.consoleClosed(key),
+    gone: (key) => {
+      void usage.consoleClosed(key)
+    },
     // a live console without a window (launched before the register, or
     // the window lost) gets one now, under the agent Silos knows it by: the
     // one it launched it for, the one its token was minted for, else the
     // conversation's owner — never a console whose conversation it can't see
     alive: (keys) =>
       usage.consolesAlive(keys, (key) => {
-        const sid = terminals.nativeIdOf(key) ?? key
+        const sid = terminals.boundSessionOf(key) ?? key
         const meta = index.allSessions().find((m) => m.id === sid)
         if (!meta) return null
         const agentId = terminals.consoleAgent(key) ?? liveTurns.consoleAgentOf(key) ?? owners.agentIdOf(meta)
         const agent = registry.get(agentId)
         if (!agent) return null
         const cwd = meta.cwd ?? agent.folder
-        return { agentId, folder: meta.folder, sessionId: sid, provider: cwd ? chat.consoleProviderFor(agentId, cwd, sid) : null }
+        return { agentId, folder: meta.folder, sessionId: sid, provider: cwd ? chat.consoleProviderOf(agentId, cwd, sid) : null }
       }),
   },
   // …and spares one whose conversation awaits a background command that runs
@@ -1440,6 +1617,52 @@ const runTrashPurge = (): void => {
 await trashDoor.boot().catch((err: unknown) => console.warn('trash door: boot reconciliation failed —', err instanceof Error ? err.message : err))
 runTrashPurge()
 setInterval(runTrashPurge, TRASH_PURGE_INTERVAL_MS).unref()
+
+// Silos' own upgrade switch (self-update.ts): manual by default; auto only
+// for an npm global install running as the service, through the documented
+// `silos update` (and back to the old version when it fails), detached so
+// it outlives the restart it causes. Its output: logs/self-update.log.
+const updateCheck = new UpdateCheck()
+const selfLog = join(cfg.dataDir, 'logs', 'self-update.log')
+const selfUpdate = new SelfUpdate({
+  file: join(cfg.dataDir, 'self-update.json'),
+  installed: installedVersion(),
+  status: (now) => updateCheck.status(now),
+  refusal: () => {
+    let cgroup: string | null = null
+    try {
+      cgroup = readFileSync('/proc/self/cgroup', 'utf8')
+    } catch {
+      /* not linux */
+    }
+    return autoRefusal({ kind: detectInstallKind(), origin: thisSilosOrigin(), service: underService(process.platform, process.env, cgroup) })
+  },
+  start: (from, to) => {
+    const bin = join(import.meta.dirname, '..', '..', 'bin', 'silos.mjs')
+    mkdirSync(dirname(selfLog), { recursive: true, mode: 0o700 })
+    const out = openSync(selfLog, 'a', 0o600)
+    // versions are x.y.z from the registry (updatePlan refuses anything else)
+    const child = spawn('sh', ['-c', '"$0" "$1" update --version "$2" || "$0" "$1" update --version "$3"', process.execPath, bin, to, from], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: process.env,
+    })
+    child.on('error', (err) => console.warn('self-update could not start —', err.message))
+    child.unref()
+    closeSync(out)
+    console.log(`silos: updating itself ${from} → ${to} (auto) — ${selfLog}`)
+  },
+  logShown: selfLog,
+})
+selfUpdate.boot()
+if (!process.env.SILOS_NO_UPDATE_CHECK)
+  setInterval(() => {
+    try {
+      selfUpdate.tick()
+    } catch (err) {
+      console.warn('self-update failed —', err instanceof Error ? err.message : err)
+    }
+  }, 60 * 60_000).unref()
 
 // Automations resident — lives outside buildServer (it needs the real
 // cfg.root/cfg.dataDir) but shares the WS broadcast() that buildServer
@@ -1556,11 +1779,17 @@ const ownTodayOf = (agentId: string, now: number): OwnTurnsToday | null => {
 // is filled by buildServer inside its WS scope.
 const announce: AnnounceBox = { send: () => {} }
 const transcriptOnly: TranscriptOnly = makeTranscriptOnly({ origins, owners })
-const absorbRotations = makeAbsorbRotations({ lineage, terminals, index, announce })
+const absorbRotations = makeAbsorbRotations({
+  lineage,
+  terminals,
+  index,
+  announce,
+  onCleared: withdrawPendingOnLeave(pendingResumes, (m) => broadcastBox.send(m)),
+})
 const threadRootKey = makeThreadRootKey({ ancestry: owners.ancestry, lineage, metaById: (id) => index.allSessions().find((m) => m.id === id) ?? null })
 threadTools.absorbRotations = absorbRotations
 threadTools.continuable = (metas) => continuableOf({ transcriptOnly, lineage, threadRootKey }, metas)
-threadTools.nativeIdOf = (id) => terminals.nativeIdOf(id)
+threadTools.nativeIdOf = (id) => terminals.aliasOf(id)
 const broadcastBox: { send: (msg: unknown) => void } = { send: () => {} }
 
 // Auto-titles: channel-style titles synthesized by the resident for
@@ -1752,6 +1981,14 @@ const resident = new Resident({
   // inbox's limit row uses — plan-usage's cache, never a fetch here)
   accountResetOf: (agentId) => accountResetOf(agentId),
   engineRefusal: engineRefusalOf,
+  // the console of the conversation's thread: under its own id, the key its
+  // engine bound it to, or an ancestor's (a /clear keeps the first one's)
+  inConsole: (m) => {
+    const keys = terminals.knownConsoleKeys()
+    if (!keys || keys.size === 0) return false
+    absorbRotations()
+    return [m.id, terminals.keyOfNativeId(m.id), ...owners.ancestry.ancestorIdsOf(m, true)].some((k) => k !== null && keys.has(k))
+  },
   taskMode: { look: (now) => taskMode.look(now) },
   escalation: { tick: (now) => escalation.tick(now) },
 })
@@ -1810,7 +2047,7 @@ const taskMode: TaskModeEngine = new TaskModeEngine({
   engineRefusal: engineRefusalOf,
   // stored as the native id the engine sealed, when it did (R3/R5)
   appendConversation: (key, sessionId) => {
-    const r = siloActions.appendItem(PLANS_SILO, key, 'conversations', { session: terminals.nativeIdOf(sessionId) ?? sessionId }, { by: SILOS_AUTHOR })
+    const r = siloActions.appendItem(PLANS_SILO, key, 'conversations', { session: terminals.aliasOf(sessionId) ?? sessionId }, { by: SILOS_AUTHOR })
     return r.ok ? { ok: true } : { ok: false, reason: r.reason }
   },
   // …the newest of ITS conversations in the task's THREAD: a task lists the
@@ -1823,7 +2060,8 @@ const taskMode: TaskModeEngine = new TaskModeEngine({
     if (chat.isSessionActive(sessionId)) return 'a turn is running on its conversation'
     // a console probe that fails is not «no console» (consoleState): busy —
     // said apart, so Needs you never calls it «open and idle» (A2.8, E7)
-    const st = terminals.knownConsoleState(sessionId)
+    const key = terminals.consoleKeyOf(sessionId)
+    const st = key === null ? 'gone' : terminals.knownConsoleState(key)
     if (st === 'alive' || terminals.holdersOf(sessionId).length > 0) return CONSOLE_BUSY
     if (st === 'unknown') return CONSOLE_UNSURE
     // its turn closed but its subagents still work (work-live.ts)
@@ -1992,7 +2230,7 @@ plansOriginsBox.v = plansOrigins
 setNoteOutside((key, note) => noteReadOutside(plansOrigins.get(key), note))
 // the verdicts whose turns ended (their transcripts are read once the turn is over)
 setInterval(() => {
-  void plansStamper.settle()
+  plansStamper.settle().catch((err: unknown) => console.warn('plans: settling who wrote failed —', err instanceof Error ? err.message : err))
 }, 15_000).unref()
 
 // The proactive mode as the agent's page reads it (what q4's three-way
@@ -2081,12 +2319,20 @@ terminals.on('liveness', () => {
     console.warn('tasks: deliver on console liveness failed —', err instanceof Error ? err.message : err)
   }
 })
+const consoleMoves = new ConsoleMoves({ terminals, native, metaById: (id) => index.metaById(id) })
+// a console back on the session it was born under binds nothing new, and still moved
+terminals.on('session-left', (_left: string, key: string, id: string) => {
+  usage.consoleBound(key, id)
+})
 terminals.on('native-bound', (key: string, id: string) => {
-  try {
-    bindNativeOnTasks(taskMode.tasks(), key, id, appendNativeId)
-  } catch (err) {
-    console.warn('tasks: native-bound failed —', err instanceof Error ? err.message : err)
-  }
+  usage.consoleBound(key, id)
+  // a key that is a session itself moved on: the task keeps the one it lists
+  if (terminals.aliasOf(key) === id)
+    try {
+      bindNativeOnTasks(taskMode.tasks(), key, id, appendNativeId)
+    } catch (err) {
+      console.warn('tasks: native-bound failed —', err instanceof Error ? err.message : err)
+    }
 })
 
 // (B2) agent ↔ agent asks: ONE fact per task in Task
@@ -2345,7 +2591,27 @@ const bindingAsks = {
 // the event loop's stalls (loop-stalls.ts), counted from the listen on —
 // the boot's own sync stretch is not a console's freeze
 let loopStalls: LoopStalls | null = null
+// Settings › Engines: an engine added while running joins the index and the
+// chat without a restart.
+const runnerOnPath = (bin: string): boolean => (process.env.PATH ?? '').split(delimiter).some((d) => d !== '' && existsSync(join(d, bin)))
+const addedEngines = addedEnginesDoor({
+  dataDir: cfg.dataDir,
+  has: runnerOnPath,
+  onAdd: async (h) => {
+    chat.addEngine(h, (await booted.add(h)).headlessOptions)
+  },
+  onRemove: (id) => {
+    chat.removeEngine(id)
+  },
+  agentsOn: (id) =>
+    registry
+      .list()
+      .filter((a) => a.framework === id)
+      .map((a) => a.id),
+})
+
 const app = buildServer({
+  addedEngines,
   trashDoor,
   loadsScopes,
   loadsCarried,
@@ -2389,6 +2655,7 @@ const app = buildServer({
   onOwnerActivity: () => instanceUsage?.markActive(),
   sessions,
   allowlist,
+  people: new PeopleStore(cfg.dataDir),
   claimOwner: (email) => ownerStore.claim(email),
   seals,
   ownerToken: () => seals.ownerToken() ?? token,
@@ -2451,6 +2718,7 @@ const app = buildServer({
   egressRejectLog,
   egressProxyPort: egressPort,
   gatewayModels,
+  listPrices,
   taskMode,
   escalation,
   taskAsks,
@@ -2479,13 +2747,18 @@ const app = buildServer({
   invalidateTaskThreads,
   // whether a newer Silos is published (update-check.ts): only here, the
   // real entry — a test server never asks the registry
-  updateCheck: new UpdateCheck(),
+  updateCheck,
+  selfUpdate,
   // the System silo: a conversation's processes, stop-process, the trash's
   // «also stop»; and fresh numbers — a records read after a scan moved the
   // gauges reads the silo once more (no journal line: gauges are no facts;
   // at most one read per scan, however often the page asks)
   processes: processRecords,
   worktrees: worktreeRecords,
+  instances: instanceRecords,
+  // the apps that answer on Silos' own address, before its auth and routes (apps/door.ts)
+  doorApps: () => instanceRecords.doorApps(),
+  turnChanges,
   freshenSilo: (id) => {
     if (id !== PROCESS_SILO) return
     const scanned = processRecords.scannedAt()
@@ -2505,6 +2778,8 @@ const app = buildServer({
     },
   },
   closedPlans: () => closedPlansNow(),
+  trashLeftovers: () => trashLeftovers(join(cfg.dataDir, 'trash')),
+  closedUnreadable: () => closedPlansReader.unreadable({ now: Date.now(), isAgent: isAgentId }),
   engines,
 })
 
@@ -2560,11 +2835,13 @@ const knowsWatcher = startKnowsWatcher({
 siloKernel.start() // reads every silo now, then on change and every 5 min
 processRecords.start({ poll: process.env.SILOS_NO_PROCESS_SCAN !== '1' }) // the processes conversations left: a scan now, then every 30 s
 worktreeRecords.start({ poll: process.env.SILOS_NO_WORKTREE_SCAN !== '1' }) // the worktrees conversations left: a scan now, then every 60 s
+instanceRecords.startSupervision({ poll: process.env.SILOS_NO_APPS_SUPERVISION !== '1' }) // the apps silos keep alive: taken back now, then every 30 s
 // resident.start() moved AFTER app.listen() resolves (watchdog): its
 // boot pass closes every 'running' run as interrupted — a second process
 // started by mistake would clobber the FIRST server's live runs before
 // dying on EADDRINUSE. Holding the port first makes that impossible.
 gatewayModels.start() // every key's model listing re-read at boot and every 6 h — see gateway-models.ts
+if (process.env.SILOS_NO_MODEL_CATALOG !== '1') listPrices.start() // the public price catalogue, once a day — see list-prices.ts
 
 // The index warms up in the background: the server already responds
 // (overview carries warming: true). seedPendingBaseline() must run AFTER
@@ -2585,6 +2862,7 @@ void index
   .init()
   .then(() => {
     console.log('index ready:', index.allSessions().length, 'sessions')
+    void turnChanges.sweep().catch(() => undefined)
     // each runtime's warm-index step (OpenCode: consoles that outlived the
     // last server are rebound — registrar.ts rehydrate())
     booted.indexReady()
@@ -2601,10 +2879,13 @@ void index
     void terminals.listConsoles().catch(() => {
       /* a listing never stops the boot */
     })
+    // …and the session each one is on, for the engines that let Silos
+    // observe it (console-moves.ts) — once the server's own listeners are in
+    void app.ready().then(() => consoleMoves.start())
     // the one pass of task-native-bind.ts: the rehydrations bound before
     // the Plans reading was ready (nothing to do while Plans is not active)
     try {
-      const n = nativeBindPass(taskMode.tasks(), (k) => terminals.nativeIdOf(k), appendNativeId)
+      const n = nativeBindPass(taskMode.tasks(), (k) => terminals.aliasOf(k), appendNativeId)
       if (n > 0) console.log(`tasks: listed ${n} sealed id(s) beside their console keys`)
     } catch (err) {
       console.warn('tasks: native-bind pass failed —', err instanceof Error ? err.message : err)
@@ -2632,7 +2913,7 @@ function startInboxJobs(): void {
     console.warn('doorbell: baseline failed —', err instanceof Error ? err.message : err)
   }
   const off = app.onInboxChange((rows) => {
-    void bell.observe(rows)
+    bell.observe(rows).catch((err: unknown) => console.warn('doorbell: reading the inbox failed —', err instanceof Error ? err.message : err))
   })
   bell.start(RESIDENT_TICK_MS)
   const job =
@@ -2648,7 +2929,8 @@ function startInboxJobs(): void {
             broadcastBox.send({ ev: 'digest' })
             // the morning push belongs to the morning: a digest caught up hours
             // later (Silos was down, or just installed) waits on Home, silently
-            if (lateByMs <= MORNING_PUSH_GRACE_MS) void bell.morning(f)
+            if (lateByMs <= MORNING_PUSH_GRACE_MS)
+              bell.morning(f).catch((err: unknown) => console.warn('doorbell: the morning ring failed —', err instanceof Error ? err.message : err))
           },
         })
   job?.start(RESIDENT_TICK_MS)
@@ -2673,10 +2955,11 @@ app
         if (instanceUsage && !silosId.canReport)
           console.warn('Silos ID: this instance holds no reporting key — its usage is not sent (silos-id/README.md › Usage)')
         // finished days go at boot, then the first hour after each day ends
-        void instanceUsage?.report()
-        setInterval(() => {
-          void instanceUsage?.report()
-        }, 3_600_000).unref()
+        const reportUsage = (): void => {
+          instanceUsage?.report().catch((err: unknown) => console.warn('Silos ID: the usage report failed —', err instanceof Error ? err.message : err))
+        }
+        reportUsage()
+        setInterval(reportUsage, 3_600_000).unref()
       },
       (err: unknown) => console.warn(`Silos ID: registration failed — ${err instanceof Error ? err.message : err}`),
     )
@@ -2688,6 +2971,12 @@ app
     console.log(tokenFromEnv ? `Silos at http://${cfg.host}:${cfg.port}/ (token from SILOS_TOKEN)` : `Silos at ${url}`)
     // the packaged `silos` asks for it (open-browser.ts); `npm run dev` never does
     if (process.argv.includes('--open')) openBrowser(url)
+    // the deploy's apps, each added as «Add and start» adds it (after the
+    // apps' supervision took back what runs, before this: startSupervision)
+    if (app.addDeclaredApp)
+      void addDeclaredApps(declared, app.addDeclaredApp, (line) => console.log(line)).catch((err: unknown) =>
+        console.warn(`${DECLARED_APPS_ENV}:`, err instanceof Error ? err.message : err),
+      )
     resident.start() // 30s heartbeat + missed-run policy + keep-session backup — see resident.ts; after listen, see the note above
     // the egress proxy re-listens on the same port every boot (a console's env
     // is frozen for days); a failure costs allowlisted agents their network
@@ -2729,6 +3018,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     siloKernel.stop()
     processRecords.stop()
     worktreeRecords.stop()
+    instanceRecords.stopSupervision()
     void Promise.allSettled([...booted.stop(), egressProxy?.close(), knowsWatcher.close(), siloRegistry.close(), index.flushCache(), app.close()]).then(() =>
       process.exit(0),
     )

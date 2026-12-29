@@ -81,7 +81,7 @@ function OriginDoor({ r, at, testId }: { r: LimitResolved; at: LimitsAt; testId?
   const o = originWords(r.from, at.kind, at.agent?.name)
   const open =
     o.door === 'settings'
-      ? () => changePage({ kind: 'settings', tab: 'accounts' })
+      ? () => changePage({ kind: 'settings', tab: 'engines', section: 'unattended-turns' })
       : o.door === 'project' && at.folder
         ? () => changePage({ kind: 'project', folder: at.folder! })
         : o.door === 'agent' && at.agent
@@ -99,7 +99,7 @@ function OriginDoor({ r, at, testId }: { r: LimitResolved; at: LimitsAt; testId?
       data-testid={testId}
       data-from={r.from}
       onClick={open}
-      className="text-ink-3 underline-offset-2 hover:text-terracotta hover:underline"
+      className="text-ink-3 underline-offset-2 hover:text-terracotta-strong hover:underline"
     >
       {o.words} ›
     </button>
@@ -218,16 +218,16 @@ function Editor({
         <button
           type="submit"
           disabled={busy}
-          className="rounded-full bg-terracotta px-3 py-0.5 text-[12px] font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
+          className="rounded-full bg-terracotta-strong px-3 py-0.5 text-[12px] font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
         >
           Save
         </button>
-        <button type="button" onClick={onDone} className="text-[12px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={onDone} className="text-[12px] text-ink-2 hover:text-terracotta-strong">
           Cancel
         </button>
         {choice === 'none' && own ? <span className="text-[11.5px] text-ink-3">Nothing stops its own work then but you.</span> : null}
         {err ? (
-          <span role="alert" className="text-[12px] text-terracotta">
+          <span role="alert" className="text-[12px] text-terracotta-strong">
             {err}
           </span>
         ) : null}
@@ -270,7 +270,13 @@ export function LimitRow({
             <span aria-hidden="true" className="mr-2">
               ·
             </span>
-            <button type="button" data-limit={k} onClick={() => setEditing(true)} aria-label={`Change — ${label}`} className="text-ink-2 hover:text-terracotta">
+            <button
+              type="button"
+              data-limit={k}
+              onClick={() => setEditing(true)}
+              aria-label={`Change — ${label}`}
+              className="text-ink-2 hover:text-terracotta-strong"
+            >
               change
             </button>
           </span>
@@ -290,7 +296,7 @@ export function LimitsTable({ handle, at, testId, groupClass = '' }: { handle: L
   const { read, error, save } = handle
   if (!read)
     return error ? (
-      <p role="alert" className="text-[12px] text-terracotta">
+      <p role="alert" className="text-[12px] text-terracotta-strong">
         {error}
       </p>
     ) : (

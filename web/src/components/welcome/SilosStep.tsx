@@ -27,7 +27,7 @@ function SiloSwitch({ row, on, onToggle }: { row: SiloRow; on: boolean; onToggle
           </span>
           {/* a recommended one unticked: what goes with it, plainly */}
           {row.recommended && !on && row.loses ? (
-            <span className="mt-1 block text-xs text-terracotta" data-testid={`silo-${row.id}-loses`}>
+            <span className="mt-1 block text-xs text-terracotta-strong" data-testid={`silo-${row.id}-loses`}>
               {row.loses}
             </span>
           ) : null}

@@ -16,11 +16,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent, MouseEvent, SyntheticEvent } from 'react'
 import { ArrowUp, ChevronDown, ListPlus, X } from 'lucide-react'
-import { useStore, draftKeyOf } from '../store'
+import { useStore, draftKeyOf, queuedHere } from '../store'
 import { commandAction, applySuggestion, detectTrigger, useAutocomplete, type CommandAction, type Suggestion, type Trigger } from '../hooks/useAutocomplete'
+import { useConversationFocus } from '../hooks/useConversationFocus'
 import { CockpitChips } from './CockpitChips'
 import { MASTER_ID } from '../lib/constants'
 import { AutomationSheet } from './AutomationSheet'
+import { knownAgentName } from '../lib/agent-name'
 
 const MAX_ROWS = 8
 
@@ -35,7 +37,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const selected = useStore((s) => s.selected)
   const chosenProject = useStore((s) => s.chosenProject)
   const agents = useStore((s) => s.agents)
-  const failedDraft = useStore((s) => s.failedDraft)
+  const failedDrafts = useStore((s) => s.failedDrafts)
   const composerSeed = useStore((s) => s.composerSeed)
   const memoryMode = useStore((s) => s.memoryMode)
   const exitMemoryMode = useStore((s) => s.exitMemoryMode)
@@ -108,7 +110,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const streaming = active?.status === 'streaming'
   const isShell = text.startsWith('!')
   // "Anywhere" in the UI for the master agent (its id stays 'master').
-  const agentName = selectedAgentId === MASTER_ID ? 'Anywhere' : (agents.find((a) => a.id === selectedAgentId)?.name ?? 'your agent')
+  const agentName = selectedAgentId === MASTER_ID ? 'Anywhere' : (knownAgentName(agents, selectedAgentId) ?? 'your agent')
   const showGhost = focused && caret === text.length && autocomplete.ghost !== null
   // master with no open session needs a chosen project (see ProjectSelector)
   // before it can type — master's new chat requires `cwd` in the body,
@@ -140,7 +142,9 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
     textareaRef.current?.focus()
   }, [composerFocusRequest])
 
-  // a send failed (send() left it in store.failedDraft so the message
+  useConversationFocus(selected ? `${selected.folder}/${selected.id}` : null, () => textareaRef.current?.focus())
+
+  // a send failed (send() left it in store.failedDrafts so the message
   // isn't lost): we return it to the textarea with the caret at the end —
   // but only if the textarea is still empty. The old request could take a
   // while to fail while the user was already typing a new message (the
@@ -148,28 +152,24 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   // overwrite what they're writing — the ErrorStrip still warns of the
   // failure either way. Reuses the pending-caret mechanism below.
   //
-  // the draft carries the agent it was addressed to — a failed queue drain
-  // almost always points to a DIFFERENT agent than the one being viewed
-  // (the target was fixed when queued, not at the moment of failure). If it
-  // doesn't match selectedAgentId it's neither consumed nor restored: it's
-  // left intact in the store for when the user gets to that agent — hence
-  // selectedAgentId is in the deps, not just failedDraft (Composer doesn't
-  // remount when the agent changes).
+  // it is kept under the conversation it was written in (the draft's own key):
+  // a send that fails after the user moved on waits there, for that
+  // composer — never in the one being viewed. What the box holds is read from
+  // `drafts`, not `text`: on a change of conversation `text` is still the
+  // previous one's in this pass.
+  const failedText = failedDrafts[draftKey]
   useEffect(() => {
-    if (failedDraft === null) return
-    if (failedDraft.agentId !== selectedAgentId) return
-    if (text === '') {
-      pendingCaretRef.current = failedDraft.text.length
-      setText(failedDraft.text)
-      setCaret(failedDraft.text.length)
+    if (failedText === undefined) return
+    if ((useStore.getState().drafts[draftKey] ?? '') === '') {
+      pendingCaretRef.current = failedText.length
+      setText(failedText)
+      setCaret(failedText.length)
     }
-    useStore.setState({ failedDraft: null })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedDraft, selectedAgentId])
+    useStore.setState((s) => ({ failedDrafts: Object.fromEntries(Object.entries(s.failedDrafts).filter(([k]) => k !== draftKey)) }))
+  }, [failedText, draftKey])
 
   // edit-by-chat seed: a freshly opened chat pre-fills the composer with a
-  // reference to the file being edited (askAgentAboutFile). Same guards as
-  // failedDraft — only the matching agent, only into an empty textarea — so
+  // reference to the file being edited (askAgentAboutFile): only the matching agent, only into an empty textarea — so
   // it never misdelivers or clobbers what the user is typing. One-shot.
   useEffect(() => {
     if (composerSeed === null) return
@@ -331,8 +331,8 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
       }
     }
 
-    // ↑ in the EMPTY composer pulls the LAST message queued FOR THE VISIBLE
-    // AGENT out of the queue and puts it in the textarea for editing —
+    // ↑ in the EMPTY composer pulls the LAST message queued FOR THE OPEN
+    // CONVERSATION out of the queue and puts it in the textarea for editing —
     // repeated, it keeps pulling further back. With text already written
     // (guard above: text === '') or with the dropdown open (already
     // intercepted above) ↑ doesn't steal the caret: normal behavior. A
@@ -341,18 +341,11 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
     // with Enter re-captures the target at THAT moment (send() reads the
     // current selectedAgentId/selected), not the one from when it was queued.
     if (e.key === 'ArrowUp' && text === '') {
-      const queue = useStore.getState().queue
-      let idx = -1
-      for (let i = queue.length - 1; i >= 0; i--) {
-        if (queue[i]!.agentId === selectedAgentId) {
-          idx = i
-          break
-        }
-      }
-      if (idx !== -1) {
+      const last = queuedHere(useStore.getState()).at(-1)
+      if (last) {
         e.preventDefault()
-        const item = queue[idx]!
-        useStore.getState().removeFromQueue(idx)
+        const { item, i } = last
+        useStore.getState().removeFromQueue(i)
         pendingCaretRef.current = item.text.length
         setText(item.text)
         setCaret(item.text.length)
@@ -380,9 +373,9 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           inside the conversation (PendingQueue in Transcript), like
           claude.ai. Its chip row was removed from the composer. */}
       {memoryMode ? (
-        <div className="mx-auto mb-1 flex w-full max-w-[48rem] items-center px-1">
+        <div className="mx-auto mb-1 flex w-[calc(100%-2rem)] max-w-[48rem] items-center px-1">
           <span className="flex items-center gap-1.5 rounded-full border border-terracotta/40 bg-terracotta-soft px-2 py-0.5 text-xs text-ink">
-            <span aria-hidden="true" className="text-terracotta">
+            <span aria-hidden="true" className="text-terracotta-strong">
               ✦
             </span>
             <span className="max-w-[20rem] truncate">Editing memory: {memoryMode.name}</span>
@@ -424,7 +417,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           }}
         />
       ) : null}
-      {scheduleNotice ? <div className="mx-auto mb-1 w-full max-w-[48rem] px-1 text-xs text-ink-2">{scheduleNotice}</div> : null}
+      {scheduleNotice ? <div className="mx-auto mb-1 w-[calc(100%-2rem)] max-w-[48rem] px-1 text-xs text-ink-2">{scheduleNotice}</div> : null}
       {/* the composer is a FLAT surface — a 1px border over the background,
           no shadow (shadow-lg made it look "like a webpage"); focus is
           conveyed by the border, like the rest of the app's visual language.
@@ -432,7 +425,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           transcript): a prompt, not a form input. */}
       <div
         data-mode={isShell ? 'shell' : undefined}
-        className={`relative mx-auto mb-4 flex w-full max-w-[48rem] shrink-0 flex-col rounded-2xl border bg-canvas px-4 py-2.5 transition-colors duration-150 ${
+        className={`relative mx-auto mb-4 flex w-[calc(100%-2rem)] max-w-[48rem] shrink-0 flex-col rounded-2xl border bg-canvas px-4 py-2.5 transition-colors duration-150 ${
           isShell ? 'border-terracotta' : 'border-line focus-within:border-terracotta/40'
         }`}
       >
@@ -506,7 +499,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
                   return (
                     <div key={`${item.section}:${item.value}`}>
                       {newSection ? (
-                        <div className="px-3 pb-0.5 pt-2 font-mono text-[10px] uppercase tracking-wide text-ink-2/70">
+                        <div className="px-3 pb-0.5 pt-2 font-mono text-[10px] uppercase tracking-wide text-ink-3">
                           {item.section === 'commands' ? 'Commands' : 'Skills'}
                         </div>
                       ) : null}
@@ -545,7 +538,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((v) => !v)}
-                className="flex h-9 w-7 shrink-0 items-center justify-center rounded-l-full bg-terracotta text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+                className="flex h-9 w-7 shrink-0 items-center justify-center rounded-l-full bg-terracotta-strong text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
               >
                 <ChevronDown size={14} />
               </button>
@@ -600,7 +593,7 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
               aria-label={streaming ? 'add to queue' : 'send'}
               disabled={!text.trim() || needsProject}
               onClick={sendIfHasText}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center bg-terracotta text-on-terracotta hover:opacity-90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40 ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center bg-terracotta-strong text-on-terracotta hover:opacity-90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40 ${
                 text.trim() && !needsProject && !streaming ? 'rounded-r-full border-l border-on-terracotta/25' : 'rounded-full'
               }`}
             >
@@ -609,9 +602,8 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           </div>
         </div>
         {/* the cockpit chip row, bottom-left, inside the composer's
-            container — the same placement as claude.ai's model picker. On
-            mobile the row scrolls horizontally, never wraps (CockpitChips
-            is already overflow-x-auto + shrink-0 per chip). */}
+            container — the same placement as claude.ai's model picker. In a
+            narrow composer the row wraps, so every chip is read whole. */}
         {!needsProject ? (
           <div className="mt-1 flex w-full items-center">
             <CockpitChips />

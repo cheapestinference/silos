@@ -7,10 +7,9 @@
 // fails and never loses anything: what the presets can't say lands in
 // 'custom' with the owner's expression verbatim.
 //
-// Plus a small client-side "next runs" for the preview line. The server's
-// DST-safe scheduler (server/src/cron.ts) is the truth; this one only
-// reads the same 5 fields in a named zone well enough to show the next
-// three times — it is never imported by, nor feeds, the server.
+// Plus the "next runs" of the preview line, read by the server's own parser
+// and scheduler (server/src/cron.ts): the preview never says another time.
+import { isValidCron, nextRun } from '../../../server/src/cron'
 import type { CronTrigger, OnceTrigger } from './types'
 
 export type ScheduleKind = 'daily' | 'weekdays' | 'weekly' | 'hourly' | 'once' | 'custom'
@@ -189,91 +188,20 @@ export function draftProblem(d: ScheduleDraft, nowMs: number = Date.now()): stri
   if (d.kind === 'custom') {
     const expr = d.custom.trim()
     if (!expr) return 'Write a cron expression: minute hour day month weekday.'
-    if (!parseCron(expr)) return 'Not a cron expression the scheduler understands — five fields: minute hour day month weekday.'
+    if (!isValidCron(expr)) return 'Not a cron expression the scheduler understands — five fields: minute hour day month weekday.'
   }
   if (d.tz && !isValidTimeZone(d.tz)) return `“${d.tz}” isn’t a time zone — use one like Europe/Madrid.`
   return null
 }
 
-// ---- a minimal cron reader for the preview ------------------------------
-
-interface CronSets {
-  minute: Set<number>
-  hour: Set<number>
-  dom: Set<number>
-  month: Set<number>
-  dow: Set<number>
-  domR: boolean
-  dowR: boolean
-}
-
-function field(raw: string, min: number, max: number, dow = false): Set<number> | null {
-  const out = new Set<number>()
-  for (const part of raw.split(',')) {
-    const m = /^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/.exec(part.trim())
-    if (!m) return null
-    const step = m[2] !== undefined ? int(m[2]) : 1
-    if (step <= 0) return null
-    let lo = min
-    let hi = max
-    if (m[1] !== '*') {
-      const [a, b] = m[1]!.split('-').map(int)
-      lo = a!
-      hi = b ?? a!
-    }
-    const top = dow ? 7 : max
-    if (lo > hi || lo < min || hi > top) return null
-    for (let v = lo; v <= hi; v += step) out.add(dow && v === 7 ? 0 : v)
-  }
-  return out.size ? out : null
-}
-
-export function parseCron(expr: string): CronSets | null {
-  const p = expr.trim().split(/\s+/)
-  if (p.length !== 5) return null
-  const minute = field(p[0]!, 0, 59)
-  const hour = field(p[1]!, 0, 23)
-  const dom = field(p[2]!, 1, 31)
-  const month = field(p[3]!, 1, 12)
-  const dow = field(p[4]!, 0, 6, true)
-  if (!minute || !hour || !dom || !month || !dow) return null
-  return { minute, hour, dom, month, dow, domR: p[2] !== '*', dowR: p[4] !== '*' }
-}
-
-const DOW: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
-
-// the next `count` instants a cron fires at, read in `tz`. Jumps a whole
-// wall-clock hour when the day or the hour can't match, so even a yearly
-// expression costs a few thousand steps at most.
+// the next `count` instants a cron fires at, read in `tz`
 export function nextRuns(expr: string, tz: string, afterMs: number, count = 3): number[] {
-  const c = parseCron(expr)
-  if (!c || !isValidTimeZone(tz)) return []
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hourCycle: 'h23',
-    month: 'numeric',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: 'numeric',
-    weekday: 'short',
-  })
+  if (!isValidCron(expr) || !isValidTimeZone(tz)) return []
   const out: number[] = []
-  let t = Math.floor(afterMs / 60_000) * 60_000 + 60_000
-  for (let i = 0; i < 30_000 && out.length < count; i++) {
-    const parts: Record<string, string> = {}
-    for (const p of fmt.formatToParts(new Date(t))) parts[p.type] = p.value
-    const month = int(parts.month!)
-    const day = int(parts.day!)
-    const hour = int(parts.hour!) % 24
-    const minute = int(parts.minute!)
-    const dow = DOW[parts.weekday!] ?? 0
-    const dayOk = c.domR && c.dowR ? c.dom.has(day) || c.dow.has(dow) : c.dom.has(day) && c.dow.has(dow)
-    if (!c.month.has(month) || !dayOk || !c.hour.has(hour)) {
-      t += (60 - minute) * 60_000
-      continue
-    }
-    if (c.minute.has(minute)) out.push(t)
-    t += 60_000
+  try {
+    for (let t = afterMs; out.length < count;) out.push((t = nextRun(expr, new Date(t), tz).getTime()))
+  } catch {
+    /* no further run within the scheduler's horizon */
   }
   return out
 }

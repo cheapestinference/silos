@@ -26,6 +26,7 @@ import { AutomationsList } from './AutomationsList'
 import { FacetBar } from './FacetBar'
 import { NO_FILTER, type ActiveFilter } from '../lib/facets'
 import { HeaderButton, PageHeader } from './PageHeader'
+import { agentNameIn } from '../lib/agent-name'
 
 // The agent facet: which agents have automations, the narrowed one chosen.
 // One agent at a time (the address holds one): choosing another replaces it,
@@ -43,7 +44,7 @@ function AgentFilter({ agentId }: { agentId: string | undefined }) {
       .sort(([x], [y]) => (order.get(x) ?? 1e9) - (order.get(y) ?? 1e9))
       .map(([id, count]) => {
         const row = agents.find((a) => a.id === id)
-        return { value: id, label: row ? (row.id === MASTER_ID ? 'Anywhere' : row.name) : id, count }
+        return { value: id, label: row ? (row.id === MASTER_ID ? 'Anywhere' : row.name) : agentNameIn(agents, id), count }
       })
   }, [all, agents, agentId])
   const filter = useMemo<ActiveFilter>(() => (agentId ? { agent: new Set([agentId]) } : NO_FILTER), [agentId])
@@ -94,7 +95,7 @@ function AutomationsBody({ agentId }: { agentId: string | undefined }) {
   const automations = view.listed
   const nameOf = (id: string): string => {
     const row = agents.find((a) => a.id === id)
-    return row ? (row.id === MASTER_ID ? 'Anywhere' : row.name) : id
+    return row ? (row.id === MASTER_ID ? 'Anywhere' : row.name) : agentNameIn(agents, id)
   }
   const name = agentId ? nameOf(agentId) : undefined
   const realAgents = agents.filter((a) => a.id !== MASTER_ID && !a.archived).length
@@ -103,7 +104,7 @@ function AutomationsBody({ agentId }: { agentId: string | undefined }) {
   const filter = <AgentFilter agentId={agentId} />
   // the one door an archived agent has: restoring it (Settings › Archived agents)
   const restoreDoor = (
-    <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'archived' })} className="font-medium text-terracotta hover:underline">
+    <button type="button" onClick={() => changePage({ kind: 'settings', tab: 'archived' })} className="font-medium text-terracotta-strong hover:underline">
       Restore in Settings › Archived agents ›
     </button>
   )
@@ -165,7 +166,7 @@ function AutomationsBody({ agentId }: { agentId: string | undefined }) {
             type="button"
             data-testid="automations-empty-new"
             onClick={() => changePage({ kind: 'automation', id: 'new', ...(agentId ? { agent: agentId } : {}) })}
-            className="font-medium text-terracotta hover:underline"
+            className="font-medium text-terracotta-strong hover:underline"
           >
             New automation ›
           </button>
@@ -230,7 +231,7 @@ function BeatRow({ agentId, name }: { agentId: string; name: string }) {
         </>
       ) : null}
       {' · '}
-      <button type="button" data-testid={`beat-row-${agentId}-runs`} onClick={() => openCheckIn(agentId)} className="hover:text-terracotta">
+      <button type="button" data-testid={`beat-row-${agentId}-runs`} onClick={() => openCheckIn(agentId)} className="hover:text-terracotta-strong">
         Runs ›
       </button>
       {' · '}
@@ -239,7 +240,7 @@ function BeatRow({ agentId, name }: { agentId: string; name: string }) {
         data-testid={`beat-row-${agentId}-rhythm`}
         onClick={() => openAgentControl(agentId)}
         title={`Its rhythm and hour — on ${name}’s page`}
-        className="hover:text-terracotta"
+        className="hover:text-terracotta-strong"
       >
         Rhythm ›
       </button>
@@ -249,12 +250,12 @@ function BeatRow({ agentId, name }: { agentId: string; name: string }) {
         data-testid={`beat-row-${agentId}-run`}
         disabled={busy}
         onClick={run}
-        className="font-medium text-terracotta hover:underline disabled:opacity-50"
+        className="font-medium text-terracotta-strong hover:underline disabled:opacity-50"
       >
         Run now
       </button>
       {said ? (
-        <span role="alert" className="text-terracotta">
+        <span role="alert" className="text-terracotta-strong">
           {' '}
           — {said}
         </span>

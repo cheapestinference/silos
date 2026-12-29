@@ -178,11 +178,11 @@ export function ClaudeSignIn({ account, onSignedIn, onCancel }: { account: strin
   return (
     <div className="flex flex-col gap-4 rounded-lg bg-panel p-3.5" data-testid="claude-sign-in">
       {phase.kind === 'error' ? (
-        <p className="text-xs text-terracotta">{phase.message}</p>
+        <p className="text-xs text-terracotta-strong">{phase.message}</p>
       ) : ended ? (
         answer ? (
           <div role="alert">
-            <p className="text-xs text-terracotta">Claude says: {answer}</p>
+            <p className="text-xs text-terracotta-strong">Claude says: {answer}</p>
             <p className="mt-1 text-xs text-ink-2">That code can&rsquo;t be used again — start again for a new sign-in link.</p>
           </div>
         ) : (
@@ -271,11 +271,11 @@ export function ClaudeSignIn({ account, onSignedIn, onCancel }: { account: strin
                   Checking the code with Claude…
                 </p>
               ) : codeState.kind === 'rejected' ? (
-                <p className="mt-1.5 text-xs text-terracotta" role="alert">
+                <p className="mt-1.5 text-xs text-terracotta-strong" role="alert">
                   Claude says: {codeState.reply}
                 </p>
               ) : codeState.kind === 'stalled' ? (
-                <p className="mt-1.5 text-xs text-terracotta" role="alert">
+                <p className="mt-1.5 text-xs text-terracotta-strong" role="alert">
                   Claude hasn&rsquo;t answered — start again for a new sign-in link.
                 </p>
               ) : null}
@@ -286,7 +286,7 @@ export function ClaudeSignIn({ account, onSignedIn, onCancel }: { account: strin
 
       <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5">
         {ended || phase.kind === 'error' || codeState.kind === 'stalled' ? (
-          <button type="button" onClick={() => setAttempt((n) => n + 1)} className="text-xs font-medium text-terracotta hover:opacity-80">
+          <button type="button" onClick={() => setAttempt((n) => n + 1)} className="text-xs font-medium text-terracotta-strong hover:opacity-80">
             Start again
           </button>
         ) : (

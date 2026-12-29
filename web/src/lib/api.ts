@@ -17,6 +17,7 @@ import type {
   AgentView,
   MissionInput,
   LoadedAtStart,
+  LostChoice,
   ArtifactItem,
   Automation,
   AutomationTemplate,
@@ -62,7 +63,11 @@ import type {
   SearchHit,
   HarnessStatus,
   HarnessUpdate,
+  EngineSwitch,
+  SilosUpdate,
+  SilosUpdateSwitch,
   HarnessId,
+  AddableEngine,
   HarnessDescriptor,
   SiloConsequences,
   SiloDescriptor,
@@ -131,6 +136,8 @@ import type {
   OnlyAgentPlan,
   TrashWords,
   TrashedFile,
+  TurnChange,
+  TurnPatch,
 } from './types'
 import { descriptorOf } from './harnesses'
 import { limitsQuery, type LimitKey, type LimitValue, type LimitsChain, type LimitsPlace, type LimitsRead } from './limits'
@@ -189,6 +196,16 @@ export interface ReleaseAnswer {
   wait?: { owner: string; action: string; asked?: string }
 }
 
+// GET /api/people (server routes/people.ts)
+export interface PeopleView {
+  owners: string[]
+  people: { email: string; addedAt: string }[]
+  /** the viewer is the owner */
+  mayManage: boolean
+  remoteSignIn: boolean
+  address: string | null
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -232,6 +249,8 @@ let sinceOnce: Promise<HomeSince> | null = null
  *  to a script that is not there · missing = not wired. */
 export type HookWiring = 'installed' | 'broken' | 'missing'
 export type SilosHooks = { briefing: HookWiring; cronGate: HookWiring }
+
+let ownLoginEmptySeen: string[] = []
 
 export const api = {
   // Usage: what the fleet spent in a named period —
@@ -342,9 +361,12 @@ export const api = {
       folder: string,
       id: string,
       patch: { [K in keyof ConvPrefs]?: ConvPrefs[K] | null },
-    ): Promise<{ prefs: ConvPrefs; applied: PrefsApplied }> {
-      const r = await req<{ prefs: ConvPrefs; applied?: PrefsApplied }>(`/api/sessions/${folder}/${id}/prefs`, { method: 'PATCH', body: JSON.stringify(patch) })
-      return { prefs: r.prefs, applied: r.applied ?? 'next-turn' }
+    ): Promise<{ prefs: ConvPrefs; applied: PrefsApplied; lostChoice?: LostChoice | null }> {
+      const r = await req<{ prefs: ConvPrefs; applied?: PrefsApplied; lostChoice?: LostChoice }>(`/api/sessions/${folder}/${id}/prefs`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      })
+      return { prefs: r.prefs, applied: r.applied ?? 'next-turn', lostChoice: r.lostChoice ?? null }
     },
   },
   // distinct cwds seen in the index, for master's project selector.
@@ -394,6 +416,19 @@ export const api = {
   async processes(folder: string, id: string): Promise<ConversationProcess[]> {
     const r = await req<{ processes?: ConversationProcess[] }>(`/api/sessions/${folder}/${id}/processes`)
     return Array.isArray(r?.processes) ? r.processes : []
+  },
+  // what each turn of the conversation changed in its folder (server
+  // turn-changes.ts): the turns that changed something, and one turn's patch
+  async changes(folder: string, id: string): Promise<TurnChange[]> {
+    const r = await req<{ changes?: TurnChange[] }>(`/api/sessions/${folder}/${id}/changes`)
+    return Array.isArray(r?.changes) ? r.changes : []
+  },
+  async changePatch(folder: string, id: string, key: string): Promise<TurnPatch> {
+    return req<TurnPatch>(`/api/sessions/${folder}/${id}/changes/${encodeURIComponent(key)}`)
+  },
+  // text typed into the conversation's live console, plus Enter
+  async consoleSend(key: string, text: string): Promise<void> {
+    await req(`/api/console/${encodeURIComponent(key)}/send`, { method: 'POST', body: JSON.stringify({ text }) })
   },
   // durable unseen: marks a conversation seen RIGHT NOW (it was just opened).
   // Fire-and-forget from the store (openSession): the durable dot clears
@@ -869,7 +904,7 @@ export const api = {
     // slots are off, which needs-you entries do not route
     operator(
       id: string,
-      patch: { slotsOff?: string[]; audienceOff?: number[]; producers?: string[]; conductFirst?: string; conductOff?: string[] },
+      patch: { disabled?: boolean; slotsOff?: string[]; audienceOff?: number[]; producers?: string[]; conductFirst?: string; conductOff?: string[] },
     ): Promise<unknown> {
       return req<unknown>(`/api/silos/${encodeURIComponent(id)}/operator`, { method: 'PATCH', body: JSON.stringify(patch) })
     },
@@ -906,8 +941,8 @@ export const api = {
     },
     // installing from the catalog («Available» in Settings › Silos) — the
     // reference manifest goes through the normal submission
-    installAvailable(id: string): Promise<{ submission: { id: string } }> {
-      return req<{ submission: { id: string } }>(`/api/silos/available/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' })
+    installAvailable(id: string): Promise<{ submission: { id: string; digest: string } }> {
+      return req<{ submission: { id: string; digest: string } }>(`/api/silos/available/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' })
     },
     // the owner's own manifest (the «Install a silo…» door) — same route an
     // agent's bearer uses, as the owner
@@ -956,6 +991,47 @@ export const api = {
     // kernel to act on one record; the answer says what happened in words
     kernelVerb(id: string, body: { key: string; name: string }): Promise<KernelVerbAnswer> {
       return req<KernelVerbAnswer>(`/api/silos/${encodeURIComponent(id)}/record/kernel-verb`, { method: 'POST', body: JSON.stringify(body) })
+    },
+    // an app instance's upgrade switch (manual · auto · pinned) — the owner's
+    // a silo's own upgrade switch (one Silos ships): manual · auto · pinned
+    setVersionSwitch(id: string, versionSwitch: string): Promise<{ id: string; versionSwitch: string }> {
+      return req<{ id: string; versionSwitch: string }>(`/api/silos/${encodeURIComponent(id)}/version-switch`, {
+        method: 'POST',
+        body: JSON.stringify({ versionSwitch }),
+      })
+    },
+    // an app instance's further targets: offers the owner takes (or takes back) on its page
+    offers(
+      id: string,
+      key: string,
+    ): Promise<{
+      offers: Array<{ target: string; where: string; placed: boolean; state?: string; bills?: string }>
+      engines?: InstanceEngine[]
+      reach?: 'owner' | 'app' | null
+    }> {
+      return req(`/api/silos/${encodeURIComponent(id)}/record/offers?key=${encodeURIComponent(key)}`)
+    },
+    place(id: string, body: { key: string; target: string; place: boolean }): Promise<{ says: string; outcome?: string }> {
+      return req<{ says: string; outcome?: string }>(`/api/silos/${encodeURIComponent(id)}/record/place`, { method: 'POST', body: JSON.stringify(body) })
+    },
+    // who reaches the app's door from outside this machine
+    setReach(id: string, body: { key: string; reach: 'owner' | 'app' }): Promise<{ says: string; outcome?: string }> {
+      return req<{ says: string; outcome?: string }>(`/api/silos/${encodeURIComponent(id)}/record/reach`, { method: 'POST', body: JSON.stringify(body) })
+    },
+    // what runs here and what each app was given (Map › Apps)
+    apps(): Promise<AppsGiven> {
+      return req<AppsGiven>('/api/apps')
+    },
+    // the pass that lets this browser through the apps' doors (a cookie; nothing to keep)
+    doorPass(): Promise<{ ok: boolean }> {
+      return req<{ ok: boolean }>('/api/apps/pass', { method: 'POST', body: '{}' })
+    },
+    // which of the owner's accounts an engine the app starts runs on (null: none), and on which of its models
+    setAccount(id: string, body: { key: string; engine: string; account: string | null; model?: string }): Promise<{ says: string; outcome?: string }> {
+      return req<{ says: string; outcome?: string }>(`/api/silos/${encodeURIComponent(id)}/record/account`, { method: 'POST', body: JSON.stringify(body) })
+    },
+    setUpgrades(id: string, body: { key: string; upgrades: string }): Promise<{ says: string; outcome?: string }> {
+      return req<{ says: string; outcome?: string }>(`/api/silos/${encodeURIComponent(id)}/record/upgrades`, { method: 'POST', body: JSON.stringify(body) })
     },
     setField(id: string, body: { key: string; field: string; value: unknown; version?: string }): Promise<SiloSetFieldResult> {
       return req<SiloSetFieldResult>(`/api/silos/${encodeURIComponent(id)}/record/set-field`, { method: 'POST', body: JSON.stringify(body) })
@@ -1031,18 +1107,28 @@ export const api = {
       const qs = producers ? `?producers=${producers.map(encodeURIComponent).join(',')}` : ''
       return req<SiloConsequences>(`/api/silos/submissions/${encodeURIComponent(id)}/consequences${qs}`)
     },
+    // the engines the submitted app starts and what each could run on, asked
+    // before the approval (the same options as offers' `engines`)
+    // …and the Vault entries its apps cannot start without, held or not
+    async enginesOffered(id: string): Promise<{ engines: EngineOffered[]; secrets: Array<{ name: string; held: boolean }> }> {
+      const r = await req<{ engines: EngineOffered[]; secrets?: Array<{ name: string; held: boolean }> }>(
+        `/api/silos/submissions/${encodeURIComponent(id)}/engines`,
+      )
+      return { engines: r.engines, secrets: r.secrets ?? [] }
+    },
+    // `start` and `accounts` make it the add gesture: approve, give each app
+    // the accounts picked, start it — one request (`apps`: what became of each)
     approve(
       id: string,
-      body: { producers: string[]; automation: boolean; slotsOff?: string[]; conduct?: Record<string, 'use' | 'keep'> },
-    ): Promise<{ kind: string; silo: SiloDescriptor | null }> {
-      return req<{ kind: string; silo: SiloDescriptor | null }>(`/api/silos/submissions/${encodeURIComponent(id)}/approve`, {
-        method: 'POST',
-        body: JSON.stringify(body),
-      })
+      body: { digest: string; producers: string[]; automation: boolean; slotsOff?: string[]; conduct?: Record<string, 'use' | 'keep'> } & AddGesture,
+    ): Promise<Approved> {
+      return req<Approved>(`/api/silos/submissions/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(body) })
     },
+    // keepalive: a tab closing on the sheet that adds an app still takes it back
     reject(id: string, reason: string | null): Promise<{ rejected: string; reason: string | null }> {
       return req<{ rejected: string; reason: string | null }>(`/api/silos/submissions/${encodeURIComponent(id)}/reject`, {
         method: 'POST',
+        keepalive: true,
         body: JSON.stringify(reason ? { reason } : {}),
       })
     },
@@ -1059,8 +1145,12 @@ export const api = {
   },
   // this install's Silos version and whether a newer one is published
   // (server update-check.ts; Settings › About and the date line's chip)
-  update(): Promise<{ installed: string; kind: string; latest: string | null; newer: boolean; how: string }> {
+  update(): Promise<SilosUpdate> {
     return req('/api/update')
+  },
+  // Silos' own upgrade switch (server self-update.ts); auto only where offered
+  setUpdateSwitch(mode: 'manual' | 'auto' | 'pinned'): Promise<SilosUpdateSwitch> {
+    return req('/api/update/switch', { method: 'POST', body: JSON.stringify({ mode }) })
   },
   // Claude Code transcript retention (cleanupPeriodDays) — read, and the
   // only managed setting Silos writes to ~/.claude/settings.json.
@@ -1106,6 +1196,16 @@ export const api = {
   // the harness (Claude Code): versions per engine + `claude update` for
   // the console's binary. 409 while another update runs.
   // the engines the server registered, in registration order (design D.4)
+  // Settings › Engines: the engines that can be added, and adding/removing one
+  addableEngines(): Promise<{ engines: AddableEngine[]; stale: boolean; error?: string }> {
+    return req<{ engines: AddableEngine[]; stale: boolean; error?: string }>('/api/engines/addable')
+  },
+  addEngine(id: string): Promise<{ ok: true; id: string }> {
+    return req<{ ok: true; id: string }>('/api/engines/added', { method: 'POST', body: JSON.stringify({ id }) })
+  },
+  removeEngine(id: string): Promise<{ ok: true }> {
+    return req<{ ok: true }>(`/api/engines/added/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
   harnesses(): Promise<{ harnesses: HarnessDescriptor[] }> {
     return req<{ harnesses: HarnessDescriptor[] }>('/api/harnesses')
   },
@@ -1113,6 +1213,10 @@ export const api = {
     return req<HarnessStatus>('/api/harness')
   },
   // `opencode` runs `opencode upgrade`; default = `claude update`
+  // an engine's upgrade switch, written in the engine's own setting
+  setHarnessSwitch(harness: HarnessId, mode: 'manual' | 'auto' | 'pinned'): Promise<EngineSwitch> {
+    return req<EngineSwitch>('/api/harness/switch', { method: 'POST', body: JSON.stringify({ harness, mode }) })
+  },
   updateHarness(harness?: HarnessId): Promise<HarnessUpdate> {
     return req<HarnessUpdate>('/api/harness/update', { method: 'POST', ...(harness ? { body: JSON.stringify({ harness }) } : {}) })
   },
@@ -1258,23 +1362,33 @@ export const api = {
     },
     // `folder`: the page's folder — any file the server lists for it opens
     async read(path: string, folder?: string): Promise<string> {
-      const { content } = await req<{ content: string }>(
+      return (await api.memory.open(path, folder)).content
+    },
+    // what an editor opens: the text and its version, which the save gives back
+    open(path: string, folder?: string): Promise<{ content: string; version: string }> {
+      return req<{ content: string; version: string }>(
         `/api/memory/file?path=${encodeURIComponent(path)}${folder ? `&folder=${encodeURIComponent(folder)}` : ''}`,
       )
-      return content
     },
     // a write is judged against the server's own list (spec memory-places
     // T3): `confirmed` for the machine's files (409 without), `ignoreLine`
-    // on a create of the private file, `folder` the page's folder
+    // on a create of the private file, `folder` the page's folder;
+    // `version` what it was edited from, null for a new file (409
+    // «file-changed» when the disk holds another — ChangedOnDisk)
     write(
       path: string,
       content: string,
-      opts: { folder?: string; confirmed?: boolean; ignoreLine?: boolean } = {},
-    ): Promise<{ ok: boolean; backup: string | null; ignored?: boolean }> {
-      return req<{ ok: boolean; backup: string | null; ignored?: boolean }>('/api/memory/file', {
+      opts: { version: string | null; folder?: string; confirmed?: boolean; ignoreLine?: boolean },
+    ): Promise<{ ok: boolean; backup: string | null; version: string; ignored?: boolean }> {
+      return req<{ ok: boolean; backup: string | null; version: string; ignored?: boolean }>('/api/memory/file', {
         method: 'PUT',
         body: JSON.stringify({ path, content, ...opts }),
       })
+    },
+    // a new note in a memory folder: the server makes its file name from the
+    // title (400 `field: 'title'` when it can't) and answers the path
+    createNote(dir: string, title: string, content: string): Promise<{ ok: boolean; version: string; path: string }> {
+      return req<{ ok: boolean; version: string; path: string }>('/api/memory/file', { method: 'PUT', body: JSON.stringify({ dir, title, content }) })
     },
   },
   // the file viewer/editor: metadata, bytes (text or blob), and saving.
@@ -1288,12 +1402,16 @@ export const api = {
     },
     // text content (markdown/code) for inline render/edit.
     async text(path: string): Promise<string> {
+      return (await api.file.open(path)).text
+    },
+    // what an editor opens: the text and its version, which the save gives back
+    async open(path: string): Promise<{ text: string; version: string | null }> {
       const res = await fetch(`/api/file/raw?path=${encodeURIComponent(path)}`, { headers: { 'x-token': getToken() } })
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string }
         throw new ApiError(body.error ?? `HTTP ${res.status}`, res.status, body)
       }
-      return res.text()
+      return { text: await res.text(), version: res.headers.get('x-file-version') }
     },
     // bytes as a Blob (inline image/pdf, or a download with download=true) —
     // the caller creates/revokes the objectURL. Never puts the token in the URL.
@@ -1306,10 +1424,10 @@ export const api = {
       }
       return res.blob()
     },
-    write(path: string, content: string): Promise<{ ok: boolean; backup: string | null }> {
-      return req<{ ok: boolean; backup: string | null }>('/api/file', {
+    write(path: string, content: string, version: string | null): Promise<{ ok: boolean; backup: string | null; version: string }> {
+      return req<{ ok: boolean; backup: string | null; version: string }>('/api/file', {
         method: 'PUT',
-        body: JSON.stringify({ path, content }),
+        body: JSON.stringify({ path, content, version }),
       })
     },
     // Explorer: lists a folder (folders first). The resolved REAL path comes
@@ -1647,14 +1765,34 @@ export const api = {
     setProjectsDir(path: string | null): Promise<PlatformSettingsView> {
       return req<PlatformSettingsView>('/api/settings', { method: 'PATCH', body: JSON.stringify({ projectsDir: path }) })
     },
+    // the proxy in front of this install (IPs or CIDR ranges, [] for none): whose word the sign-in limit takes for a visitor's address
+    setTrustedProxies(ranges: string[]): Promise<PlatformSettingsView> {
+      return req<PlatformSettingsView>('/api/settings', { method: 'PATCH', body: JSON.stringify({ trustedProxies: ranges }) })
+    },
+  },
+  people: {
+    list(): Promise<PeopleView> {
+      return req<PeopleView>('/api/people')
+    },
+    add(email: string): Promise<PeopleView> {
+      return req<PeopleView>('/api/people', { method: 'POST', body: JSON.stringify({ email }) })
+    },
+    remove(email: string): Promise<PeopleView> {
+      return req<PeopleView>(`/api/people/${encodeURIComponent(email)}`, { method: 'DELETE' })
+    },
   },
   // Providers v1: inference providers (Settings › Accounts & providers and the
   // per-agent selector). Keys travel whole only TOWARD the server
   // (create/update); every response comes back masked.
   providers: {
     async list(): Promise<ProviderView[]> {
-      const { providers } = await req<{ providers: ProviderView[] }>('/api/providers')
+      const { providers, ownLoginEmpty } = await req<{ providers: ProviderView[]; ownLoginEmpty?: string[] }>('/api/providers')
+      ownLoginEmptySeen = ownLoginEmpty ?? []
       return providers
+    },
+    /** The engines whose own login has nothing to run on, as the last list() answered. */
+    ownLoginEmpty(): string[] {
+      return ownLoginEmptySeen
     },
     async create(input: ProviderCreateInput): Promise<ProviderView> {
       const { provider } = await req<{ provider: ProviderView }>('/api/providers', { method: 'POST', body: JSON.stringify(input) })
@@ -1777,7 +1915,7 @@ export const api = {
       const q = params.size ? `?${params}` : ''
       return req<{ pack: RolePack; skipped: string[] }>(`/api/agents/${encodeURIComponent(agentId)}/role-pack${q}`)
     },
-    async preview(pack: unknown, target: { id: string; name?: string; folder: string }): Promise<RolePackConsequences> {
+    async preview(pack: unknown, target: { id?: string; name?: string; folder: string }): Promise<RolePackConsequences> {
       const { consequences } = await req<{ consequences: RolePackConsequences }>('/api/role-packs/preview', {
         method: 'POST',
         body: JSON.stringify({ pack, target }),
@@ -1786,7 +1924,7 @@ export const api = {
     },
     async install(
       pack: unknown,
-      target: { id: string; name?: string; folder: string },
+      target: { id?: string; name?: string; folder: string },
       automations: string[],
       secrets: Record<string, string>,
       confirmCommands: string[] = [],
@@ -2012,4 +2150,82 @@ export const api = {
       })
     },
   },
+}
+
+// an engine an app instance may start, and the account the owner gave it
+// an account's login: it stands, it needs signing in again, or nothing answered
+export type LoginState = 'ok' | 'signed-out' | 'unknown'
+// what an engine an app starts runs on: a list in the order they are used —
+// one account at most today
+export interface RunsOn {
+  account: string
+  label: string
+  model?: string
+  login?: LoginState
+}
+export interface InstanceEngine {
+  engine: string
+  label: string
+  installed: boolean
+  runsOn: RunsOn[]
+  options: Array<{ id: string; label: string; handsKey?: boolean; models?: string[]; login?: LoginState }>
+}
+export interface EngineOffered extends Omit<InstanceEngine, 'runsOn'> {
+  app: string
+  target: string
+}
+export interface AppGiven {
+  id: string
+  silo: string
+  app: string
+  name: string
+  where: string
+  state: string
+  version?: string
+  availableVersion?: string
+  door: boolean
+  reach: 'owner' | 'app' | null
+  /** a start is offered for it now */
+  startable?: boolean
+  /** its upgrade switch */
+  upgrades?: 'manual' | 'auto' | 'pinned'
+  /** retired, and its data is still on the server: adding it again uses it */
+  dataKept?: boolean
+  /** while it starts or upgrades: what the kernel is doing, and the bytes */
+  stage?: string
+  stageDone?: number
+  stageTotal?: number
+  /** why it is not running, in the kernel's words */
+  why?: string
+  /** while it starts or upgrades: since when */
+  since?: string
+  engines: Array<Omit<InstanceEngine, 'options'> & { canGive?: boolean }>
+  providers: string[] | null
+  secrets: Array<{ name: string; held: boolean; optional?: boolean }>
+  /** it is part of Silos (no instance, no record): where it differs from an
+   *  app Silos installed. `needs` null = not read; `agents` their ids */
+  part?: { path: string; holds?: string; needs: number | null; agents: string[] }
+  /** a newer version of its silo waits for the owner */
+  update?: { from: string; version: string }
+  /** it is handed the owner's project folders */
+  takesProjects?: boolean
+  /** it says which machines it works on: a page that shows them keeps asking */
+  saysMachines?: boolean
+  /** the machines the app says it has besides `where`, in its own words; absent: it declares none, or was not asked yet */
+  machines?: Array<{ name: string; kind?: string; state?: string }>
+}
+export interface AddGesture {
+  start?: boolean
+  accounts?: Record<string, Record<string, { account: string; model?: string }>>
+}
+export interface Approved {
+  kind: string
+  silo: SiloDescriptor | null
+  apps?: Array<{ id: string; app: string; name: string; key: string; started: boolean; refused?: string }>
+}
+export interface AppsGiven {
+  apps: AppGiven[]
+  accounts: Array<{ id: string; label: string; kind: string; agents: string[]; apps: string[] }>
+  /** the project folders an app that takes them is handed; `agents` their ids */
+  projects?: Array<{ folder: string; name: string; there: boolean; agents: string[] }>
 }

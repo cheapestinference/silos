@@ -13,7 +13,7 @@
 //     OPENCODE_CONFIG_CONTENT, SILOS_API, and the agent's env (Vault first,
 //     platform plumbing after — the chat engine's order).
 //   · the provider the cockpit cascade resolved (the caller resolves it —
-//     ChatService.providerForTurn / consoleProviderFor, the Claude engine's
+//     ChatService.runsOnFor / consoleRunsOn, the Claude engine's
 //     cascade) and the model, as config (launch.ts providerLaunch)
 //     — the key only as SILOS_PROVIDER_KEY in the env, never in the
 //     config string or argv.

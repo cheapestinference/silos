@@ -66,7 +66,7 @@ export function UseLook({ siloId }: { siloId: string }) {
     <button
       type="button"
       onClick={() => choose({ theme: id })}
-      className="rounded-md bg-terracotta px-3 py-1.5 text-[13px] font-medium text-on-terracotta transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
+      className="rounded-md bg-terracotta-strong px-3 py-1.5 text-[13px] font-medium text-on-terracotta transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
     >
       Use this look
     </button>

@@ -4,8 +4,9 @@
 // Moved verbatim from resident.ts; Resident's tick calls it.
 import { randomUUID } from 'node:crypto'
 import { looksLikeRateLimit } from '../fallback.js'
+import { ConsoleBusyError } from '../console-handover.js'
 import type { SessionMeta } from '../types.js'
-import type { PendingResume } from '../pending-resumes-store.js'
+import { stoppedByArchive, type PendingResume } from '../pending-resumes-store.js'
 import { DEFAULT_MAX_RUNS_PER_DAY } from '../automations-types.js'
 import { MAX_RESUME_ATTEMPTS, RESUME_BATCH_PER_TICK } from './constants.js'
 import { ResidentPart, type ResidentCore } from './core.js'
@@ -108,6 +109,12 @@ export class PendingResumeSweep extends ResidentPart {
     let resetsAt: string | undefined
     let errorText: string | undefined
     let lockBusy = false
+    // Stopped (its Stop, the banner's Cancel, a /clear, a deletion): the
+    // record is gone at once, and nothing below may write it back.
+    const resend = this.deps.chat.openResendable(turnId, {
+      onStop: () => this.clearPending(pr),
+      withdrawn: () => this.deps.pendingResumes?.get(pr.folder, pr.sessionId) !== pr,
+    })
     try {
       for await (const ev of this.deps.chat.send({
         turnId,
@@ -117,8 +124,11 @@ export class PendingResumeSweep extends ResidentPart {
         cwd,
         unattended: true,
         // the owner's own chat turn, resent at its reset — nobody in front
-        // (the token carries both: class chat, unattended)
+        // (the token carries both: class chat, unattended): it runs with the
+        // conversation's prefs and the original turn's own overrides
         turn: { class: 'chat' },
+        ...(pr.overrides ? { overrides: pr.overrides } : {}),
+        ...(pr.permissionMode ? { permissionCeiling: pr.permissionMode } : {}),
       })) {
         this.deps.broadcast(ev)
         if (ev.ev === 'chat-ratelimit' && ev.status === 'rejected') {
@@ -133,10 +143,18 @@ export class PendingResumeSweep extends ResidentPart {
       // session") fires if the owner is mid-turn on THAT session — this
       // isn't a resume failure, just timing: the record is left intact
       // and retried on the next tick (never deleted for this reason).
-      if (/already in progress/.test(errorText)) lockBusy = true
+      // Same for a console mid-turn on the conversation (the console gate).
+      if (err instanceof ConsoleBusyError || /already in progress/.test(errorText)) lockBusy = true
+    } finally {
+      resend.close()
     }
-    if (lockBusy) return
+    // nothing was sent: the wait never eats the day's budget
+    if (lockBusy) {
+      this.resumesToday = Math.max(0, this.resumesToday - 1)
+      return
+    }
 
+    if (resend.stopped()) return
     if (ok && !rejected) {
       this.clearPending(pr)
       return
@@ -190,13 +208,10 @@ export class PendingResumeSweep extends ResidentPart {
 
   private upsertPending(pr: PendingResume): void {
     // strips the optional field if it's undefined (never persist `fallbackProviderId: undefined`)
-    const clean: PendingResume =
-      pr.fallbackProviderId === undefined
-        ? (() => {
-            const { fallbackProviderId: _drop, ...rest } = pr
-            return rest
-          })()
-        : pr
+    const { fallbackProviderId, ...rest } = pr
+    const kept: PendingResume = fallbackProviderId === undefined ? rest : pr
+    // archived while this resend ran: it is not stored to be sent on restore
+    const clean = this.deps.registry.get(pr.agentId)?.archived ? stoppedByArchive(kept) : kept
     this.deps.pendingResumes?.upsert(clean)
     this.deps.broadcast({ ev: 'pending-resume', pending: clean })
   }

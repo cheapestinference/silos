@@ -122,11 +122,34 @@ export async function fetchWho(token: string): Promise<string> {
   return typeof body.who === 'string' ? body.who : 'unknown'
 }
 
+// The credential is over (the server closed a websocket with WS_SIGNED_OUT):
+// a reload empties the page and lands on AuthGate, which asks who this
+// browser is now — the login screen, or the app again if another tab has
+// already signed back in.
+export function landOnGate(): void {
+  window.location.reload()
+}
+
+// A websocket handshake that failed says nothing about why: the server is
+// down, or the credential died while this browser slept and missed the close
+// code. Ask; only a clear «not the owner» leaves the page.
+export async function leaveIfSignedOut(): Promise<void> {
+  try {
+    if ((await fetchWho(getToken())) !== 'owner') landOnGate()
+  } catch {
+    // no answer: a network drop, the socket's own retries go on
+  }
+}
+
 // sign out (Settings › Access): revokes the session ON THE SERVER (the
 // session token stops working instantly, not only in this browser),
 // clears the local token and identity, and reloads.
 export async function signOutEverywhere(): Promise<void> {
   const t = getToken()
+  // cleared first: the server closes this page's websockets as it revokes,
+  // and that close may reload the page before the answer arrives
+  clearToken()
+  clearGoogleIdentity()
   if (t !== '') {
     try {
       await fetch('/api/auth/logout', { method: 'POST', headers: { 'x-token': t } })
@@ -134,7 +157,5 @@ export async function signOutEverywhere(): Promise<void> {
       // best-effort: if the server doesn't respond, the token expires on its own (7 days)
     }
   }
-  clearToken()
-  clearGoogleIdentity()
   window.location.reload()
 }

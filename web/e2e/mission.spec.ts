@@ -17,7 +17,7 @@
 // MissionBanner only mounts in the chat view, which is gated behind
 // silos.chatMode — helpers' `test` seeds that into localStorage before the
 // app boots, same idiom as every other banner-adjacent spec.
-import { test, expect, startServer, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
+import { test, expect, startServer, openConsole, agentRow, cleanupTempDirs, type E2EServer } from './helpers'
 
 let srv: E2EServer
 
@@ -32,6 +32,7 @@ test.afterAll(async () => {
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`${srv.url}/?token=${srv.token}`)
+  await openConsole(page)
   await expect(page.getByText('Silos').first()).toBeVisible()
 })
 

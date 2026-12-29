@@ -55,7 +55,7 @@ function CommandRunRow({ run, dense }: { run: Run & { command: NonNullable<Run['
         >
           <span
             data-testid="command-run-line"
-            className={`min-w-0 truncate font-mono text-[12px] tabular-nums ${run.status === 'failed' ? 'text-terracotta' : 'text-ink'}`}
+            className={`min-w-0 truncate font-mono text-[12px] tabular-nums ${run.status === 'failed' ? 'text-terracotta-strong' : 'text-ink'}`}
             title={line}
           >
             {line}
@@ -66,7 +66,7 @@ function CommandRunRow({ run, dense }: { run: Run & { command: NonNullable<Run['
             <button
               type="button"
               onClick={() => readSession(conversation.folder, conversation.id)}
-              className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 hover:bg-canvas hover:text-terracotta"
+              className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 hover:bg-canvas hover:text-terracotta-strong"
             >
               Read the hand-over
             </button>
@@ -76,7 +76,7 @@ function CommandRunRow({ run, dense }: { run: Run & { command: NonNullable<Run['
             data-testid="command-run-log-toggle"
             onClick={() => void toggle()}
             aria-expanded={open}
-            className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 hover:bg-canvas hover:text-terracotta"
+            className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 hover:bg-canvas hover:text-terracotta-strong"
           >
             {open ? 'Hide log' : 'Log'}
           </button>
@@ -88,7 +88,7 @@ function CommandRunRow({ run, dense }: { run: Run & { command: NonNullable<Run['
           {log === null ? (
             <p className="text-xs text-ink-2">Reading the log…</p>
           ) : log.error ? (
-            <p className="text-xs text-terracotta">Couldn’t read the log: {log.error}</p>
+            <p className="text-xs text-terracotta-strong">Couldn’t read the log: {log.error}</p>
           ) : log.text === null || log.text === '' ? (
             <p className="text-xs text-ink-2">{log.text === '' ? 'It printed nothing.' : 'This run left no log.'}</p>
           ) : (
@@ -116,7 +116,7 @@ function AgentRunRow({ run, dense }: { run: Run; dense: boolean }) {
   // plain words — then the agent's one sentence; the raw error rides the title.
   const failure = run.status === 'failed' ? explainRunError(run) : null
   const lead = failure ? (
-    <span className="min-w-0 truncate text-terracotta md:shrink-0" title={run.error}>
+    <span className="min-w-0 truncate text-terracotta-strong md:shrink-0" title={run.error}>
       {failure.text}
       {failure.retry ? <span className="text-ink-2"> · {failure.retry}</span> : null}
     </span>
@@ -125,11 +125,11 @@ function AgentRunRow({ run, dense }: { run: Run; dense: boolean }) {
   ) : run.status === 'ok' && run.outcome === 'nothing' ? (
     <span className="shrink-0 text-ink-2">no news</span>
   ) : (
-    <span className="shrink-0 text-ink">{runStatusLabel(run.status)}</span>
+    <span className="shrink-0 text-ink">{run.retriedBy ? 'hit the limit · retried' : runStatusLabel(run.status)}</span>
   )
   const resumes = resumesAtLabel(run)
   const detail =
-    run.status === 'waiting_reset' && resumes ? (
+    run.status === 'waiting_reset' && !run.retriedBy && resumes ? (
       <span className="shrink-0 text-xs text-ink-2">{resumes}</span>
     ) : run.status === 'skipped' && run.reason ? (
       <span className="min-w-0 truncate text-xs text-ink-2" title={run.reason}>
@@ -175,7 +175,7 @@ function AgentRunRow({ run, dense }: { run: Run; dense: boolean }) {
           <button
             type="button"
             onClick={() => void openSession(conversation.folder, conversation.id, { exact: true })}
-            className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 opacity-70 hover:bg-canvas hover:text-terracotta group-hover/run:opacity-100 max-md:-ml-1.5"
+            className="rounded-md px-1.5 py-0.5 text-xs text-ink-2 opacity-70 hover:bg-canvas hover:text-terracotta-strong group-hover/run:opacity-100 max-md:-ml-1.5"
           >
             Open conversation
           </button>

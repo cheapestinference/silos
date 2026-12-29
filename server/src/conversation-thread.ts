@@ -11,14 +11,21 @@ import type { LineageStore } from './lineage.js'
 import type { SessionMeta } from './types.js'
 
 export interface ThreadDeps {
-  metas: readonly SessionMeta[]
+  /** The indexed session with this id (the index's own O(1) read): a
+   *  thread is resolved for every conversation of a pass, so it never
+   *  walks the whole index. */
+  metaById: (id: string) => SessionMeta | null | undefined
   lineage: Pick<LineageStore, 'recentTipOf'> | null | undefined
   ancestry: Pick<Ancestry, 'ancestorIdsOf'>
 }
 
 export function conversationThread(meta: SessionMeta, d: ThreadDeps): { tip: SessionMeta; ids: string[] } {
-  const byKey = new Map(d.metas.map((m) => [`${m.folder}/${m.id}`, m]))
-  const mtimeOf = (k: string): number | null => byKey.get(k)?.mtime ?? null
-  const tip = d.lineage ? (byKey.get(d.lineage.recentTipOf(`${meta.folder}/${meta.id}`, mtimeOf)) ?? meta) : meta
+  // a lineage key is `<folder>/<id>`: the session with that id, when it is
+  // indexed under that folder
+  const byKey = (k: string): SessionMeta | null => {
+    const m = d.metaById(k.slice(k.lastIndexOf('/') + 1))
+    return m && `${m.folder}/${m.id}` === k ? m : null
+  }
+  const tip = d.lineage ? (byKey(d.lineage.recentTipOf(`${meta.folder}/${meta.id}`, (k) => byKey(k)?.mtime ?? null)) ?? meta) : meta
   return { tip, ids: [...new Set([meta.id, tip.id, ...d.ancestry.ancestorIdsOf(tip, true)])] }
 }

@@ -95,7 +95,7 @@ test('Tasks: the lens groups by team, the floor stays above, off in one click', 
 })
 
 test('Needs you: the escalated task, blocking, with the door to it', async ({ page }) => {
-  await go(page, '/')
+  await go(page, '/console')
   const region = await openNeedsYou(page)
   const row = region.getByText('site-ops#o1 stalled since')
   await expect(row).toBeVisible()

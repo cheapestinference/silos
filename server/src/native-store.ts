@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { backupCorruptJson } from './json-store.js'
 
 export interface NativeEntry {
@@ -60,9 +61,7 @@ export class NativeStore {
   }
 
   private write(s: Shape): void {
-    const tmp = this.file + '.tmp'
-    writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n')
-    renameSync(tmp, this.file)
+    replaceOwnFile(this.file, JSON.stringify(s, null, 2) + '\n')
     this.cache = s
   }
 }

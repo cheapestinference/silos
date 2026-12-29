@@ -33,7 +33,7 @@ const shot = (page: Page, name: string, fullPage = false): Promise<Buffer> => pa
 const GROWTH = "4 records written to Documents's files since it was uninstalled — no silo shows them"
 
 test("Home's doors to the silos: the growth line and the quiet «silos ›» line land on Settings › Silos; the pulse names open their page", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const growth = page.getByTestId('silo-growth')
   await expect(growth.getByRole('button', { name: GROWTH })).toBeVisible()
   await shot(page, 'home-growth-line.png')
@@ -43,12 +43,12 @@ test("Home's doors to the silos: the growth line and the quiet «silos ›» lin
   await expect(page.getByTestId('silo-installed-invoices')).toContainText('outstanding')
   await page.getByTestId('silo-installed-invoices').click()
   await expect(page).toHaveURL(/\/silo\/invoices$/)
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await growth.getByRole('button', { name: GROWTH }).click()
   await expect(page).toHaveURL(/\/settings\/silos$/)
   await expect(page.getByRole('heading', { name: 'Silos', exact: true })).toBeVisible()
   // the standing door: the quiet line under the pulse
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await page.getByTestId('home-silos-door').click()
   await expect(page).toHaveURL(/\/settings\/silos$/)
 })
@@ -60,7 +60,7 @@ test("Settings › Silos is the inventory's one address; the old /silos is gone"
   await expect(page.getByTestId('silo-door-open')).toBeVisible()
   // no alias: an unknown path falls to Home
   await page.goto(`${srv.url}/silos?token=${srv.token}`)
-  await expect(page.getByTestId('pulse')).toBeVisible()
+  await expect(page.getByTestId('home-title')).toBeVisible()
 })
 
 test('the three groups, in plain words — each with the gesture it can actually take', async ({ page }) => {
@@ -127,7 +127,7 @@ test('Reinstall… lands on the dialog; approving brings documents back and the 
   await expect(main.getByTestId('silo-installed-documents')).toContainText('Active')
   await expect(main.locator('[data-testid^="silo-uninstalled-"]')).toHaveCount(0)
 
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.getByRole('heading', { level: 1 }).or(page.getByTestId('pulse')).first()).toBeVisible()
   await expect(page.getByTestId('silo-growth')).toHaveCount(0)
 })

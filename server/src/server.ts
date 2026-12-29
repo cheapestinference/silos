@@ -1,4 +1,5 @@
 import type { Initiative } from './initiative.js'
+import type { TurnChanges } from './turn-changes.js'
 import type { LoadsScopesStore } from './loads-scopes.js'
 import type { PlansOrigins } from './plans-origins.js'
 import { initiativeRoutes } from './routes/initiative.js'
@@ -24,6 +25,8 @@ import type { AgentRegistry } from './agent-registry.js'
 import type { SessionStore } from './session-store.js'
 import type { NativeStore } from './native-store.js'
 import type { LineageStore } from './lineage.js'
+import { makeConsoleGate } from './console-handover.js'
+import type { WalkFrom } from './ancestry.js'
 import { SessionOwners } from './session-owner.js'
 import type { ChatService } from './chat-service.js'
 import type { ExecService } from './exec-service.js'
@@ -57,6 +60,7 @@ import { skillRoutes } from './routes/skills.js'
 import { switchFolderSkill, type ServedSeam } from './folder-loads.js'
 import { agentRoutes } from './routes/agents.js'
 import { sessionRoutes } from './routes/sessions.js'
+import type { ListPricesStore } from './list-prices.js'
 import { chatRoutes } from './routes/chat.js'
 import { vaultRoutes, type VaultRoutesCtx } from './routes/vault.js'
 import { messageRoutes } from './routes/messages.js'
@@ -86,8 +90,9 @@ import { PLATFORM_LOCATION } from './silos/reader.js'
 import type { SiloActions } from './silos/actions.js'
 import type { SiloInstaller } from './silos/installer.js'
 import type { SiloOperatorStore } from './silos/operator.js'
-import { fallbackHarness, findHarness, harnessOf } from './harnesses/registry.js'
-import type { HarnessId, HarnessServerHooks, ServerHookContext } from './harnesses/contract.js'
+import { fallbackHarness, findHarness, harnessById, harnessForId, harnessOf } from './harnesses/registry.js'
+import { bornInConsole } from './console-open.js'
+import type { AddedEngines, HarnessId, HarnessServerHooks, ServerHookContext } from './harnesses/contract.js'
 import type { StallSnapshot } from './loop-stalls.js'
 import type { GatewayModelsRefresher } from './gateway-models.js'
 import type { ConversationPrefsStore } from './conversation-prefs.js'
@@ -104,8 +109,10 @@ import {
   composeInbox,
   engineCompatRow,
   engineUnwiredRow,
+  engineUpdateRow,
   folderRefusedRow,
   projectsFolderFileRow,
+  trashLeftoversRow,
   silosUpdateRow,
   inboxSignature,
   RESIDENT_TICK_MS,
@@ -115,6 +122,8 @@ import {
   type TaskFlowFact,
 } from './inbox.js'
 import { installedVersion, type UpdateCheck } from './update-check.js'
+import { waitsOnOwner } from './waits-on-owner.js'
+import { SelfUpdateError, type SelfUpdate } from './self-update.js'
 import { agentNameOf, kernelInboxRows, limitedProviders } from './inbox-source.js'
 
 // The inbox, for whoever runs beside the server (the digest, the doorbell):
@@ -139,10 +148,10 @@ import { VisitsStore, composeSince, weeklyPercentOf, type HomeSince, type SinceF
 import type { DigestStore, NotificationPrefsStore } from './digest-job.js'
 import type { PushSubscriptionsStore, WebPushDoorbell } from './web-push.js'
 import { planProgressOf, PLANS_SILO } from './plans-floor.js'
-import type { TaskModeEngine } from './task-mode/engine.js'
+import type { TaskModeEngine, UnreadablePlanTasks } from './task-mode/engine.js'
 import { isUnread } from './unread.js'
 import type { ModelCatalog } from './model-catalog.js'
-import type { PendingResumesStore } from './pending-resumes-store.js'
+import { withdrawPendingOnLeave, type PendingResumesStore } from './pending-resumes-store.js'
 import type { VaultStore } from './vault-store.js'
 import type { AgentStateStore } from './agent-state.js'
 import type { HeartbeatClock } from './heartbeat.js'
@@ -152,8 +161,11 @@ import { heartbeatRoutes } from './routes/heartbeat.js'
 import { controlOf, degradedWhy, heartbeatOf, positionOf } from './control.js'
 import { servable } from './project-scope.js'
 import { heartbeatAutomationId } from './heartbeat.js'
-import { LoginRateLimiter, STATE, cookieOf, readSignInPick, type SilosIdClient } from './silos-id.js'
+import { SocketCredentials } from './socket-credentials.js'
+import { LoginRateLimiter, STATE, cookieOf, readSignInPick, signInClientKey, type SilosIdClient } from './silos-id.js'
 import { SessionTokenStore } from './session-tokens.js'
+import type { PeopleStore } from './people-store.js'
+import { peopleRoutes } from './routes/people.js'
 import type { PeerRegistry } from './harnesses/claude-code/peer-registry.js'
 import type { FenceOverlay, FenceScope } from './territory.js'
 import { territoriesOf } from './territory.js'
@@ -166,6 +178,10 @@ import type { ExecutionsSource } from './silos/executions.js'
 import { agentMayRead, agentMayWrite, anonymousMayRead, agentWriteNeedsTurn, isEgressPath, isWriteClass } from './agent-authz.js'
 import { PROCESS_SILO, type ProcessRecords, type ProcessView, type StopResult } from './silos/processes.js'
 import type { WorktreeRecords } from './silos/worktrees.js'
+import type { InstanceRecords, VerbResult } from './apps/instances.js'
+import { DoorPass } from './apps/door-pass.js'
+import { createDoor, frontDoor, noteRoute, noteWebDist, type Door, type DoorApp } from './apps/door.js'
+import { createServer as createHttpServer } from 'node:http'
 import { conversationThread } from './conversation-thread.js'
 import type { KernelVerbImpl } from './silos/actions.js'
 import { egressRoutes } from './routes/egress.js'
@@ -278,6 +294,9 @@ export interface ServerDeps {
   // Ping/pong health interval for /ws/terminal/:id — injectable for tests
   // (default 30_000, see the comment on the route registration below).
   terminalPingMs?: number
+  // How often open websockets are asked whether their credential still holds
+  // (socket-credentials.ts) — injectable for tests (default 5_000).
+  socketSweepMs?: number
   webDist?: string
   accountPath?: string // injectable path for ~/.claude.json (default: the real one, see below) — for tests
   claudeSettingsPath?: string // ~/.claude/settings.json (injectable for tests)
@@ -347,6 +366,7 @@ export interface ServerDeps {
   // Settings button that runs `claude update`. Optional, same criterion as
   // support — without it /api/harness* aren't registered.
   harness?: HarnessService
+  addedEngines?: AddedEngines
   // The Silo Standard's registry (silos/registry.ts): the silos this Silos
   // knows, with the kernel's status of each. Optional, same criterion as
   // harness — without it GET /api/silos isn't registered.
@@ -433,6 +453,7 @@ export interface ServerDeps {
   verifyFetch?: typeof fetch
   // the live re-reader of every key's model listing (gateway-models.ts) — the refresh route calls it
   gatewayModels?: GatewayModelsRefresher
+  listPrices?: Pick<ListPricesStore, 'current'>
   // Cabin: the cascade's conversation level + the honest model catalog —
   // BOTH optional (same criterion as automations/resident): without
   // convPrefs, the /api/conversations/:folder/:id/prefs routes aren't
@@ -501,6 +522,9 @@ export interface ServerDeps {
   // of handing out the static one. Default: an in-memory store (tests);
   // index.ts injects the one persisted to ~/.silos/sessions.json. See session-tokens.ts.
   sessions?: SessionTokenStore
+  // The people the owner added (people-store.ts): they sign in beside the
+  // owner. Absent: no /api/people, nobody but the owner.
+  people?: PeopleStore
   // A FRESH per-request allowlist: a session whose email leaves it stops
   // working on the next request. Default: the Silos ID client's owner
   // emails (SILOS_OWNER_EMAIL).
@@ -530,6 +554,8 @@ export interface ServerDeps {
   // whether a newer Silos is published (update-check.ts) — only the real
   // entry (index.ts) passes one, so no test server ever asks the registry
   updateCheck?: UpdateCheck
+  // Silos' own upgrade switch (self-update.ts) — only the real entry
+  selfUpdate?: Pick<SelfUpdate, 'view' | 'setMode' | 'row'>
   announce?: AnnounceBox
   // the task threads read once per `ttlMs` (index.ts threadsOfTasks): the
   // session → tasks routes (session-tasks.ts) read the CURRENT ids through
@@ -542,6 +568,39 @@ export interface ServerDeps {
   // the kernel kind `worktree` (silos/worktrees.ts, the System silo): the
   // kernel-verb remove-worktree. Absent: none.
   worktrees?: Pick<WorktreeRecords, 'removeRecord' | 'branchStateFor'>
+  // the kernel kind `instance` (apps/instances.ts, silos with apps): the
+  // kernel-verbs start/stop/retire/open/signin-instance. Absent: none.
+  instances?: Pick<
+    InstanceRecords,
+    | 'start'
+    | 'stop'
+    | 'retire'
+    | 'open'
+    | 'signin'
+    | 'upgrade'
+    | 'rollback'
+    | 'setSwitch'
+    | 'get'
+    | 'offers'
+    | 'place'
+    | 'engineAccounts'
+    | 'enginesOffered'
+    | 'checkPicks'
+    | 'takePicks'
+    | 'secretsHeld'
+    | 'readLogins'
+    | 'readMachines'
+    | 'projects'
+    | 'giveAccount'
+    | 'reachOf'
+    | 'setReach'
+    | 'given'
+    | 'refreshChoices'
+  >
+  // the apps that answer on Silos' own address (apps/door.ts) — absent: no door
+  doorApps?: () => DoorApp[]
+  // what each turn changed in its folder (turn-changes.ts)
+  turnChanges?: Pick<TurnChanges, 'list' | 'patch'>
   // read a silo again when what it presents moved since its last reading
   // (index.ts: the System silo's gauges, at most one scan old) — the records
   // routes call it before they answer
@@ -562,6 +621,11 @@ export interface ServerDeps {
   // the closed plans with how many open tasks each
   // still holds (index.ts — plans-closed.ts). Absent: no row.
   closedPlans?: () => ReadonlyArray<{ key: string; title: string; folder: string | null; file: string; open: number }>
+  // the closed plan files (the list's archives too) that can't be read, or
+  // with an id on several tasks — said beside the live plans' unreadable tasks
+  closedUnreadable?: () => readonly UnreadablePlanTasks[]
+  // what the trash's purge could not remove (trash-purge.ts). Absent: no row
+  trashLeftovers?: () => readonly string[]
 }
 
 export interface SessionView extends SessionMeta {
@@ -592,6 +656,11 @@ export interface SessionView extends SessionMeta {
   // parent: the client shows it as its own conversation, while the live
   // console still follows the whole thread. Absent = a continuation.
   parentKind?: 'clear'
+  // the key of the console this session was born in (console-open.ts
+  // bornInConsole) — NOT its id: an engine may mint its own. How the client
+  // knows that its open new console became this conversation. Absent while no
+  // console is known for it.
+  consoleKey?: string
   // Durable unread state: this conversation is "unread" — the agent
   // replied and the owner hasn't opened it since. Derived on the server
   // from mtime + lastRole + seen.json (see unread.ts); false when no
@@ -759,7 +828,31 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // answered 414 for any folder past 100 chars. The bound is PATH_MAX
   // (4096) in its encoded form — every byte may become %XX — and Node's
   // 16 KB header limit still caps the request line above it.
-  const app = Fastify({ logger: false, routerOptions: { maxParamLength: MAX_PATH_PARAM } })
+  // The door (apps/door.ts) stands in FRONT of everything the server
+  // answers: a request or a WebSocket upgrade at an address an installed
+  // app holds goes to that app before Silos' own auth hook, routes and
+  // websocket endpoints see it. Filled below, once the credentials it strips
+  // are known.
+  const doorBox: { v: Door | null } = { v: null }
+  const app = Fastify({
+    logger: false,
+    routerOptions: { maxParamLength: MAX_PATH_PARAM },
+    serverFactory: (handler) => frontDoor(createHttpServer(handler), () => doorBox.v),
+  })
+  // the kernel's own first segments are what it really serves (apps/door.ts)
+  app.addHook('onRoute', (route) => {
+    noteRoute(route.url)
+  })
+  noteWebDist(webDist)
+  // Silos' own pages are never shown in a frame (an app's are, by Silos alone: the door)
+  app.addHook('onSend', async (_req, reply, payload) => {
+    const type = String(reply.getHeader('content-type') ?? '')
+    if (!type.startsWith('text/html')) return payload
+    const csp = reply.getHeader('content-security-policy')
+    if (csp === undefined) void reply.header('content-security-policy', "frame-ancestors 'none'")
+    else if (!/frame-ancestors/i.test(String(csp))) void reply.header('content-security-policy', `${String(csp)}; frame-ancestors 'none'`)
+    return payload
+  })
 
   // Who a session "belongs" to: the native-owner override (the agent that
   // created it via Silos) rules over folder-based classification if
@@ -827,7 +920,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // (thread-tools.ts — index.ts hands the shared one; the box is filled
   // in the WS scope below, deferring each send)
   const announce: AnnounceBox = deps.announce ?? { send: () => {} }
-  const absorbRotations = deps.absorbRotations ?? makeAbsorbRotations({ lineage, terminals, index, announce })
+  const leftBehind = withdrawPendingOnLeave(pendingResumes, (m) => broadcast(m))
+  const absorbRotations = deps.absorbRotations ?? makeAbsorbRotations({ lineage, terminals, index, announce, onCleared: leftBehind })
 
   // plan files (plans/*.plan.json) an agent's conversations WROTE — by
   // Write/Edit or by naming the path in a command — wherever they live.
@@ -911,13 +1005,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   })
   // ONE tmux listing for the whole ancestry (was a probe per ancestor); a
   // listing tmux did not answer finds no console, as a failed probe did
-  const consoleKeyFor = async (m: SessionMeta): Promise<string> => {
+  // An engine that mints its own ids has its console under the key its id is
+  // bound to.
+  const consoleKeyFor = async (m: WalkFrom): Promise<string> => {
+    const bound = terminals.keyOfNativeId(m.id)
+    if (bound !== null) return bound
     const ids = ancestorIdsOf(m, true)
     if (ids.length === 0) return m.id
     const live = new Set((await terminals.listConsoles()).map((c) => c.key))
     for (const id of ids) if (live.has(id)) return id
     return m.id
   }
+  // Every turn on an existing session enters here (ChatService.send, whoever
+  // starts it): the thread's console, its busy check, its handover.
+  const consoleGate = makeConsoleGate({
+    terminals,
+    threadKeyOf: (id) => {
+      try {
+        absorbRotations()
+      } catch {
+        /* the links already known answer */
+      }
+      return consoleKeyFor(metaById(id) ?? { id })
+    },
+    writtenBy: (key, id) => {
+      if (terminals.keyOfNativeId(id) === key) return metaById(id)
+      const own = metaById(id) ?? metaById(key)
+      const mtimeOf = (k: string): number | null => metaById(k.slice(k.lastIndexOf('/') + 1))?.mtime ?? null
+      const tip = own && lineage ? metaById(lineage.recentTipOf(`${own.folder}/${key}`, mtimeOf).slice(own.folder.length + 1)) : null
+      return [metaById(id), metaById(key), tip].reduce((a, b) => (b !== null && (a === null || b.mtime > a.mtime) ? b : a), null)
+    },
+  })
+  chat.useConsoleGate(consoleGate)
   // agentId → the id of its not-yet-persisted "new conversation" console
   // (see POST /api/console); archive tears it down with the rest
   const freshConsoles = new Map<string, string>()
@@ -983,6 +1102,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const byMessage = birth?.kind === 'message' ? birth : null
     const byTask = birth?.kind === 'task' ? birth : null
     const nested = birth ? null : owners.nestedOf(m)
+    const consoleKey = bornInConsole(harnessById(harnessForId(m.id)), m.id, {
+      keyOfNativeId: (id) => terminals.keyOfNativeId(id),
+      threadFirstId: () => ancestorIdsOf(m, true, Infinity).at(-1) ?? m.id,
+    })
     // a run's cause
     const runCause = automations ? (causeOf ? causeOf(m.id, born) : runCauseFor(m.id, born, automations)) : null
     return {
@@ -1004,6 +1127,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       unread: seen && !byMessage ? isUnread(m.lastRole, m.mtime, seen.get(m.folder, m.id)) : false,
       ...(parentKey !== null ? { parentKey } : {}),
       ...(cleared ? { parentKind: 'clear' as const } : {}),
+      ...(consoleKey !== undefined ? { consoleKey } : {}),
       ...(peer ? { peer } : {}),
       ...(runCause !== null ? { runCause } : {}),
     }
@@ -1030,7 +1154,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const sessions = deps.sessions ?? new SessionTokenStore()
   const allowlist = deps.allowlist ?? (() => silosId?.ownerEmails ?? [])
   const ownerToken = deps.ownerToken ?? (() => token)
-  const isEmailAllowed = (email: string): boolean => allowlist().some((e) => e.toLowerCase() === email.toLowerCase())
+  const isOwnerEmail = (email: string): boolean => allowlist().some((e) => e.toLowerCase() === email.toLowerCase())
+  // who may sign in: the owner's emails ∪ the people the owner added
+  const people = deps.people ?? null
+  const isEmailAllowed = (email: string): boolean => isOwnerEmail(email) || (people?.has(email) ?? false)
+  // the owner: an owner's email signed in, or the access token — never a
+  // person the owner added, never an agent's bearer
+  const isOwnerRequest = (req: FastifyRequest): boolean =>
+    req.agentId === undefined && req.ownerCredential === true && (req.sessionEmail === undefined || isOwnerEmail(req.sessionEmail))
   // Unclaimed: Silos ID is on but NOBODY may sign in yet (no
   // SILOS_OWNER_EMAIL, nothing claimed). The claim is the one way in, and
   // it starts behind the access token. Re-read per request: the moment a
@@ -1104,7 +1235,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // fact a remote client cannot forge. On the default 127.0.0.1 binding every
   // peer is loopback and nothing changes.
   const LOOPBACK_PEER = /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/i
-  const isLocalRequest = (req: FastifyRequest): boolean => {
+  const isLocalRequest = (req: Pick<FastifyRequest, 'headers'> & { socket?: { remoteAddress?: string | undefined } | null }): boolean => {
     if (!LOOPBACK_PEER.test(req.socket?.remoteAddress ?? '')) return false
     if (!HOST_LOCAL.test(req.headers.host ?? '')) return false
     for (const h of FORWARDING_HEADERS) {
@@ -1115,10 +1246,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return true
   }
 
-  const authed = (req: FastifyRequest): boolean => {
+  // the owner credential a request presents ('' = none)
+  const presentedCredential = (req: FastifyRequest): string => {
     const q = (req.query as Record<string, unknown>)?.token
     const h = req.headers['x-token']
-    const t = (typeof h === 'string' ? h : typeof q === 'string' ? q : '').trim()
+    return (typeof h === 'string' ? h : typeof q === 'string' ? q : '').trim()
+  }
+  const isOwnerCredential = (t: string): boolean => {
     // Constant-time, same criterion as resident.ts's secretsMatch — the
     // global token protects all of /api/* and /ws*, the same consistency
     // as the hook secret. The static file token ALWAYS works (a manual
@@ -1131,6 +1265,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const session = sessions.validate(t)
     return session !== null && isEmailAllowed(session.email)
   }
+  const authed = (req: FastifyRequest): boolean => isOwnerCredential(presentedCredential(req))
+  // open websockets answer to the same predicate for as long as they live
+  const socketCredentials = new SocketCredentials(isOwnerCredential)
+  // …and so does what is held open through an app's door
+  const socketSweep = setInterval(() => {
+    socketCredentials.sweep()
+    doorBox.v?.sweep()
+  }, deps.socketSweepMs ?? 5_000)
+  socketSweep.unref?.()
+  app.addHook('onClose', async () => {
+    clearInterval(socketSweep)
+  })
 
   // The agent an `Authorization: Bearer` names: undefined = no bearer at
   // all; null = a bearer that names no live agent. The SCHEME alone
@@ -1146,6 +1292,25 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const resolved = bearer === '' ? null : (agentTokens?.agentIdOf(bearer) ?? null)
     const live = resolved === null ? null : registry.get(resolved)
     return live && !live.archived ? resolved : null
+  }
+
+  const doorPass = new DoorPass(() => ownerToken())
+  // the door, now that what signs a request in to Silos is known: a bearer of
+  // Silos' own (the owner's token, a session, an agent's) never reaches an app
+  if (deps.doorApps) {
+    const doorApps = deps.doorApps
+    doorBox.v = createDoor({
+      apps: doorApps,
+      isKernelCredential: (t) =>
+        secretsMatch(ownerToken(), t) || (silosId !== null && sessions.validate(t) !== null) || (agentTokens?.agentIdOf(t) ?? null) !== null,
+      // the kernel's sign-in in front of the door: from this machine (where the
+      // app's own port is reachable anyway), or a browser the owner or a person
+      // they added signed in, while that session lives
+      admits: (req) =>
+        isLocalRequest(req) ||
+        doorPass.valid(DoorPass.of(req.headers.cookie), (e, session) => silosId !== null && isEmailAllowed(e) && sessions.emailOfSession(session) === e),
+      local: isLocalRequest,
+    })
   }
 
   // The 401 of a write (or websocket upgrade) with no identity — the error
@@ -1257,6 +1422,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     // (x-token / ?token=) or a login session — local or remote alike.
     if (authed(req)) {
       req.ownerCredential = true
+      const credential = presentedCredential(req)
+      const session = secretsMatch(ownerToken(), credential) ? null : sessions.validate(credential)
+      if (session) req.sessionEmail = session.email
+      if (isUpgrade) socketCredentials.admit(req.raw, presentedCredential(req))
       deps.onOwnerActivity?.()
       return
     }
@@ -1322,15 +1491,56 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // (update-check.ts; Settings › About). Owner-only like every /api route an
   // agent's allow-list does not name. Without a checker (tests, or the real
   // entry opted out) it answers the version alone.
-  app.get('/api/update', async () =>
-    deps.updateCheck ? deps.updateCheck.status() : { installed: installedVersion(), kind: 'npm', latest: null, newer: false, how: '' },
-  )
+  app.get('/api/update', async () => ({
+    ...(deps.updateCheck ? deps.updateCheck.status() : { installed: installedVersion(), kind: 'npm', latest: null, newer: false, how: '' }),
+    ...(deps.selfUpdate ? { switch: deps.selfUpdate.view() } : {}),
+  }))
+  // Silos' own upgrade switch: the owner's alone; auto only where offered
+  app.post<{ Body: { mode?: unknown } | null }>('/api/update/switch', async (req, reply) => {
+    if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "Silos' upgrade switch is the owner's" })
+    if (!deps.selfUpdate) return reply.code(404).send({ error: 'this server has no upgrade switch' })
+    try {
+      return deps.selfUpdate.setMode(req.body?.mode)
+    } catch (err) {
+      if (err instanceof SelfUpdateError) return reply.code(409).send({ error: err.message })
+      throw err
+    }
+  })
+
+  // ——— people (routes/people.ts) ———
+  // «The owner» for managing them: the access token, or a session under an
+  // owner's email — never an added person's, never an agent's bearer.
+  if (people) {
+    peopleRoutes(app, {
+      people,
+      ownerEmails: allowlist,
+      remoteSignIn: silosId !== null,
+      address: silosId?.publicOrigin ?? null,
+      isOwner: isOwnerRequest,
+      // everything an email was handed ends at once: its sessions, the
+      // websockets they opened, what it holds open through an app's door (the
+      // door's pass is refused from here by itself) and its push devices
+      endAccess: (email) => {
+        if (isEmailAllowed(email)) return // it is an owner's too: nothing ends
+        sessions.revokeEmail(email)
+        socketCredentials.sweep()
+        doorBox.v?.cut((r) => doorPass.who(DoorPass.of(r.headers.cookie))?.toLowerCase() === email.toLowerCase())
+        deps.push?.devices.removeBy(email)
+      },
+    })
+  }
 
   // ——— sign-in config (Silos ID or nothing) ———
   // Without Silos ID: config responds {enabled:false} — the local token flow
   // (?token= in the URL the server prints) remains the only remote auth.
   // The ?token= hatch works WITH Silos ID too: the manual escape hatch.
-  const loginLimiter = new LoginRateLimiter(10, 60_000, deps.authNow ?? Date.now)
+  // Counted per visitor (signInClientKey), start and callback apart: neither
+  // a stranger's attempts nor one's own starts use up the way back in.
+  const startLimiter = new LoginRateLimiter(10, 60_000, deps.authNow ?? Date.now)
+  const callbackLimiter = new LoginRateLimiter(10, 60_000, deps.authNow ?? Date.now)
+  const signInClient = (req: FastifyRequest): string => {
+    return signInClientKey(req.socket?.remoteAddress ?? '', deps.platformSettings?.trustedProxies() ?? [], req.headers)
+  }
 
   app.get('/api/auth/config', async () => (silosId ? { enabled: true, mode: 'silos-id', ...(claimable() ? { claim: true } : {}) } : { enabled: false }))
 
@@ -1354,7 +1564,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/auth/silos-id/start', async (req: FastifyRequest, reply: FastifyReply) => {
     if (!silosId) return reply.code(404).send({ error: 'Silos ID login not configured' })
-    if (!loginLimiter.allow(req.ip)) return landWithError(reply, 'too many sign-in attempts — wait a minute')
+    if (!startLimiter.allow(signInClient(req))) return landWithError(reply, 'too many sign-in attempts — wait a minute')
     const pick = readSignInPick(req.query as Record<string, unknown>)
     if (pick === null) return landWithError(reply, 'that email address doesn’t look right — check it and send the link again')
     // Unclaimed: only the deployer may start a sign-in — the access token
@@ -1373,7 +1583,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get('/api/auth/silos-id/callback', async (req: FastifyRequest, reply: FastifyReply) => {
     if (!silosId) return reply.code(404).send({ error: 'Silos ID login not configured' })
     reply.header('set-cookie', bindCookie('', 0)) // the binding is single use too
-    if (!loginLimiter.allow(req.ip)) return landWithError(reply, 'too many sign-in attempts — wait a minute')
+    if (!callbackLimiter.allow(signInClient(req))) return landWithError(reply, 'too many sign-in attempts — wait a minute')
     const q = req.query as Record<string, unknown>
     const pass = typeof q.pass === 'string' ? q.pass : ''
     const state = typeof q.state === 'string' && STATE.test(q.state) ? q.state : null
@@ -1381,7 +1591,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!state || pass === '') return landWithError(reply, 'malformed sign-in — start again')
     try {
       const who = await silosId.complete(pass, state, bind)
-      if (!isEmailAllowed(who.email)) {
+      // (a claim is written even when that email was already added)
+      if (!isEmailAllowed(who.email) || (who.claim && claimable())) {
         // The claim: a sign-in the access token started, completed while
         // the instance is STILL unclaimed, writes its verified email as
         // the owner — the one moment an email outside the (empty)
@@ -1407,16 +1618,22 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   })
 
   // Sign out with REAL revocation: deletes the session on the server — the
-  // token stops working right then, not just in the browser's localStorage.
+  // token stops working right then, not just in the browser's localStorage,
+  // and the websockets it opened are closed.
   // Public like the rest of /api/auth/* (revoking requires KNOWING the
   // token — whoever has it already owns the session; there's no oracle:
   // the response is 200 whether it exists or not). The static token is
   // never revoked through here.
-  app.post('/api/auth/logout', async (req: FastifyRequest) => {
+  app.post('/api/auth/logout', async (req: FastifyRequest, reply: FastifyReply) => {
     const h = req.headers['x-token']
     const body = req.body as { token?: unknown } | null
     const t = (typeof h === 'string' ? h : body && typeof body.token === 'string' ? body.token : '').trim()
-    if (t !== '' && !secretsMatch(ownerToken(), t)) sessions.revoke(t)
+    if (t !== '' && !secretsMatch(ownerToken(), t) && sessions.revoke(t)) socketCredentials.sweep()
+    // this browser's door pass ends with it, and what it holds open through a door
+    const pass = DoorPass.of(req.headers.cookie)
+    if (pass !== null) doorBox.v?.cut((r) => !isLocalRequest(r) && DoorPass.of(r.headers.cookie) === pass)
+    doorBox.v?.sweep()
+    reply.header('set-cookie', DoorPass.clear())
     return { ok: true }
   })
 
@@ -1443,7 +1660,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const conversationProcesses = deps.processes
     ? ((src) => ({
         of: (m: SessionMeta): ConversationProcess[] => {
-          const { ids } = conversationThread(m, { metas: index.allSessions(), lineage, ancestry: owners.ancestry })
+          const { ids } = conversationThread(m, { metaById: (id) => index.metaById(id), lineage, ancestry: owners.ancestry })
           const label = processStateLabels()
           return src.ofSessions(ids).map((v) => ({ ...v, key: `${PLATFORM_LOCATION}/${v.id}`, stateLabel: label(v.state) }))
         },
@@ -1488,6 +1705,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           },
         }
       : {}),
+    ...(deps.instances
+      ? ((inst) => {
+          const said = (r: VerbResult) => (r.ok ? { ok: true as const, value: { ...r.value } } : r)
+          return {
+            'start-instance': async (recordId: string, by: string) => said(await inst.start(recordId, by)),
+            'stop-instance': async (recordId: string, by: string) => said(await inst.stop(recordId, by)),
+            'retire-instance': async (recordId: string, by: string) => said(await inst.retire(recordId, by)),
+            'upgrade-instance': async (recordId: string, by: string) => said(await inst.upgrade(recordId, by)),
+            'rollback-instance': async (recordId: string, by: string) => said(await inst.rollback(recordId, by)),
+            'open-instance': async (recordId: string, _by: string, c: { local: boolean }) => said(await inst.open(recordId, c)),
+            'signin-instance': async (recordId: string, _by: string, c: { local: boolean; origin?: string }) => said(await inst.signin(recordId, c)),
+          }
+        })(deps.instances)
+      : {}),
   }
   sessionRoutes(app, {
     ...(toolHealth ? { toolHealth } : {}),
@@ -1506,6 +1737,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     pendingResumes,
     automations,
     executions,
+    ...(deps.listPrices ? { listPrices: deps.listPrices } : {}),
     hooks,
     view,
     validParams,
@@ -1525,6 +1757,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ...(deps.controlOf ? { controlOf: deps.controlOf, positionOf: positionNow } : {}),
     ...(conversationProcesses ? { processes: conversationProcesses } : {}),
     ...(deps.worktrees ? { worktrees: deps.worktrees } : {}),
+    ...(deps.turnChanges ? { turnChanges: deps.turnChanges } : {}),
   })
 
   // Roster/projects/muted/prefs + MCP states — moved to routes/workspace.ts.
@@ -1622,6 +1855,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   // The agents' own surface — moved to routes/agents.ts.
   agentRoutes(app, {
+    ...(pendingResumes ? { pendingResumes } : {}),
     ...(toolHealth ? { toolHealth } : {}),
     ...(siloRegistry
       ? {
@@ -1768,7 +2002,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // — and the engines' compatibility verdicts (harness.ts, cached 60 s), so
   // the engine row (inbox.ts engineCompatRow) reads a recent one
   const warmInboxReadings = (): Promise<unknown> => {
-    const compat = harness ? harness.compatibility().catch(() => null) : Promise.resolve()
+    const compat = harness ? Promise.all([harness.compatibility().catch(() => null), harness.updates().catch(() => null)]) : Promise.resolve()
     if (!deps.planUsage || !automations) return compat
     const live = new Set(registry.list().map((a) => a.id))
     return Promise.all([compat, ...limitedProviders(automations, live, providerOfAutomation).map((p) => deps.planUsage!.get(p).catch(() => null))])
@@ -1824,8 +2058,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     })
     // a newer published Silos (update-check.ts): one routine row beside the
     // engines' — absent in tests and when the check is off or unanswered
-    const updateRow = deps.updateCheck ? silosUpdateRow(deps.updateCheck.status(now), now) : null
-    const engineRows = [...(engineRow ? [engineRow] : []), ...(unwiredRow ? [unwiredRow] : []), ...(updateRow ? [updateRow] : [])]
+    const updateRow = deps.selfUpdate ? deps.selfUpdate.row(now) : deps.updateCheck ? silosUpdateRow(deps.updateCheck.status(now), now) : null
+    // a newer engine its switch leaves to the owner (manual): one row each
+    const engineUpdates = harness ? harness.peekUpdates().map((u) => engineUpdateRow(u, now)) : []
+    const engineRows = [...(engineRow ? [engineRow] : []), ...(unwiredRow ? [unwiredRow] : []), ...engineUpdates, ...(updateRow ? [updateRow] : [])]
     // the agents' folders that break the project folder rule (the boot
     // audit's finding, read again at each compose): said, never fixed
     const folderRows = registry.auditFolders().map((o) => folderRefusedRow({ ...o, agentName: nameOf(o.agentId), now }))
@@ -1841,6 +2077,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       projectsFolder === null
         ? []
         : registry.auditProjectsFolder().map((path) => projectsFolderFileRow({ path, projectsFolder, projects: inProjectsFolder, now }))
+    // what the trash's purge could not remove: the paths, until they are gone
+    const trashRow = trashLeftoversRow(deps.trashLeftovers?.() ?? [], now)
     const automationAgent = new Map((automations ? automations.list() : []).map((a) => [a.id, a.agentId]))
     const inbox = composeInbox({
       nameOf,
@@ -1882,6 +2120,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ...engineRows,
         ...folderRows,
         ...projectsFolderRows,
+        ...(trashRow ? [trashRow] : []),
         ...(deps.seals ? sealInboxRows(deps.seals.rows(), nameOf) : []),
         ...kernelInboxRows({
           agents: liveAgents,
@@ -1916,8 +2155,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
                 isBoundToTasks: (id: string) => taskMode.isBound(id),
                 ownTurnsCeilings: () => taskMode.ceilingHits(now),
                 taskAuditsUnreadable: () => taskMode.unreadableAudits(),
-                tasksUnreadable: () => taskMode.unreadableTasks(),
               }
+            : {}),
+          ...(taskMode || deps.closedUnreadable
+            ? { tasksUnreadable: () => [...(taskMode?.unreadableTasks() ?? []), ...(deps.closedUnreadable?.() ?? [])] }
             : {}),
           ...(taskMode && deps.conversationFacts ? { queuedWakes: () => taskMode.queuedWakes(), conversations: deps.conversationFacts } : {}),
           ...(deps.quietTurns ? { quietTurns: () => deps.quietTurns!.quiet() } : {}),
@@ -2090,6 +2331,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     verifyFetch: deps.verifyFetch,
     hooks,
     terminals,
+    // the engine's model list is asked per key: re-read it, in the background
+    providersChanged: () => {
+      try {
+        deps.instances?.refreshChoices()
+      } catch {
+        /* the next start writes them */
+      }
+    },
+    engineKeyChanged: (h) => {
+      if (deps.catalog && harnessById(h).models)
+        void deps.catalog.refresh(h).catch(() => {
+          /* the list keeps what it had */
+        })
+    },
     ...(deps.platformSettings ? { settings: deps.platformSettings } : {}),
     projectsFolder: { home: machineHome, check: (p: string) => registry.checkProjectsDir(p) },
     enginesInUse: () => [
@@ -2125,6 +2380,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           conversationOwner: (sessionId: string) => {
             const m = metaById(sessionId)
             return m ? classifyAgentId(m) : null
+          },
+          // a webhook asks for no identity, so one that is not good is no refusal:
+          // the call is an outside one
+          webhookCaller: (req) => {
+            const agentId = bearerOf(req)
+            if (typeof agentId !== 'string') return null
+            const headers = req.headers as Record<string, unknown>
+            const c = liveTurns.classify(agentId, turnOfRequest(req.method, req.body, headers, true) ?? turnOfRequest(req.method, req.body, headers))
+            const { automationId, runId } = c.ok ? c.turn : {}
+            return { run: automationId !== undefined && runId !== undefined ? { automationId, runId } : null }
           },
           // a template never holds these: every Vault value and the static token
           secrets: () => [...(vault?.secretValues() ?? []), { name: 'the Silos token', value: ownerToken() }],
@@ -2248,6 +2513,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     freshConsoles,
     classifyAgentId,
     consoleKeyFor,
+    consoleGate,
     owners,
     broadcast: (m) => broadcast(m),
   })
@@ -2324,6 +2590,73 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ...(deps.threadsOfTasks ? { threadsOfTasks: deps.threadsOfTasks } : {}),
     nativeIdOf: (k) => terminals.nativeIdOf(k),
     kernelVerbs,
+    isLocal: isLocalRequest,
+    isOwner: isOwnerRequest,
+    silosVersion: installedVersion(),
+    needsOwner: () => composeBoard(Date.now()).inbox.filter(waitsOnOwner).length,
+    ...(deps.instances
+      ? {
+          instanceSwitch: ((inst) => (siloId: string, key: string, mode: string) => {
+            // the record of THIS silo, by its key's last segment (<silo>~<app>~<target>)
+            const recordId = key.slice(key.lastIndexOf('/') + 1)
+            if (inst.get(recordId)?.silo !== siloId) return { ok: false as const, code: 404, reason: `no instance ${key} in ${siloId}` }
+            return inst.setSwitch(recordId, mode)
+          })(deps.instances),
+          instancePlacement: ((inst) => ({
+            offers: (siloId: string, key: string) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              return inst.get(recordId)?.silo === siloId ? inst.offers(recordId) : null
+            },
+            place: (siloId: string, key: string, target: string, place: boolean) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              if (inst.get(recordId)?.silo !== siloId) return { ok: false as const, code: 404, reason: `no instance ${key} in ${siloId}` }
+              return inst.place(recordId, target, place)
+            },
+            enginesOffered: (ids: readonly string[]) => inst.enginesOffered(ids),
+            checkPicks: (manifest: Record<string, unknown>, picks) => inst.checkPicks(manifest, picks),
+            takePicks: (siloId: string, picks) => inst.takePicks(siloId, picks),
+            secretsHeld: (names: readonly string[]) => inst.secretsHeld(names),
+            engineAccounts: (siloId: string, key: string) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              return inst.get(recordId)?.silo === siloId ? inst.engineAccounts(recordId) : []
+            },
+            readLogins: () => inst.readLogins(),
+            readMachines: () => inst.readMachines(),
+            projects: () => inst.projects(),
+            setAccount: async (siloId: string, key: string, engine: string, account: string | null, model?: string) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              if (inst.get(recordId)?.silo !== siloId) return { ok: false as const, code: 404, reason: `no instance ${key} in ${siloId}` }
+              return inst.giveAccount(recordId, engine, account, model)
+            },
+            reachOf: (siloId: string, key: string) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              return inst.get(recordId)?.silo === siloId ? inst.reachOf(recordId) : null
+            },
+            setReach: (siloId: string, key: string, reach: string) => {
+              const recordId = key.slice(key.lastIndexOf('/') + 1)
+              if (inst.get(recordId)?.silo !== siloId) return { ok: false as const, code: 404, reason: `no instance ${key} in ${siloId}` }
+              const set = inst.setReach(recordId, reach)
+              // narrowed: what was let in while it was open to anyone is judged again
+              if (set.ok) doorBox.v?.sweep()
+              return set
+            },
+            given: () => inst.given(),
+            accounts: () =>
+              providers
+                ? providers.knownIds().flatMap((id) => {
+                    const p = providers.resolve(id)
+                    return p ? [{ id: p.id, label: p.label, kind: p.kind }] : []
+                  })
+                : [],
+            // bound to the session that asks; null: a session that ended meanwhile
+            pass: (secure: boolean, req: FastifyRequest) => {
+              if (req.sessionEmail === undefined) return doorPass.cookie(secure)
+              const holder = sessions.binding(presentedCredential(req))
+              return holder ? doorPass.cookie(secure, holder) : null
+            },
+          }))(deps.instances),
+        }
+      : {}),
     ...(deps.freshenSilo ? { freshen: deps.freshenSilo } : {}),
   })
 
@@ -2331,6 +2664,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   // routes/console.ts.
   consoleRoutes(app, {
     harness,
+    ...(deps.addedEngines ? { addedEngines: deps.addedEngines } : {}),
     terminals,
     chat,
     escalation,
@@ -2364,6 +2698,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   void app.register(websocket)
   void app.register(async (scope) => {
+    // every socket, whatever its route, is tied to its credential here —
+    // 'connection' fires before the route's handler
+    scope.websocketServer.on('connection', (socket, req) => {
+      socketCredentials.bind(socket, req)
+    })
     // A single pair of index listeners for the whole scope (not one per
     // connection): every event is broadcast once to all live clients via broadcast().
     // a console's `/clear` writes a NEW JSONL — the rotation file must be
@@ -2382,6 +2721,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         }
       })
     }
+    // a console's engine reported the session it was born in the console for:
+    // announced (again) with its consoleKey — the index may have listed it
+    // before the id was bound, and nothing else would say it
+    terminals.on('session-left', (id: string) => {
+      leftBehind(null, id)
+    })
+    terminals.on('native-bound', (_key: string, id: string) => {
+      const m = metaById(id)
+      if (m) announce.send([`${m.folder}/${m.id}`])
+    })
     index.on('session', (m: SessionMeta) => {
       absorbRotations()
       broadcast({ ev: 'session', meta: view(m, Date.now()), counts: countsNow() })
@@ -2451,6 +2800,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       terminals.on('killed', onKilled)
 
       socket.on('message', (raw: Buffer) => {
+        // a socket being closed (its credential is over) types nothing more
+        if (socket.readyState !== socket.OPEN) return
         let msg: { op?: string; data?: string; cols?: number; rows?: number }
         try {
           msg = JSON.parse(String(raw)) as typeof msg

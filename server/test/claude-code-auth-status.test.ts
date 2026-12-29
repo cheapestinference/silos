@@ -2,12 +2,16 @@
 // status --json`. Never the real claude here: a fake runner, or (for the
 // timeout and the exit code) a stand-in script run by the real runner.
 import { describe, it, expect } from 'vitest'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { accountLogins } from '../src/apps/engines.js'
+import '../src/harnesses/index.js'
 import {
   ClaudeIdentityReader,
   authStatusEnv,
+  claudeIdentities,
+  loginStateOf,
   parseAuthStatus,
   SIGNED_OUT,
   type AuthStatusCall,
@@ -144,6 +148,52 @@ describe('ClaudeIdentityReader', () => {
     })
     await Promise.all([r.read(null), r.read(null), r.read(null)])
     expect(calls).toBe(1)
+  })
+})
+
+// what an app's page says of the accounts it can be given
+describe('whether a login stands', () => {
+  it("Claude's own answer; no answer is «unknown», never «sign in again»", async () => {
+    const said = async (r: ClaudeIdentityReader): Promise<string> => loginStateOf(await r.read(null))
+    expect(await said(reader(answering(0, JSON.stringify(STATUS))))).toBe('ok')
+    for (const code of [0, 1]) expect(await said(reader(answering(code, JSON.stringify({ loggedIn: false }))))).toBe('signed-out')
+    for (const r of [
+      reader(answering(null, '')),
+      reader(answering(0, '{ nope')),
+      reader(answering(2, JSON.stringify(STATUS))),
+      reader(async () => {
+        throw new Error('spawn')
+      }),
+      reader(answering(0, ''), { bin: () => null }),
+    ])
+      expect(await said(r)).toBe('unknown')
+  })
+
+  it('a «signed in» with nothing usable left in its login file is signed out; a key has no login; no value of the file is in the answer', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'silos-logins-'))
+    const past = Date.now() - 60_000
+    const later = Date.now() + 3_600_000
+    const files: Record<string, unknown> = {
+      fresh: { claudeAiOauth: { accessToken: 'sk-test-a', expiresAt: later } },
+      renewable: { claudeAiOauth: { accessToken: 'sk-test-b', refreshToken: 'sk-test-r', expiresAt: past } },
+      spent: { claudeAiOauth: { accessToken: 'sk-test-c', refreshToken: '', expiresAt: past } },
+      ended: { claudeAiOauth: null },
+      other: { somethingElse: 'sk-test-d' },
+    }
+    const dirs = [...Object.keys(files), 'nofile'].map((name) => {
+      const dir = join(home, name)
+      mkdirSync(dir)
+      if (files[name]) writeFileSync(join(dir, '.credentials.json'), JSON.stringify(files[name]))
+      return { name, dir }
+    })
+    // the shared reader of that home, never the real claude
+    Object.assign(claudeIdentities(home), { bin: () => '/opt/bin/claude', runner: answering(0, JSON.stringify(STATUS)) })
+    const held = [
+      ...dirs.map(({ name, dir }) => ({ id: name, kind: 'claude-account' as const, label: name, configDir: dir })),
+      { id: 'gw', kind: 'anthropic-compatible' as const, label: 'Gateway', baseUrl: 'https://llm.example.com', apiKey: 'sk-test-k' },
+    ]
+    const said = await accountLogins('claude-code', held, home)
+    expect(said).toEqual({ fresh: 'ok', renewable: 'ok', spent: 'signed-out', ended: 'signed-out', other: 'ok', nofile: 'ok' })
   })
 })
 

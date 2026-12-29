@@ -68,7 +68,7 @@ function AutomationDetail({ view, narrow }: { view: ProposalView; narrow: boolea
       <F label="When">{view.words.brake ?? a.when}</F>
       {view.words.oncePassed ? (
         <F label="Note">
-          <span className="text-terracotta" data-testid="proposal-once-passed">
+          <span className="text-terracotta-strong" data-testid="proposal-once-passed">
             {view.words.oncePassed}
           </span>
         </F>
@@ -200,7 +200,7 @@ function SkillDetail({ view }: { view: ProposalView }) {
             <button
               type="button"
               onClick={() => read(f.path)}
-              className="flex w-full items-baseline gap-3 text-left text-[12.5px] hover:text-terracotta"
+              className="flex w-full items-baseline gap-3 text-left text-[12.5px] hover:text-terracotta-strong"
               aria-expanded={open?.path === f.path}
             >
               <span
@@ -210,7 +210,7 @@ function SkillDetail({ view }: { view: ProposalView }) {
               </span>
               {f.mark ? (
                 <span
-                  className={`shrink-0 text-[11px] ${f.mark === 'unchanged' ? 'text-ink-3' : 'text-terracotta'}`}
+                  className={`shrink-0 text-[11px] ${f.mark === 'unchanged' ? 'text-ink-3' : 'text-terracotta-strong'}`}
                   data-testid={`proposal-file-change-${f.path}`}
                 >
                   {f.mark}
@@ -268,7 +268,7 @@ function TrashDetail({ view, narrow }: { view: ProposalView; narrow: boolean }) 
       <dl className="space-y-1">
         {t.private ? (
           <F label="Careful">
-            <span className="text-terracotta">A private path — Silos never moves one without your click</span>
+            <span className="text-terracotta-strong">A private path — Silos never moves one without your click</span>
           </F>
         ) : null}
         <F label={t.resolved ? 'Moves' : 'Asked'}>
@@ -284,7 +284,7 @@ function TrashDetail({ view, narrow }: { view: ProposalView; narrow: boolean }) 
         {read && t.resolved ? <F label="Size">{typeof t.size === 'number' ? size(t.size) : 'size unknown'}</F> : null}
         {t.note ? (
           <F label="Checked">
-            <span className="text-terracotta">{t.note}</span>
+            <span className="text-terracotta-strong">{t.note}</span>
           </F>
         ) : null}
         <F label="Kept">30 days in the trash, then gone — Restore is in Settings › Maintenance</F>
@@ -294,13 +294,13 @@ function TrashDetail({ view, narrow }: { view: ProposalView; narrow: boolean }) 
           type="button"
           disabled={busy}
           onClick={open}
-          className="mt-1.5 text-[11.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta disabled:opacity-50"
+          className="mt-1.5 text-[11.5px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong disabled:opacity-50"
           data-testid="trash-read-all"
         >
           {busy ? 'Checking…' : t.resolved ? 'Measure it' : 'Check what is there'}
         </button>
       ) : null}
-      {error ? <p className="mt-1 text-[11.5px] text-terracotta">{error}</p> : null}
+      {error ? <p className="mt-1 text-[11.5px] text-terracotta-strong">{error}</p> : null}
     </div>
   )
 }

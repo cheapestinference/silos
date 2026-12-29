@@ -4,10 +4,11 @@
 // monoliths by domain, behavior unchanged). Registered
 // unconditionally; the old `if (siloRegistry)` guard moved inside.
 import { initiativeNow } from '../initiative.js'
+import { MASTER_ID } from '../agent-registry.js'
 import type { LiveTurn } from '../live-turns.js'
 import { URGENT_GONE } from './messages.js'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { knows } from '../project-scope.js'
+import { foldersOf, knows, sameProject } from '../project-scope.js'
 import type { AgentRegistry } from '../agent-registry.js'
 import type { AgentStateStore } from '../agent-state.js'
 import type { SessionIndex } from '../session-index.js'
@@ -15,20 +16,24 @@ import type { SessionMeta } from '../types.js'
 import type { LineageStore } from '../lineage.js'
 import { taskThreads, type TaskThreads } from '../task-threads.js'
 import { sessionTasks, sessionTasksBySession, type SessionTasksInput } from '../session-tasks.js'
+import type { AccountPicks, InstanceRecords, VerbResult } from '../apps/instances.js'
+import { cameTo, originOf } from '../apps/door.js'
+import { DECLARED_APPS_ENV, type DeclaredOutcome } from '../silos/declared-apps.js'
 import type { SiloRegistry } from '../silos/registry.js'
 import type { ValidateRoute } from '../silos/validator.js'
 import type { SiloKernel } from '../silos/kernel.js'
 import type { SiloSurfaces } from '../silos/surfaces.js'
 import type { TransitionJournal } from '../silos/journal.js'
 import { outsideDetail, recordDetail, recordKeyOfFile, recordsPage, type NoteProvenance, type RecordsQuery } from '../silos/views.js'
-import { readOutside } from '../silos/reader.js'
+import { PLATFORM_LOCATION, readOutside } from '../silos/reader.js'
 import { recordKey } from '../silos/journal.js'
 import type { SiloActions, ActionResult, KernelVerbImpl } from '../silos/actions.js'
-import type { SiloInstaller } from '../silos/installer.js'
+import { type Answer, type SiloInstaller } from '../silos/installer.js'
 import { availableSilos, availableManifest } from '../silos/catalog.js'
+import { approvedStepsOf, enginesOf } from '../apps/steps.js'
 import type { SiloOperatorStore } from '../silos/operator.js'
 import { relationsOf, RelationStore, type EndpointState, type RelationDecl } from '../silos/relations.js'
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import type { Resident } from '../resident.js'
 import { PLANS_SILO } from '../plans-floor.js'
 import { wakesOfControl, withWakes } from '../conversation-live.js'
@@ -38,6 +43,28 @@ import { respondToGate } from '../silos/respond.js'
 import { authorOf } from '../author.js'
 import { baseRecordOf } from '../silos/voice.js'
 import { ClosedPlans } from '../plans-closed.js'
+import { mainCheckoutOf } from '../execution-plan-join.js'
+
+// the account picks of the add gesture, by app and engine (null: not that
+// shape). The keys come from the request and are used as keys: nothing that
+// names a prototype is one, and every object built from them has none.
+const PROTOTYPE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+function picksOf(v: unknown): AccountPicks | null {
+  const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+  const out = Object.create(null) as AccountPicks
+  if (v === undefined) return out
+  if (!isObj(v)) return null
+  for (const [app, byEngine] of Object.entries(v)) {
+    if (PROTOTYPE_KEYS.has(app) || !isObj(byEngine)) return null
+    const engines = Object.create(null) as AccountPicks[string]
+    for (const [engine, p] of Object.entries(byEngine)) {
+      if (PROTOTYPE_KEYS.has(engine) || !isObj(p) || typeof p.account !== 'string' || (p.model !== undefined && typeof p.model !== 'string')) return null
+      engines[engine] = { account: p.account, ...(typeof p.model === 'string' ? { model: p.model } : {}) }
+    }
+    out[app] = engines
+  }
+  return out
+}
 
 export interface SiloRoutesCtx {
   siloRegistry: SiloRegistry | undefined
@@ -69,9 +96,57 @@ export interface SiloRoutesCtx {
   // the kernel's own verbs, by name (KERNEL_VERBS — server.ts wires
   // stop-process to the process engine); absent or missing a name: 503 said
   kernelVerbs?: Readonly<Record<string, KernelVerbImpl>>
+  // whether a request comes from this machine (server.ts isLocalRequest) —
+  // a door to a loopback address opens from this machine only
+  isLocal?: (req: FastifyRequest) => boolean
+  // an app instance's upgrade switch (apps/instances.ts setSwitch): the
+  // operator's, changed on the instance's page — never in a manifest
+  instanceSwitch?: (
+    siloId: string,
+    recordKey: string,
+    mode: string,
+  ) => { ok: true; value: { says: string; outcome?: string } } | { ok: false; code: number; reason: string }
+  // an app instance's further targets — offers the owner takes on its page (apps/instances.ts offers/place)
+  instancePlacement?: {
+    offers: (siloId: string, recordKey: string) => Array<{ target: string; where: string; placed: boolean; state?: string; bills?: string }> | null
+    engineAccounts: (siloId: string, recordKey: string) => ReturnType<InstanceRecords['engineAccounts']>
+    enginesOffered: (ids: readonly string[]) => ReturnType<InstanceRecords['enginesOffered']>
+    checkPicks: (manifest: Record<string, unknown>, picks: AccountPicks) => string | null
+    takePicks: (siloId: string, picks: AccountPicks) => ReturnType<InstanceRecords['takePicks']>
+    secretsHeld: (names: readonly string[]) => Array<{ name: string; held: boolean }>
+    setAccount: (siloId: string, recordKey: string, engine: string, account: string | null, model?: string) => Promise<VerbResult>
+    readLogins: () => Promise<void>
+    readMachines: () => void
+    projects: () => Array<{ folder: string; there: boolean }>
+    reachOf: (siloId: string, recordKey: string) => 'owner' | 'app' | null
+    setReach: (siloId: string, recordKey: string, reach: string) => VerbResult
+    given: () => ReturnType<InstanceRecords['given']>
+    accounts: () => Array<{ id: string; label: string; kind: string }>
+    pass: (secure: boolean, req: FastifyRequest) => string | null
+    place: (
+      siloId: string,
+      recordKey: string,
+      target: string,
+      place: boolean,
+    ) => { ok: true; value: { says: string; outcome?: string } } | { ok: false; code: number; reason: string }
+  }
+  // the owner — never a person the owner added, never an agent
+  // (server.ts): absent, nobody may switch an app that is part of Silos
+  isOwner?: (req: FastifyRequest) => boolean
+  // this Silos' own release — what an app that is part of it runs
+  silosVersion?: string
+  // how many things wait on the owner in Needs you (the Console's)
+  needsOwner?: () => number
   // read a silo again when what it presents moved since its last reading
   // (the System silo's gauges: at most one scan old) — before a records answer
   freshen?: (id: string) => void
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    // one app declared by the deploy, added as the owner's add gesture adds it
+    addDeclaredApp?: (id: string) => Promise<DeclaredOutcome>
+  }
 }
 
 export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
@@ -119,13 +194,18 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
   // what is held nowhere (one id, one home: installed/pending silos, a
   // waiting submission, an operator decision incl. uninstalled, kernel
   // words and ids approved once)
+  const unfinished = (s: { catalog?: true; update: boolean }): boolean => s.catalog === true && !s.update
   const siloHeldIds =
     siloInstaller && siloOperator
       ? (): Set<string> => {
           const r = siloRegistry.reservedIds()
           return new Set([
             ...siloRegistry.describe().map((d) => d.id),
-            ...siloInstaller.submissions().map((s) => s.id),
+            // but an «Add» nobody decided yet: it is still on offer, to be finished
+            ...siloInstaller
+              .submissions()
+              .filter((s) => !unfinished(s))
+              .map((s) => s.id),
             ...siloOperator.list().map((s) => s.id),
             ...r.kernel,
             ...r.approved,
@@ -136,6 +216,40 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
   // (additive): per silo the submission waiting for it and its sync
   // automation, and `uninstalled` — the silos the owner took out, what
   // stayed on disk and whether a manifest was kept to reinstall from.
+  // the catalog's offers, each with whether its «Add» was begun and not decided
+  const offered = () => {
+    const begun = new Set(
+      siloInstaller!
+        .submissions()
+        .filter(unfinished)
+        .map((s) => s.id),
+    )
+    // one not offered yet is listed only while its «Add» is half done
+    const offers = availableSilos({ heldIds: siloHeldIds!, dimensions: siloInstaller!.dimensions })
+      .filter((o) => !o.unlisted || begun.has(o.id))
+      .map((o) => (begun.has(o.id) ? { ...o, pending: true as const } : o))
+    // an app of Silos' own that is off is offered again: adding it turns it on
+    const off = siloInstaller!
+      .parts()
+      .filter((p) => p.off)
+      .map((p) => ({
+        id: p.silo,
+        name: p.name,
+        description: p.description,
+        version: ctx.silosVersion ?? null,
+        producerRole: null,
+        app: true,
+        turnsOn: true as const,
+      }))
+    return [...off, ...offers]
+  }
+  // switching an app that is part of Silos, or anything that decides over
+  // its silo, is the owner's alone
+  const notTheirs = (req: FastifyRequest, reply: FastifyReply, id: string): boolean => {
+    if (!siloInstaller?.isPart(id) || (req.agentId === undefined && ctx.isOwner?.(req) === true)) return false
+    void reply.code(403).send({ error: "turning Silos' own apps off and on is the owner's alone" })
+    return true
+  }
   app.get('/api/silos', async () => {
     // recommended / optional / null (the owner's own) — Settings › Silos
     // groups by it, and a recommended one carries what uninstalling it gives up
@@ -154,6 +268,8 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
         // the page says so; and, for an id Silos still serves natively, the
         // words that refuse submitting it (the page offers no door then)
         ...(siloInstaller ? { provenance: siloInstaller.provenanceOf(d.id), native: siloInstaller.nativeRefusal(d.id) } : {}),
+        // its upgrade switch, for a silo with an upstream (one Silos ships)
+        ...(siloInstaller && siloInstaller.hasUpstream(d.id) ? { versionSwitch: siloInstaller.siloSwitch(d.id) } : {}),
         ...(lineupOf ? lineupOf(d.id) : {}),
         // what it tells your agents, slot by slot (spec.conduct — the
         // page's «What it tells your agents»), from the one resolver
@@ -163,7 +279,7 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
       // what this Silos DISTRIBUTES (silos/catalog.ts): the standard's
       // optional manifests whose id is held nowhere — Settings › Silos lists
       // them under «Optional», and installing one is a normal submission
-      ...(siloInstaller && siloOperator ? { available: availableSilos({ heldIds: siloHeldIds!, dimensions: siloInstaller.dimensions }) } : {}),
+      ...(siloInstaller && siloOperator ? { available: offered() } : {}),
     }
   })
 
@@ -193,16 +309,93 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
       const c = siloInstaller.consequences(req.params.id, producers ? { producers } : {})
       return c ?? reply.code(404).send({ error: `no pending submission of ${req.params.id}` })
     })
+    // what each engine the submitted apps would start could run on here —
+    // the owner picks before approving (the sheet where an app is added);
+    // the same options an instance's page gives once it exists
+    app.get<{ Params: { id: string } }>('/api/silos/submissions/:id/engines', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "what an app may be given is the owner's to read" })
+      const sub = siloInstaller.getSubmission(req.params.id)
+      if (!sub) return reply.code(404).send({ error: `no pending submission of ${req.params.id}` })
+      const spec = sub.manifest.spec
+      const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+      const apps = isObj(spec) && Array.isArray(spec.apps) ? spec.apps.filter(isObj) : []
+      const engines = []
+      for (const a of apps) {
+        const steps = approvedStepsOf(a, 'this-machine')
+        if (!steps || typeof a.id !== 'string') continue
+        for (const e of await (ctx.instancePlacement?.enginesOffered(enginesOf(steps.steps)) ?? [])) engines.push({ app: a.id, target: 'this-machine', ...e })
+      }
+      // …and the Vault entries its apps cannot start without, held or not
+      const needed = apps.flatMap((a) => {
+        const steps = approvedStepsOf(a, 'this-machine')
+        return (steps?.secrets ?? []).filter((s) => !s.optional).map((s) => s.name)
+      })
+      return reply.header('cache-control', 'no-store').send({ engines, secrets: ctx.instancePlacement?.secretsHeld(needed) ?? [] })
+    })
+    // {start: true, accounts: {<app>: {<engine>: {account, model?}}}}: the
+    // add gesture whole — approve, give each app the accounts picked, start
+    // it. One request, so nothing of it lives in the tab that asked: the
+    // record keeps the accounts and says it is starting. The owner's alone,
+    // as the start itself is. The deploy's declared apps go through the same
+    // two functions (addDeclaredApp below).
+    const approveWith = async (
+      id: string,
+      body: unknown,
+      gesture: { picks: AccountPicks; start: boolean; at: { by: string; local: boolean; origin?: string } } | null,
+    ): Promise<Answer> => {
+      const apps = ctx.instancePlacement
+      if (gesture && (!apps || !siloActions)) return { code: 404, body: { error: 'this Silos keeps no apps' } }
+      // the picks are judged before anything is written
+      const sub = gesture ? siloInstaller.getSubmission(id) : null
+      const wrong = sub ? apps!.checkPicks(sub.manifest, gesture!.picks) : null
+      if (wrong !== null) return { code: 409, body: { error: wrong } }
+      const r = siloInstaller.approve(id, body)
+      if (r.code !== 200 || !gesture) return r
+      const taken = apps!.takePicks(id, gesture.picks)
+      if (!gesture.start) return r
+      // each start claims its instance before anything is awaited
+      const started = await Promise.all(
+        taken.map(async (a) => {
+          const key = `${PLATFORM_LOCATION}/${a.id}`
+          const v = await siloActions!.kernelVerb(id, key, 'start-instance', ctx.kernelVerbs ?? {}, gesture.at)
+          return { ...a, key, started: v.ok, ...(v.ok ? {} : { refused: v.reason }) }
+        }),
+      )
+      return { code: r.code, body: { ...(r.body as Record<string, unknown>), apps: started } }
+    }
     app.post<{ Params: { id: string }; Body: unknown }>('/api/silos/submissions/:id/approve', async (req, reply) => {
-      const r = siloInstaller.approve(req.params.id, req.body ?? null)
+      const { id } = req.params
+      if (notTheirs(req, reply, id)) return reply
+      const body = (req.body ?? null) as { start?: unknown; accounts?: unknown } | null
+      const start = body?.start === true
+      // whose gesture it is comes first: nothing of anyone else's is read
+      const gesture = start || body?.accounts !== undefined
+      if (gesture && (req.agentId !== undefined || req.ownerCredential !== true))
+        return reply.code(403).send({ error: "giving an app its accounts and starting it is the owner's gesture" })
+      const picks = picksOf(body?.accounts)
+      if (picks === null) return reply.code(400).send({ error: 'accounts is {<app>: {<engine>: {account, model?}}}' })
+      const r = await approveWith(
+        id,
+        body,
+        gesture ? { picks, start, at: { by: 'owner', local: ctx.isLocal?.(req) === true, origin: originOf(req.headers) } } : null,
+      )
       return reply.code(r.code).send(r.body)
     })
     app.post<{ Params: { id: string }; Body: { reason?: unknown } | null }>('/api/silos/submissions/:id/reject', async (req, reply) => {
+      if (notTheirs(req, reply, req.params.id)) return reply
       const reason = req.body && typeof req.body.reason === 'string' ? req.body.reason : null
       const r = siloInstaller.reject(req.params.id, reason)
       return reply.code(r.code).send(r.body)
     })
+    // its upgrade switch: manual · auto · pinned — the owner's alone
+    app.post<{ Params: { id: string }; Body: { versionSwitch?: unknown } | null }>('/api/silos/:id/version-switch', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "a silo's upgrade switch is the owner's" })
+      if (notTheirs(req, reply, req.params.id)) return reply
+      const r = siloInstaller.setSiloSwitch(req.params.id, req.body?.versionSwitch)
+      return reply.code(r.code).send(r.body)
+    })
     app.post<{ Params: { id: string } }>('/api/silos/:id/uninstall', async (req, reply) => {
+      if (notTheirs(req, reply, req.params.id)) return reply
       const r = siloInstaller.uninstall(req.params.id)
       return reply.code(r.code).send(r.body)
     })
@@ -211,22 +404,66 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
     // registry — so the dialog at /silo/<id>/review can approve it. A
     // submission already waiting answers 409 with it (never stacked).
     app.post<{ Params: { id: string } }>('/api/silos/:id/resubmit', async (req, reply) => {
+      if (notTheirs(req, reply, req.params.id)) return reply
       const r = siloInstaller.resubmit(req.params.id)
       return reply.code(r.code).send(r.body)
     })
     // installing from the catalog (silos/catalog.ts): the reference
     // manifest goes through submit() like any submission — the fixed
     // segment wins over /:id and `available` is a kernel-reserved id
-    app.post<{ Params: { id: string } }>('/api/silos/available/:id/submit', async (req, reply) => {
+    const submitAvailable = (id: string): Answer => {
       // a dimension Silos still serves natively is never offered — said, not 404'd
-      const native = siloInstaller.nativeRefusal(req.params.id)
-      if (native !== null) return reply.code(409).send({ error: native, native: true })
-      const manifest = siloHeldIds ? availableManifest({ heldIds: siloHeldIds, dimensions: siloInstaller.dimensions }, req.params.id) : null
-      if (!manifest) return reply.code(404).send({ error: `${req.params.id} is not in the catalog — nothing available by that id` })
-      const r = siloInstaller.submit({ manifest }, 'owner')
+      const native = siloInstaller.nativeRefusal(id)
+      if (native !== null) return { code: 409, body: { error: native, native: true } }
+      // one submission per id: somebody else's waiting one is answered, not replaced
+      const waiting = siloInstaller.getSubmission(id)
+      if (waiting && !waiting.catalog) return { code: 409, body: { error: `a submission of ${id} is already waiting`, submission: { id } } }
+      const manifest = siloHeldIds ? availableManifest({ heldIds: siloHeldIds, dimensions: siloInstaller.dimensions }, id) : null
+      if (!manifest) return { code: 404, body: { error: `${id} is not in the catalog — nothing available by that id` } }
+      // asked again for what is already waiting (a second tab, a reload): the same one
+      if (waiting && JSON.stringify(waiting.manifest) === JSON.stringify(manifest))
+        return {
+          code: 200,
+          body: {
+            submission: {
+              id,
+              submittedBy: waiting.submittedBy,
+              at: waiting.at,
+              source: waiting.source,
+              state: 'pending',
+              digest: siloInstaller.digestOf(waiting),
+            },
+          },
+        }
+      return siloInstaller.submit({ manifest }, 'owner', { catalog: true })
+    }
+    app.post<{ Params: { id: string } }>('/api/silos/available/:id/submit', async (req, reply) => {
+      const r = submitAvailable(req.params.id)
       return reply.code(r.code).send(r.body)
     })
+    // one app the deploy declared (silos/declared-apps.ts), added as «Add
+    // and start» adds it: offered by the catalog, approved, started. Only an
+    // app Silos ships, and only one this Silos holds nowhere yet. No route
+    // reaches it — the boot alone calls it.
+    app.decorate('addDeclaredApp', async (id: string): Promise<DeclaredOutcome> => {
+      const shipped = availableSilos({ heldIds: () => new Set(), dimensions: siloInstaller.dimensions }).filter((o) => o.app)
+      if (siloInstaller.isPart(id)) return { state: 'kept', says: 'it is already part of Silos' }
+      if (!shipped.some((o) => o.id === id)) return { state: 'refused', says: `not an app Silos ships — it ships: ${shipped.map((o) => o.id).join(', ')}` }
+      if (!siloHeldIds || siloHeldIds().has(id)) return { state: 'kept', says: 'this Silos already holds it — left as it is' }
+      const sent = submitAvailable(id)
+      const digest = (sent.body as { submission?: { digest?: string }; error?: string }).submission?.digest
+      const why = (b: unknown): string => (b as { error?: string }).error ?? 'it did not validate'
+      if (digest === undefined) return { state: 'refused', says: why(sent.body) }
+      const r = await approveWith(id, { digest }, { picks: {}, start: true, at: { by: 'owner', local: false } })
+      if (r.code !== 200) return { state: 'refused', says: why(r.body) }
+      const started = (r.body as { apps?: Array<{ name: string; started: boolean; refused?: string }> }).apps ?? []
+      const refused = started.filter((a) => !a.started).map((a) => a.refused)
+      const says = refused.length > 0 ? `added, not started: ${refused.join('; ')}` : 'added and starting'
+      siloInstaller.note(id, `declared by this deploy (${DECLARED_APPS_ENV}) — ${says}`)
+      return { state: 'added', says }
+    })
     app.patch<{ Params: { id: string }; Body: unknown }>('/api/silos/:id/operator', async (req, reply) => {
+      if (notTheirs(req, reply, req.params.id)) return reply
       // Task mode's producers are DERIVED from each agent's control —
       // never operated here
       const body = req.body
@@ -392,12 +629,16 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
         ...notesOf(entry.id),
       })
       if (!d) {
+        // an id several entries of its file carry: said as that, to the owner
+        const twice = req.agentId === undefined ? (siloActions?.repeatedWhy(entry.id, key) ?? null) : null
+        if (twice !== null) return reply.code(409).send({ error: twice })
         // a plan the protocol moved to plans/closed/: its tasks keep their
         // key, read-only and said closed (the owner's only, like outside)
-        const closed =
-          req.agentId === undefined && entry.id === PLANS_SILO
-            ? closedPlans?.resolve(key, { now: Date.now(), isAgent: (v: string) => registry.list(true).some((a) => a.id === v) })
-            : null
+        const closedEnv = { now: Date.now(), isAgent: (v: string) => registry.list(true).some((a) => a.id === v) }
+        const ofClosed = req.agentId === undefined && entry.id === PLANS_SILO ? closedPlans : null
+        const closedWhy = ofClosed?.unreadWhy(key, closedEnv) ?? null
+        if (closedWhy !== null) return reply.code(409).send({ error: closedWhy })
+        const closed = ofClosed?.resolve(key, closedEnv) ?? null
         const cd = closed ? outsideDetail(entry, closed, voiceOf(entry.id), key, notesOf(entry.id).notes) : null
         if (cd) return { ...cd, closed: true, writtenBy: [] }
         return reply.code(404).send({ error: `no record ${key} in ${entry.id}` })
@@ -663,7 +904,154 @@ export function siloRoutes(app: FastifyInstance, ctx: SiloRoutesCtx): void {
       } catch {
         /* the last reading answers */
       }
-      return send(reply, await siloActions.kernelVerb(req.params.id, key, b.name, ctx.kernelVerbs ?? {}, { by: 'owner' }))
+      return send(
+        reply,
+        await siloActions.kernelVerb(req.params.id, key, b.name, ctx.kernelVerbs ?? {}, {
+          by: 'owner',
+          local: ctx.isLocal?.(req) === true,
+          origin: originOf(req.headers),
+        }),
+      )
+    })
+    // upgrades: {key, upgrades: manual|auto|pinned} — an app instance's
+    // switch, the owner's gesture alone (like a kernel-verb)
+    app.post<{ Params: { id: string }; Body: B }>('/api/silos/:id/record/upgrades', async (req, reply) => {
+      const b = req.body ?? {}
+      const key = keyOf(b)
+      if (!key || typeof b.upgrades !== 'string') return reply.code(400).send({ error: 'send {key, upgrades}' })
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "an instance's upgrade switch is the owner's" })
+      if (!ctx.instanceSwitch) return reply.code(404).send({ error: 'this Silos keeps no apps' })
+      const r = ctx.instanceSwitch(req.params.id, key, b.upgrades)
+      if (!r.ok) return reply.code(r.code).send({ error: r.reason })
+      return r.value
+    })
+    // offers: GET ?key= — the further targets an app instance can also run
+    // on; place: {key, target, place} — the owner takes (or takes back) one
+    app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/silos/:id/record/offers', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "an instance's placements are the owner's" })
+      const key = typeof req.query.key === 'string' ? req.query.key : ''
+      if (!ctx.instancePlacement || key === '') return { offers: [] }
+      const offers = ctx.instancePlacement.offers(req.params.id, key)
+      if (offers === null) return reply.code(404).send({ error: `no instance ${key} in ${req.params.id}` })
+      await ctx.instancePlacement.readLogins()
+      return { offers, engines: ctx.instancePlacement.engineAccounts(req.params.id, key), reach: ctx.instancePlacement.reachOf(req.params.id, key) }
+    })
+    // account: {key, engine, account|null, model?} — which of the owner's
+    // accounts an engine the app starts runs on, and on which of its models (apps/instances.ts setAccount)
+    app.post<{ Params: { id: string }; Body: B }>('/api/silos/:id/record/account', async (req, reply) => {
+      const b = req.body ?? {}
+      const key = keyOf(b)
+      if (
+        !key ||
+        typeof b.engine !== 'string' ||
+        (b.account !== null && typeof b.account !== 'string') ||
+        (b.model !== undefined && typeof b.model !== 'string')
+      )
+        return reply.code(400).send({ error: 'send {key, engine, account, model?}' })
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "an app's account is the owner's to pick" })
+      if (!ctx.instancePlacement) return reply.code(404).send({ error: 'this Silos keeps no apps' })
+      const r = await ctx.instancePlacement.setAccount(req.params.id, key, b.engine, b.account, b.model)
+      if (!r.ok) return reply.code(r.code).send({ error: r.reason })
+      return r.value
+    })
+    // reach: {key, reach: owner|app} — who reaches the app's door from outside this machine
+    app.post<{ Params: { id: string }; Body: B }>('/api/silos/:id/record/reach', async (req, reply) => {
+      const b = req.body ?? {}
+      const key = keyOf(b)
+      if (!key || typeof b.reach !== 'string') return reply.code(400).send({ error: 'send {key, reach}' })
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "who reaches an app is the owner's to say" })
+      if (!ctx.instancePlacement) return reply.code(404).send({ error: 'this Silos keeps no apps' })
+      const r = ctx.instancePlacement.setReach(req.params.id, key, b.reach)
+      if (!r.ok) return reply.code(r.code).send({ error: r.reason })
+      return r.value
+    })
+    // what runs here and what each app was given, beside the accounts and
+    // providers the owner holds and who uses each (Map › Apps), and the
+    // project folders (Settings › Projects) — labels and paths only
+    app.get('/api/apps', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "what the apps were given is the owner's to read" })
+      await ctx.instancePlacement?.readLogins()
+      ctx.instancePlacement?.readMachines() // asked, not awaited: the answer comes with the next reading
+      // a newer manifest of an installed app's silo, waiting for the owner:
+      // said on the app itself, not only in Needs you — only for what Silos
+      // itself ships (anyone else's is a submission, read as one)
+      const waits = siloInstaller?.shippedUpdates() ?? new Map<string, { from: string; version: string }>()
+      const withUpdate = <T extends { silo: string }>(a: T): T & { update?: { from: string; version: string } } => {
+        const update = waits.get(a.silo)
+        return update ? { ...a, update } : a
+      }
+      const apps = (ctx.instancePlacement?.given() ?? []).map(withUpdate)
+      const agents = registry.list().filter((a) => !a.archived)
+      const accounts = (ctx.instancePlacement?.accounts() ?? []).map((p) => ({
+        ...p,
+        agents: agents.filter((a) => (a.provider ?? 'default') === p.id).map((a) => a.id),
+        // a retired app uses nothing, whatever its record still holds for when it comes back
+        apps: apps
+          .filter((x) => x.state !== 'retired' && (x.engines.some((e) => e.runsOn.some((o) => o.account === p.id)) || (x.providers ?? []).includes(p.label)))
+          .map((x) => x.name),
+      }))
+      // the apps that are part of Silos, first: built from their silo, with
+      // the same fields as any app and, under `part`, where they differ
+      const mine = agents.filter((a) => a.id !== MASTER_ID)
+      const runsOn = [...new Set(mine.length > 0 ? mine.map((a) => a.provider ?? 'default') : ['default'])].flatMap((id) =>
+        accounts.filter((p) => p.id === id).map((p) => ({ account: p.id, label: p.label })),
+      )
+      let needs: number | null = null
+      try {
+        needs = ctx.needsOwner?.() ?? null
+      } catch {
+        /* not read: never a guessed zero */
+      }
+      const parts = (siloInstaller?.parts() ?? []).map((p) =>
+        withUpdate({
+          id: `${p.silo}~${p.app}`,
+          silo: p.silo,
+          app: p.app,
+          name: p.name,
+          where: 'this machine',
+          state: p.off ? 'off' : 'running',
+          ...(ctx.silosVersion ? { version: ctx.silosVersion } : {}),
+          door: true,
+          reach: 'owner' as const,
+          engines: runsOn.length > 0 ? [{ engine: '', label: 'Runs on', installed: true, runsOn, canGive: false }] : [],
+          providers: null,
+          secrets: [],
+          takesProjects: true as const,
+          part: { path: p.path, ...(p.holds ? { holds: p.holds } : {}), needs: p.off ? null : needs, agents: mine.map((a) => a.id) },
+        }),
+      )
+      // the project folders, the same the step `projects` hands an app, and
+      // the agents that work in each (Settings › Projects, read only)
+      const projects = (ctx.instancePlacement?.projects() ?? []).map((p) => ({
+        ...p,
+        name: basename(p.folder),
+        agents: mine.filter((a) => foldersOf(a).some((f) => sameProject(mainCheckoutOf(f), p.folder))).map((a) => a.id),
+      }))
+      return reply.header('cache-control', 'no-store').send({ apps: [...parts, ...apps], accounts, projects })
+    })
+    // the door's pass: the signed-in owner's browser may open the apps' doors
+    // from outside this machine (apps/door-pass.ts). Nothing of /api reads it.
+    app.post('/api/apps/pass', async (req, reply) => {
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "the door's pass is handed to the owner" })
+      if (!ctx.instancePlacement) return reply.code(404).send({ error: 'this Silos keeps no apps' })
+      const cookie = ctx.instancePlacement.pass(cameTo(req.headers).proto === 'https', req)
+      if (cookie === null) return reply.code(401).send({ error: 'sign in again' })
+      return reply.header('set-cookie', cookie).header('cache-control', 'no-store').send({ ok: true })
+    })
+    app.post<{ Params: { id: string }; Body: B }>('/api/silos/:id/record/place', async (req, reply) => {
+      const b = req.body ?? {}
+      const key = keyOf(b)
+      if (!key || typeof b.target !== 'string' || typeof b.place !== 'boolean') return reply.code(400).send({ error: 'send {key, target, place}' })
+      if (req.agentId !== undefined || req.ownerCredential !== true) return reply.code(403).send({ error: "an instance's placements are the owner's" })
+      if (!ctx.instancePlacement) return reply.code(404).send({ error: 'this Silos keeps no apps' })
+      const r = ctx.instancePlacement.place(req.params.id, key, b.target, b.place)
+      if (!r.ok) return reply.code(r.code).send({ error: r.reason })
+      try {
+        ctx.freshen?.(req.params.id)
+      } catch {
+        /* the next reading */
+      }
+      return r.value
     })
     app.post<{ Params: { id: string }; Body: B }>('/api/silos/:id/record/ack', async (req, reply) => {
       const key = keyOf(req.body)

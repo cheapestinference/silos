@@ -8,13 +8,13 @@ import type { Agent } from './types.js'
 import type { AutomationsStore } from './automations-store.js'
 import type { AgentStateStore } from './agent-state.js'
 import type { MessageStore } from './messages.js'
-import type { Automation, Run } from './automations-types.js'
+import { ownerPaused, type Automation, type Run } from './automations-types.js'
 import type { OwnCapHit } from './own-turns.js'
 import { MASTER_ID } from './agent-registry.js'
 import type { QuietFact } from './quiet-turns.js'
 import {
   failedRunRow,
-  missedRetryRow,
+  retryRow,
   auditUnreadableRow,
   taskAuditUnreadableRow,
   unreadMessagesRow,
@@ -105,13 +105,16 @@ export interface KernelInboxDeps {
   // the closed plans (plans/closed/) with how many
   // open tasks each still holds — read for this row only, never a list
   closedPlans?: () => ReadonlyArray<{ key: string; title: string; folder: string | null; file: string; open: number }>
-  // (A1.8) per plan, the tasks its file holds that the reader could not build
+  // (A1.8) per plan, the tasks its file holds that the reader could not
+  // build — or `whole`: why the file can't be read at all
   tasksUnreadable?: () => ReadonlyArray<{
     key: string
     id: string
     title: string
     folder: string | null
     file: string
+    closed?: true
+    whole?: string
     tasks: ReadonlyArray<{ id: string | null; reason: string }>
   }>
   // Task mode's queued wakes (its store) and the
@@ -149,11 +152,14 @@ export function kernelInboxRows(d: KernelInboxDeps): InboxRow[] {
           const row = auditUnreadableRow(a, latest, { agentName: d.nameOf(a.agentId), heartbeat: a.origin === 'heartbeat', now: d.now })
           if (row) out.push(row)
         }
-        if (latest.status === 'waiting_reset') {
-          if (d.engineRefused?.(a.agentId)) continue
-          const row = missedRetryRow(a, latest, d.now, d.nameOf(a.agentId), tickMs)
+        // a pause holds a retry whatever the engine says; not paused, a
+        // refused engine is why it waits, said once by its own row
+        const waiting = d.automations.waitingRuns(a.id)
+        if (waiting.length > 0 && (ownerPaused(a) || !d.engineRefused?.(a.agentId))) {
+          const row = retryRow(a, waiting, d.automations.openRuns(a.id)[0] ?? latest, d.now, d.nameOf(a.agentId), tickMs)
           if (row) out.push(row)
-        } else if (latest.status === 'failed' || latest.status === 'skipped') {
+        }
+        if (latest.status === 'failed' || latest.status === 'skipped') {
           const runs = d.automations.listRuns(a.id, STREAK_WINDOW)
           const head = runs.find((r) => r.status !== 'skipped')
           if (d.providerOf && head?.status === 'failed' && runFailure(head.error, head).class === 'limit') {
@@ -363,7 +369,7 @@ function unreadMessageRows(d: KernelInboxDeps, agent: Agent): InboxRow[] {
 export function limitedProviders(automations: AutomationsStore, live: ReadonlySet<string>, providerOf: (a: Automation) => string): string[] {
   const out = new Set<string>()
   for (const a of automations.list()) {
-    if (a.paused || !live.has(a.agentId)) continue
+    if (ownerPaused(a) || !live.has(a.agentId)) continue
     try {
       const latest = automations.latestRun(a.id)
       if (latest?.status === 'failed' && runFailure(latest.error).class === 'limit') out.add(providerOf(a))

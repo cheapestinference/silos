@@ -194,6 +194,42 @@ describe('POST /api/agents: its project', () => {
     mkdirSync(join(base, 'Silos', 'empty'), { recursive: true })
     expect((await post('/api/agents', { name: 'Scribe', project: { name: 'Empty' } })).json().agent.folder).toBe(join(base, 'Silos', 'empty'))
   })
+  it("a project name its folder can't keep whole takes the next free folder: cut, punctuation, another script", async () => {
+    const folderOf = async (agent: string, project: string): Promise<string> => {
+      const r = await post('/api/agents', { name: agent, project: { name: project } })
+      expect(r.statusCode, r.body).toBe(201)
+      return r.json().agent.folder.slice(join(base, 'Silos').length + 1)
+    }
+    const long = 'Marketing for the Example Europe operations'
+    expect(await folderOf('A1', `${long} team`)).toBe('marketing-for-the-example-europe-operati')
+    expect(await folderOf('A2', `${long} tech`)).toBe('marketing-for-the-example-europe-opera-2')
+    expect(await folderOf('B1', 'R&D')).toBe('r-d')
+    expect(await folderOf('B2', 'R/D')).toBe('r-d-2')
+    expect(await folderOf('Мария', 'Мария')).toBe('project')
+    expect(await folderOf('財務', '財務')).toBe('project-2')
+    // someone's files are never adopted: the next one
+    mkdirSync(join(base, 'Silos', 'project-3'), { recursive: true })
+    writeFileSync(join(base, 'Silos', 'project-3', 'todo.md'), 'x')
+    expect(await folderOf('営業', '営業')).toBe('project-4')
+    expect((await post('/api/agents', { name: 'Nameless', project: { name: ' ' } })).statusCode).toBe(400)
+  })
+  it("a name that leaves only a stub is refused, the agent's or the project's: no agent, no folder", async () => {
+    for (const payload of [
+      { name: 'Coder', project: { name: 'C++' } },
+      { name: 'Coder', project: { name: '¡¡c!!' } },
+      { name: 'C++' },
+      { name: 'C#', project: { name: 'Compiler' } },
+    ]) {
+      expect((await post('/api/agents', payload)).statusCode, JSON.stringify(payload)).toBe(400)
+    }
+    expect(registry.list().some((a) => ['Coder', 'C++', 'C#'].includes(a.name))).toBe(false)
+    for (const f of ['c', 'compiler']) expect(existsSync(join(base, 'Silos', f)), f).toBe(false)
+  })
+  it('a birth makes the folder it is given; nothing else brings a gone one back', async () => {
+    const r = await post('/api/agents', { name: 'Clerk', folder: join(base, 'fresh', 'shop') })
+    expect(r.statusCode).toBe(201)
+    expect(existsSync(join(base, 'fresh', 'shop'))).toBe(true)
+  })
   // the project folder check (project-folder.ts) at the API's doors: a
   // refusal is a 4xx with the reason, and leaves no agent
   it('POST and PATCH refuse a folder no project may have, with the reason; nothing is created or changed', async () => {

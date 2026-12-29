@@ -51,7 +51,7 @@ export function MissionHeader({ agent, focus = false, bare = false }: { agent: A
   ) : (
     <p className="max-w-[62ch] text-[13.5px] leading-relaxed text-ink-2" data-testid="mission-empty">
       No mission yet — {agent.name} does only what you give it.{' '}
-      <button type="button" onClick={() => setEditing(true)} className="text-terracotta underline-offset-2 hover:underline">
+      <button type="button" onClick={() => setEditing(true)} className="text-terracotta-strong underline-offset-2 hover:underline">
         Write what {agent.name} takes care of ›
       </button>
     </p>
@@ -67,7 +67,7 @@ export function MissionHeader({ agent, focus = false, bare = false }: { agent: A
         </Section>
       )}
       {bare && !editing && mission ? (
-        <button type="button" onClick={() => setEditing(true)} className="mt-2 text-[12px] text-ink-2 hover:text-terracotta">
+        <button type="button" onClick={() => setEditing(true)} className="mt-2 text-[12px] text-ink-2 hover:text-terracotta-strong">
           Edit
         </button>
       ) : null}
@@ -94,11 +94,11 @@ function NeverRules({ agentId, rules }: { agentId: string; rules: string[] }) {
       </ul>
       <p className="mt-1 text-[11.5px] text-ink-3">
         — a rule it follows; the locks are its{' '}
-        <button type="button" onClick={() => openAgentSettings(agentId)} className="underline-offset-2 hover:text-terracotta hover:underline">
+        <button type="button" onClick={() => openAgentSettings(agentId)} className="underline-offset-2 hover:text-terracotta-strong hover:underline">
           territory
         </button>{' '}
         and its{' '}
-        <button type="button" onClick={toSecrets} className="underline-offset-2 hover:text-terracotta hover:underline">
+        <button type="button" onClick={toSecrets} className="underline-offset-2 hover:text-terracotta-strong hover:underline">
           secrets
         </button>
       </p>
@@ -171,12 +171,12 @@ function MissionEditor({ agent, review, onDone }: { agent: AgentView; review: Mi
         />
       </div>
       {problem ? (
-        <p className="text-xs text-terracotta" role="alert">
+        <p className="text-xs text-terracotta-strong" role="alert">
           {problem}
         </p>
       ) : null}
       {error ? (
-        <p className="text-xs text-terracotta" role="alert">
+        <p className="text-xs text-terracotta-strong" role="alert">
           {error}
         </p>
       ) : null}
@@ -197,7 +197,7 @@ function MissionEditor({ agent, review, onDone }: { agent: AgentView; review: Mi
           <button
             type="submit"
             disabled={saving || problem !== null || (clearing && !agent.mission)}
-            className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+            className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
           >
             Save
           </button>

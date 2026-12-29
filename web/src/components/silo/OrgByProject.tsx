@@ -11,6 +11,7 @@ import { sameProject } from '../../../../server/src/project-scope'
 import { basename } from '../../lib/routes'
 import type { SiloRelationEdge } from '../../lib/types'
 import { OrgTree } from './OrgTree'
+import { agentNameIn } from '../../lib/agent-name'
 
 export function OrgByProject({
   silo,
@@ -33,7 +34,7 @@ export function OrgByProject({
   const projects = useMemo(() => orgProjects(agents).filter((p) => only === undefined || sameProject(p.folder, only)), [agents, only])
   const teams = projects.filter((p) => p.ids.length > 1)
   const solo = projects.filter((p) => p.ids.length === 1)
-  const nameOf = (id: string): string => agents.find((a) => a.id === id)?.name ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   return (
     <div data-testid="org-by-project">
       {teams.length === 0 ? (
@@ -45,7 +46,7 @@ export function OrgByProject({
             <button
               type="button"
               onClick={() => changePage({ kind: 'project', folder: p.folder })}
-              className="font-display text-[17px] text-ink hover:text-terracotta"
+              className="font-display text-[17px] text-ink hover:text-terracotta-strong"
             >
               {basename(p.folder)}
             </button>
@@ -60,7 +61,7 @@ export function OrgByProject({
           {solo.map((p, i) => (
             <span key={p.folder}>
               {i > 0 ? ' · ' : ''}
-              <button type="button" onClick={() => changePage({ kind: 'project', folder: p.folder })} className="hover:text-terracotta">
+              <button type="button" onClick={() => changePage({ kind: 'project', folder: p.folder })} className="hover:text-terracotta-strong">
                 {nameOf(p.ids[0]!)} in {basename(p.folder)}
               </button>
             </span>

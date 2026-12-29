@@ -141,6 +141,22 @@ export function validateTurnOverrides(v: unknown): CockpitOverrides {
   return validateOverrides(v) as CockpitOverrides
 }
 
+// WHOSE settings a turn runs with — apart from whether anybody is watching
+// (`unattended`). The conversation level is the owner's: every turn of the
+// owner's own (class 'chat') reads it, the one resent at a limit's reset with
+// nobody in front included; a run or a wake never does (an automation silently
+// degraded by a thread's pin would be worse than the pin ignored).
+export function readsConversationPrefs(input: { unattended?: boolean; turn?: { class: string } }): boolean {
+  return input.unattended !== true || input.turn?.class === 'chat'
+}
+
+// The narrower of two permission modes — a resent turn never runs with
+// broader permissions than the turn it resumes.
+const PERMISSION_BREADTH: Record<CockpitPermissionMode, number> = { plan: 0, acceptEdits: 1, bypassPermissions: 2 }
+export function narrowerPermissionMode(a: CockpitPermissionMode, b: CockpitPermissionMode): CockpitPermissionMode {
+  return PERMISSION_BREADTH[a] <= PERMISSION_BREADTH[b] ? a : b
+}
+
 // The cascade: turn wins over conversation, conversation wins over the
 // agent's default. Field by field, never the whole object — a turn that
 // only opines on effort inherits the conversation's (or agent's) model

@@ -7,11 +7,12 @@
 // client counter decides whether a terminal counts as idle; see the note
 // below on HOW that idle state is detected reliably).
 import { EventEmitter } from 'node:events'
-import { randomUUID } from 'node:crypto'
+import { replaceOwnFile } from './replace-file.js'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
+import { join, resolve as resolvePath } from 'node:path'
 import * as pty from 'node-pty'
 import type { AgentRegistry } from './agent-registry.js'
 import type { SessionIndex } from './session-index.js'
@@ -20,7 +21,7 @@ import { devRunVars } from './inherited-env.js'
 import { startPaletteResponder } from './console-palette.js'
 import type { FenceOverlay } from './territory.js'
 import type { ConsoleDialog, HarnessId } from './harnesses/contract.js'
-import { fallbackHarness, findHarness } from './harnesses/registry.js'
+import { fallbackHarness, findHarness, harnessForId } from './harnesses/registry.js'
 import { ConsoleDialogError } from './console-dialog.js'
 import { ClaudeHolders, CLAUDE_SESSIONS_DIR, describeHolders, type SessionHolder } from './harnesses/claude-code/holders.js'
 import { CLAUDE_CONSOLE_ENV, defaultConsoleCommand, type ConsoleCommandOpts } from './harnesses/claude-code/console.js'
@@ -244,14 +245,40 @@ export function shouldSleepConsole(i: { attached: number; lastAliveMs: number | 
 // screen, where tmux keeps NO history — the wheel had nothing to scroll.
 // With it off, claude's output stays in the normal screen and the wheel
 // scrolls real history via tmux's copy mode.
-// overridable so an e2e run gets its OWN tmux server (a test must
-// never park real claudes on the production socket — it happened).
-const TMUX_SOCKET = process.env.SILOS_TMUX_SOCKET ?? 'silos'
+// One tmux server per data dir: a Silos lists, sleeps and ends every
+// console on its socket, so two instances on one socket end each other's.
+// The account's own `~/.silos` (its home as the system records it, never
+// `$HOME`: a Silos started under a temporary HOME is another instance)
+// lives on `silos`; any other data dir on a name of its own.
+// SILOS_TMUX_SOCKET names it outright (an e2e run's server).
+export function tmuxSocketFor(dataDir: string, accountHome: string): string {
+  const real = (p: string): string => {
+    try {
+      return realpathSync.native(p)
+    } catch {
+      return resolvePath(p)
+    }
+  }
+  const dir = real(dataDir)
+  return dir === real(join(accountHome, '.silos')) ? 'silos' : `silos-${createHash('sha256').update(dir).digest('hex').slice(0, 8)}`
+}
+const accountHome = (): string => {
+  try {
+    return userInfo().homedir
+  } catch {
+    return homedir()
+  }
+}
+const TMUX_SOCKET = process.env.SILOS_TMUX_SOCKET ?? tmuxSocketFor(process.env.SILOS_DATA_DIR ?? join(homedir(), '.silos'), accountHome())
 const TMUX_CONF = join(tmpdir(), 'silos-console-tmux.conf')
 
 // what the real console's `claude` is started with — `resumeId` for an
 // existing session, `sessionId` for a new conversation (never both).
 export type ConsoleTheme = 'light' | 'dark'
+
+/** A console key that is itself a session id: an engine claims it by its
+ *  form. (The fallback's ids have none; its consoles are never bound.) */
+const keyIsSession = (key: string): boolean => harnessForId(key) !== fallbackHarness().id
 
 /** Who hears a console's life (Usage's windows, usage.ts): its tmux
  *  launched for an agent, killed, or found gone on a listing. */
@@ -267,6 +294,8 @@ export interface ConsoleRecord {
   agentId: string | null
   harness: HarnessId
   createdMs: number
+  /** The folder Silos launched it in (absent on a record from before this field). */
+  cwd?: string
   port?: number
   nativeId?: string
   /** The TUI HTTP server's basic-auth password (Silos sends `silos:<it>`). */
@@ -600,6 +629,9 @@ export class TerminalService extends EventEmitter {
   // where a console's `/clear` files its rotation (see rotationHookCommand);
   // null = no hook (tests with a stand-in claude, or no data dir given).
   readonly rotationsDir: string | null
+  // the script an agent's console runs on every prompt for its new messages
+  // (the engine's own: the harness decides what to do with the path)
+  private readonly inboxHook: string | null
   // the console's system-prompt append files — under the DATA dir, never
   // a hardcoded ~/.silos: the e2e harness runs with its own dataDir and
   // must never write into the owner's real one (invariant 3).
@@ -628,6 +660,7 @@ export class TerminalService extends EventEmitter {
       tmuxRunner?: TmuxRunner
       command?: (opts: ConsoleCommandOpts) => string[]
       rotationsDir?: string
+      inboxHook?: string
       appendDir?: string
       envDir?: string
       sessionsDir?: string
@@ -653,6 +686,7 @@ export class TerminalService extends EventEmitter {
     this.loginCommand = consoleOpts.loginCommand ?? defaultLoginCommand
     this.consoleCommand = consoleOpts.command ?? defaultConsoleCommand
     this.rotationsDir = consoleOpts.rotationsDir ?? null
+    this.inboxHook = consoleOpts.inboxHook ?? null
     this.appendDir = consoleOpts.appendDir ?? join(homedir(), '.silos', 'console-append')
     this.envDir = consoleOpts.envDir ?? join(homedir(), '.silos', 'console-env')
     this.consolesDir = consoleOpts.consolesDir ?? null
@@ -678,7 +712,9 @@ export class TerminalService extends EventEmitter {
     this.consoleSleepMs = consoleOpts.consoleSleepMs ?? CONSOLE_SLEEP_MS
     this.lastActivityOf = consoleOpts.lastActivityOf ?? null
     this.awaitsLiveShell = consoleOpts.awaitsLiveShell ?? null
-    this.sleepSweeper = setInterval(() => void this.sweepSleepingConsoles(), consoleOpts.consoleSleepIntervalMs ?? CONSOLE_SLEEP_INTERVAL_MS)
+    this.sleepSweeper = setInterval(() => {
+      this.sweepSleepingConsoles().catch((err: unknown) => console.warn('consoles: the sleep sweep failed —', err instanceof Error ? err.message : err))
+    }, consoleOpts.consoleSleepIntervalMs ?? CONSOLE_SLEEP_INTERVAL_MS)
     this.sleepSweeper.unref?.()
   }
 
@@ -905,14 +941,21 @@ export class TerminalService extends EventEmitter {
   // a console that died outside killConsole (claude exited, tmux killed by
   // hand) takes its recorded agent with it — pruned on every listing
   private forgetAgentsBut(alive: Set<string>): void {
-    for (const key of [...this.agentByKey.keys()]) if (!alive.has(key)) this.agentByKey.delete(key)
-    for (const r of this.consoleRecords()) if (!alive.has(r.key)) this.removeRecord(r.key)
-    this.liveTurns?.pruneConsoles(alive)
+    // told first: its listener may still ask which session a dead one was bound to
     try {
       this.consoleLife?.alive(alive)
     } catch {
       /* Usage never stops a listing */
     }
+    for (const key of [...this.agentByKey.keys()]) if (!alive.has(key)) this.agentByKey.delete(key)
+    for (const r of this.consoleRecords()) if (!alive.has(r.key)) this.removeRecord(r.key)
+    // …and its binding: reopened under the same key it starts clean
+    for (const [key, id] of [...this.nativeIdByKey])
+      if (!alive.has(key)) {
+        this.nativeIdByKey.delete(key)
+        this.keyByNativeId.delete(id)
+      }
+    this.liveTurns?.pruneConsoles(alive)
   }
 
   // ── console records ─────────────────────────────────────────────────────
@@ -964,9 +1007,7 @@ export class TerminalService extends EventEmitter {
     if (!p || !this.consolesDir) return
     try {
       mkdirSync(this.consolesDir, { recursive: true, mode: 0o700 })
-      const tmp = `${p}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify(r) + '\n', { mode: 0o600 })
-      renameSync(tmp, p)
+      replaceOwnFile(p, JSON.stringify(r) + '\n')
     } catch (err) {
       console.warn(`console record ${r.key}: could not write — ${(err as Error).message}`)
     }
@@ -992,10 +1033,16 @@ export class TerminalService extends EventEmitter {
   // key is not the id (R5): a key written on a task before
   // the seal gets its id listed (index.ts). Not on bindNativeId(id, id), nor
   // on a rehydration that re-binds the pair the record already holds.
+  // And `session-left` (id) when the console held another session until now:
+  // it moved on (a new conversation started inside it) — with the key and the
+  // session it writes now. A console opened under a session's own id held
+  // that one, though nothing was bound.
   bindNativeId(key: string, id: string): void {
     const fresh = key !== id && this.nativeIdByKey.get(key) !== id && this.consoleRecord(key)?.nativeId !== id
+    const left = this.boundSessionOf(key) ?? (keyIsSession(key) ? key : undefined)
     this.bindPair(key, id)
     if (fresh) this.emit('native-bound', key, id)
+    if (left !== undefined && left !== id) this.emit('session-left', left, key, id)
   }
 
   private bindPair(key: string, id: string): void {
@@ -1034,8 +1081,34 @@ export class TerminalService extends EventEmitter {
     return this.nativeIdByKey.get(key) ?? null
   }
 
+  /** The session a key written down as a conversation stands for (a task
+   *  lists the console before its engine named the session): null for a key
+   *  that is a session itself — that one stays what it is, wherever its
+   *  console went. */
+  aliasOf(key: string): string | null {
+    return keyIsSession(key) ? null : this.nativeIdOf(key)
+  }
+
+  /** The session bound to this console, from the live map or, after a
+   *  restart not yet rebuilt, its record. null: its engine reported none. */
+  boundSessionOf(key: string): string | null {
+    return this.nativeIdByKey.get(key) ?? this.consoleRecord(key)?.nativeId ?? null
+  }
+
   keyOfNativeId(id: string): string | null {
     return this.keyByNativeId.get(id) ?? null
+  }
+
+  /** The key a console that writes this session NOW would have: the one its
+   *  id is bound to, else the id itself (Silos chose it, or resumed the
+   *  session under it). null: a console does run under that id, but it moved
+   *  on to another session (a new conversation started inside it) — it is
+   *  not this session's any more. Never asks tmux. */
+  consoleKeyOf(id: string): string | null {
+    const bound = this.keyOfNativeId(id)
+    if (bound !== null) return bound
+    const writes = this.nativeIdOf(id)
+    return writes !== null && writes !== id ? null : id
   }
 
   // The console's liveness, as tmux states it (tmuxSaysGone): `unknown` when
@@ -1377,6 +1450,7 @@ export class TerminalService extends EventEmitter {
                 cwd: input.cwd,
                 agentId: input.agentId,
                 ...(input.contextQueue ? { queue: input.contextQueue } : {}),
+                ...(this.inboxHook ? { inboxHook: this.inboxHook } : {}),
               },
             }
           : {}),
@@ -1429,6 +1503,7 @@ export class TerminalService extends EventEmitter {
           agentId: input.agentId ?? null,
           harness: input.harness,
           createdMs: Date.now(),
+          cwd,
           ...(input.port !== undefined ? { port: input.port } : {}),
           ...(input.serverPassword ? { serverPassword: input.serverPassword } : {}),
           ...(input.providerPick ? { providerPick: input.providerPick } : {}),
@@ -1624,6 +1699,10 @@ export class TerminalService extends EventEmitter {
       const t = this.consolePane(key)
       // `--`: a prompt starting with `-` ("-R", "- item") is text, never a flag
       await this.run(['send-keys', '-t', t, '-l', '--', text])
+      // a TUI that reads keys arriving together as a paste would take the
+      // Enter as a line of it: its engine says how long to let the text settle
+      const settle = findHarness(this.consoleRecord(key)?.harness ?? fallbackHarness().id)?.console.submitDelayMs ?? 0
+      if (settle > 0) await new Promise((r) => setTimeout(r, settle))
       await this.run(['send-keys', '-t', t, 'Enter'])
     })
   }
@@ -1779,13 +1858,14 @@ export class TerminalService extends EventEmitter {
   private forgetConsole(key: string): void {
     // the console is gone: its agent and its native-id binding go with it,
     // so a relaunch under the same key starts clean (not "already bound")
-    this.agentByKey.delete(key)
-    this.removeRecord(key)
+    // (told first: its listener may still ask which session it was bound to)
     try {
       this.consoleLife?.gone(key)
     } catch {
       /* Usage never stops a kill */
     }
+    this.agentByKey.delete(key)
+    this.removeRecord(key)
     const nativeId = this.nativeIdByKey.get(key)
     if (nativeId !== undefined) {
       this.nativeIdByKey.delete(key)

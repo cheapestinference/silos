@@ -81,7 +81,9 @@ const KIND_WORDS: Record<InboxRowKind, [one: string, many: string]> = {
   spend: ['spend it could not count', 'spend it could not count'],
   engineCompat: ['an engine to update', 'engines to update'],
   engineUnwired: ['an engine to wire', 'engines to wire'],
+  trashLeftovers: ['trash to remove by hand', 'trash to remove by hand'],
   silosUpdate: ['a Silos update', 'Silos updates'],
+  engineUpdate: ['an engine update', 'engine updates'],
   integrity: ['a file changed outside Silos', 'files changed outside Silos'],
 }
 
@@ -130,7 +132,7 @@ export function inboxPayload(fresh: readonly InboxRow[], loud: readonly InboxRow
     title: 'Silos',
     body: `${head}: ${kindsPhrase(fresh)}${rest}`,
     tag: 'silos-inbox',
-    url: '/',
+    url: '/console',
     counts: { blocking, due },
     urgency: fresh.some((r) => r.urgency === 'blocking') ? 'high' : 'normal',
   }
@@ -138,7 +140,14 @@ export function inboxPayload(fresh: readonly InboxRow[], loud: readonly InboxRow
 
 // the morning push: «Morning: 3 need you · 14 finished · 1 failed and recovered»
 export function morningPayload(d: DigestFile): DoorbellPayload {
-  return { title: 'Silos', body: morningLine(d), tag: 'silos-digest', url: '/', counts: { blocking: d.waits.blocking, due: d.waits.due }, ttl: 12 * 3600 }
+  return {
+    title: 'Silos',
+    body: morningLine(d),
+    tag: 'silos-digest',
+    url: '/console',
+    counts: { blocking: d.waits.blocking, due: d.waits.due },
+    ttl: 12 * 3600,
+  }
 }
 
 export function morningLine(d: DigestFile): string {
@@ -159,17 +168,22 @@ interface BellState {
   loud: string[] // the loud keys present at the last observation
   rang: Record<string, string> // key → the version that last rang (versioned rows only)
   lastRingAt: number
+  // the news that has not rung yet: due key → when it entered, and the blocking
+  // keys that came inside the gap. Kept with `loud` (which holds them already),
+  // so a restart goes on with their batch: rung once, never lost
+  due: Record<string, number>
+  blocking: string[]
 }
 
 const RANG_KEEP = 500
 
 export class InboxBell {
   private state: BellState | null = null
-  // due keys waiting for their batch: key → when it entered
+  // due keys waiting for their batch, blocking keys that arrived inside the
+  // gap — written as BellState.due / .blocking on every save
   private pendingDue = new Map<string, number>()
-  // blocking keys that arrived inside the gap
   private pendingBlocking = new Set<string>()
-  private rows: InboxRow[] = []
+  private rows: InboxRow[] | null = null // null: no composition seen yet, nothing can be judged
   private timer: ReturnType<typeof setInterval> | null = null
   private file: string
 
@@ -190,7 +204,14 @@ export class InboxBell {
             ? (Object.fromEntries(Object.entries(raw.rang).filter(([, v]) => typeof v === 'string')) as Record<string, string>)
             : {},
         lastRingAt: typeof raw.lastRingAt === 'number' ? raw.lastRingAt : 0,
+        due:
+          raw.due && typeof raw.due === 'object'
+            ? (Object.fromEntries(Object.entries(raw.due).filter(([, v]) => typeof v === 'number')) as Record<string, number>)
+            : {},
+        blocking: Array.isArray(raw.blocking) ? raw.blocking.filter((k): k is string => typeof k === 'string') : [],
       }
+      this.pendingDue = new Map(Object.entries(this.state.due))
+      this.pendingBlocking = new Set(this.state.blocking)
     } catch {
       backupCorruptJson(this.file, text, 'doorbell')
       this.state = null
@@ -202,15 +223,19 @@ export class InboxBell {
     if (!this.state) return
     const entries = Object.entries(this.state.rang)
     if (entries.length > RANG_KEEP) this.state.rang = Object.fromEntries(entries.slice(-RANG_KEEP))
+    this.state.due = Object.fromEntries(this.pendingDue)
+    this.state.blocking = [...this.pendingBlocking]
     atomicWriteJson(this.file, this.state)
   }
 
   // The first composition ever is a baseline: what already waits is not news
   // (installing the doorbell floods nothing). After a restart the saved loud
-  // set is the baseline, so what entered while Silos was down still rings.
+  // set is the baseline, so what entered while Silos was down still rings —
+  // and what was waiting to ring goes on waiting.
   baseline(rows: readonly InboxRow[]): void {
+    this.rows = [...rows]
     if (this.load()) return
-    this.state = { loud: rows.filter(isLoud).map((r) => r.key), rang: {}, lastRingAt: 0 }
+    this.state = { loud: rows.filter(isLoud).map((r) => r.key), rang: {}, lastRingAt: 0, due: {}, blocking: [] }
     for (const r of rows) if (isLoud(r) && r.ack) this.state.rang[r.key] = r.ack.version
     this.save()
   }
@@ -245,22 +270,26 @@ export class InboxBell {
   // never two rings inside the gap
   async flush(now: number = Date.now()): Promise<void> {
     const st = this.load()
-    if (!st) return
+    const rows = this.rows
+    if (!st || !rows) return
     const batchMs = this.opts.batchMs ?? DUE_BATCH_MS
     const gap = this.opts.minGapMs ?? MIN_GAP_MS
     const dueReady = [...this.pendingDue.values()].some((t) => now - t >= batchMs)
     if (this.pendingBlocking.size === 0 && !dueReady) return
     if (now - st.lastRingAt < gap) return
     const keys = new Set([...this.pendingBlocking, ...this.pendingDue.keys()])
-    const fresh = this.rows.filter((r) => keys.has(r.key))
+    const fresh = rows.filter((r) => keys.has(r.key))
     this.pendingBlocking.clear()
     this.pendingDue.clear()
-    if (fresh.length === 0) return
+    if (fresh.length === 0) {
+      this.save()
+      return
+    }
     st.lastRingAt = now
     for (const r of fresh) if (r.ack) st.rang[r.key] = r.ack.version
     this.save()
     try {
-      await this.opts.bell.ring(inboxPayload(fresh, this.rows.filter(isLoud)))
+      await this.opts.bell.ring(inboxPayload(fresh, rows.filter(isLoud)))
     } catch (err) {
       console.warn('doorbell: ring failed —', err instanceof Error ? err.message : err)
     }
@@ -283,7 +312,7 @@ export class InboxBell {
   start(intervalMs: number): void {
     if (this.timer) return
     this.timer = setInterval(() => {
-      void this.flush()
+      this.flush().catch((err: unknown) => console.warn('doorbell: the flush failed —', err instanceof Error ? err.message : err))
     }, intervalMs)
     this.timer.unref?.()
   }

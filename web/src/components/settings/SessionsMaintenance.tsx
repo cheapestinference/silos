@@ -4,6 +4,7 @@
 // the product links here. Trashing moves files to ~/.silos/trash (never rm
 // — invariant 3); the WS 'removed' event that follows drops each row from
 // the store, exactly as the Sidebar's own single delete relies on.
+import { SEG_GROUP, segItem } from '../segmented'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Trash2 } from 'lucide-react'
 import { useStore } from '../../store'
@@ -229,7 +230,7 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
             placeholder="Title, skill or agent"
             className="min-w-[14rem] flex-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs outline-none focus:border-terracotta"
           />
-          <div role="radiogroup" aria-label="quick filter" className="inline-flex items-center gap-0.5 rounded-md bg-panel p-0.5 font-mono text-[11px]">
+          <div role="radiogroup" aria-label="quick filter" className={SEG_GROUP}>
             {(
               [
                 ['all', 'All'],
@@ -237,14 +238,7 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
                 ['empty', 'Empty'],
               ] as const
             ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={quick === id}
-                onClick={() => setQuick(id)}
-                className={`rounded px-2 py-0.5 transition-colors duration-150 ${quick === id ? 'bg-canvas text-ink' : 'text-ink-2 hover:text-ink'}`}
-              >
+              <button key={id} type="button" role="radio" aria-checked={quick === id} onClick={() => setQuick(id)} className={segItem(quick === id)}>
                 {label}
               </button>
             ))}
@@ -273,7 +267,7 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
                       if (el) el.indeterminate = onCount > 0 && !allOn
                     }}
                     onChange={() => toggleGroup(g)}
-                    className="shrink-0 accent-terracotta"
+                    className="shrink-0 accent-terracotta max-sm:h-5 max-sm:w-5"
                   />
                   <button
                     type="button"
@@ -297,8 +291,8 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
                 </div>
                 {/* the weight bar: this project's share of the heaviest one —
                     where the disk actually goes, before reading a single title */}
-                <div className="ml-6 mt-1 h-px w-full bg-line/60" aria-hidden="true">
-                  <div className="h-px bg-terracotta/70" style={{ width: `${heaviest > 0 ? Math.max(2, (g.bytes / heaviest) * 100) : 0}%` }} />
+                <div className="ml-6 mt-1 h-[3px] overflow-hidden rounded-full bg-line/60" aria-hidden="true">
+                  <div className="h-full rounded-full bg-terracotta/70" style={{ width: `${heaviest > 0 ? Math.max(2, (g.bytes / heaviest) * 100) : 0}%` }} />
                 </div>
                 {isCollapsed ? null : (
                   <ul role="list" className="ml-6 mt-1.5 space-y-px">
@@ -315,10 +309,11 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
                             onChange={() => {
                               /* handled in onClick to read shiftKey */
                             }}
-                            className="shrink-0 accent-terracotta"
+                            className="shrink-0 accent-terracotta max-sm:h-5 max-sm:w-5"
                           />
-                          <button type="button" onClick={() => open(row)} className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left">
-                            <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{row.session.title}</span>
+                          {/* a phone: a finger-sized row, and the title on two lines — cut to one, two conversations read the same */}
+                          <button type="button" onClick={() => open(row)} className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left max-sm:py-2.5">
+                            <span className="min-w-0 flex-1 text-[13px] text-ink max-sm:line-clamp-2 sm:truncate">{row.session.title}</span>
                             <span className="hidden shrink-0 truncate text-[11px] text-ink-2 sm:inline">
                               {row.agent.emoji} {row.agent.name}
                             </span>
@@ -351,7 +346,7 @@ export function SessionsMaintenance({ aside }: { aside?: ReactNode } = {}) {
             onClick={onTrash}
             disabled={trashing}
             className={`ml-auto inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors duration-150 ${
-              confirm ? 'bg-terracotta text-on-terracotta' : 'border border-terracotta text-terracotta hover:bg-terracotta-soft'
+              confirm ? 'bg-terracotta-strong text-on-terracotta' : 'border border-terracotta text-terracotta-strong hover:bg-terracotta-soft'
             }`}
           >
             <Trash2 size={13} aria-hidden="true" />

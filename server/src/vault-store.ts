@@ -32,10 +32,11 @@
 // signed entry is out of envFor/secretsFor, and the winner per name is
 // resolved FIRST — a signed winner never uncovers a delivered entry of an
 // outer scope, nor the other way round.
-import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'node:fs'
+import { existsSync, readFileSync, chmodSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { sealHooks } from './seal-hooks.js'
 import { randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { maskKey } from './providers-store.js'
 import { backupCorruptJson } from './json-store.js'
@@ -271,14 +272,7 @@ export class VaultStore {
     mkdirSync(dirname(this.path), { recursive: true })
     // under the seal (seals.ts): the seal writes it, in its order
     if (sealHooks().write?.(this.path, JSON.stringify({ entries: this.entries }, null, 2), 0o600)) return
-    const tmp = join(dirname(this.path), `.vault-${randomUUID()}.tmp`)
-    writeFileSync(tmp, JSON.stringify({ entries: this.entries }, null, 2), { mode: 0o600 })
-    renameSync(tmp, this.path)
-    try {
-      chmodSync(this.path, 0o600)
-    } catch {
-      /* best effort */
-    }
+    replaceOwnFile(this.path, JSON.stringify({ entries: this.entries }, null, 2))
   }
 
   list(): VaultEntry[] {

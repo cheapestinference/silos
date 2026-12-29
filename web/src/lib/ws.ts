@@ -3,9 +3,18 @@ import type { KnowsEvent, WsEvent } from './types'
 
 export type ConnectionStatus = 'connected' | 'reconnecting'
 
+// The server's «this credential is over» (server/src/socket-credentials.ts):
+// signed out, expired or no longer allowed — retrying can only be refused.
+export const WS_SIGNED_OUT = 4401
+
 export interface WsClientOptions {
   makeSocket?: (url: string) => WebSocket
   onStatus?: (status: ConnectionStatus) => void
+  // the server closed the socket because its credential is over: no retry
+  onSignedOut?: () => void
+  // a handshake that never opened: the server is down, or it refused the
+  // credential (the browser cannot tell) — the retries go on meanwhile
+  onRefused?: () => void
 }
 
 // Hidden longer than this and the socket is treated as suspect even if it
@@ -29,6 +38,8 @@ export class WsClient {
   private readonly onEvent: (ev: WsEvent) => void
   private readonly makeSocket: (url: string) => WebSocket
   private readonly onStatus: (status: ConnectionStatus) => void
+  private readonly onSignedOut: () => void
+  private readonly onRefused: () => void
   private socket: WebSocket | null = null
   private timer: number | null = null
   private attempt = 0
@@ -42,6 +53,8 @@ export class WsClient {
     this.onEvent = onEvent
     this.makeSocket = options.makeSocket ?? ((url) => new WebSocket(url))
     this.onStatus = options.onStatus ?? (() => {})
+    this.onSignedOut = options.onSignedOut ?? (() => {})
+    this.onRefused = options.onRefused ?? (() => {})
   }
 
   connect(): void {
@@ -51,8 +64,10 @@ export class WsClient {
     const url = `${proto}://${window.location.host}/ws?token=${encodeURIComponent(getToken())}`
     const socket = this.makeSocket(url)
     this.socket = socket
+    let opened = false
 
     socket.addEventListener('open', () => {
+      opened = true
       this.attempt = 0
       this.startHeartbeat(socket)
       this.onStatus('connected')
@@ -72,7 +87,7 @@ export class WsClient {
         // ignore unparseable messages
       }
     })
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event: CloseEvent) => {
       this.stopHeartbeat()
       // a deliberate close() sets this.closing = true BEFORE socket.close()
       // — the browser still fires this listener either way, but a
@@ -80,8 +95,14 @@ export class WsClient {
       // 'reconnecting' or schedule a retry (scheduleReconnect already
       // guards itself, but onStatus didn't).
       if (this.closing) return
+      if (event.code === WS_SIGNED_OUT) {
+        this.close()
+        this.onSignedOut()
+        return
+      }
       this.onStatus('reconnecting')
       this.scheduleReconnect()
+      if (!opened) this.onRefused()
     })
   }
 

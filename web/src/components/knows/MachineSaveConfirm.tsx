@@ -22,7 +22,7 @@ export function MachineSaveConfirm({ saving, onConfirm, onKeepEditing }: { savin
           type="button"
           onClick={onConfirm}
           disabled={saving}
-          className="rounded-lg bg-terracotta px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
+          className="rounded-lg bg-terracotta-strong px-3 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:opacity-60"
         >
           {saving ? 'Saving…' : 'Save for every project on this machine'}
         </button>

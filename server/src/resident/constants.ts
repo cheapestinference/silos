@@ -6,6 +6,12 @@ export const DEFAULT_TICK_MS = 30_000
 export const DEFAULT_FILES_DEBOUNCE_MS = 1000
 export const ROTATION_THRESHOLD = 0.85
 export const WATCH_PROMPT_CAP = 4096
+// The total time a watch's check may take. A command: what unattended work
+// gets by default (30 min) — no field sets it, so it only ends what hangs. A
+// url (net-guard.ts FETCH_DEADLINE_MS) and a path are one read.
+export const CHECK_COMMAND_DEADLINE_MS = 30 * 60_000
+// A check command's output, stdout and stderr together.
+export const CHECK_OUTPUT_MAX_BYTES = 2_000_000
 // What a run cut mid-turn says — written by reconcileStaleRuns (a boot
 // finding the orphan) and by shutdown() (SIGTERM closing it in the act),
 // and read back by the streak that caps crash-loop relaunches.

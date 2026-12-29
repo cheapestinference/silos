@@ -25,6 +25,7 @@ import type { SiloRegistry } from './registry.js'
 import type { SiloKernel } from './kernel.js'
 import { isCompletion, type TransitionJournal } from './journal.js'
 import { quietEndsOf } from './kernel-kinds.js'
+import { instanceRow } from '../apps/rows.js'
 import {
   baseRecordOf,
   holds,
@@ -55,7 +56,9 @@ export interface SiloNeedsYou {
   // escalation (phase 4, escalation/): a bound agent's task whose one wake
   // changed nothing and whose chain did not move it either — the owner's,
   // blocking, the door to the task
-  reason: 'entry' | 'conflict' | 'proposal' | 'submission' | 'escalation'
+  // kernel: a row the kernel composes for a kernel kind's record (an app
+  // instance: apps/rows.ts) — no manifest entry behind it
+  reason: 'entry' | 'conflict' | 'proposal' | 'submission' | 'escalation' | 'kernel'
   silo: string
   siloName: string
   key: string // the record's key (journal/overlay key)
@@ -89,7 +92,7 @@ export interface SiloNeedsYou {
   state?: string
   conflict?: { field: string; owner: unknown; base: unknown; source: unknown; seenAt: string }
   proposal?: { id: string; by: string; verb: string; field: string; from: unknown; to: unknown }
-  submission?: { kind: 'install' | 'update' | 'reinstall'; from: string | null; to: string | null; submittedBy: string; source: 'body' | 'draft' }
+  submission?: { kind: 'install' | 'update' | 'reinstall'; from: string | null; to: string | null; submittedBy: string; source: 'body' | 'draft' | 'shipped' }
   // a routed row (audience: producer-agent) its producer did not clear within
   // the window, nor its chain: back in the owner's inbox, with who was asked
   // — or an escalated task (reason 'escalation'), with the same words
@@ -218,6 +221,13 @@ export interface SiloGrowthTerm {
 }
 
 // The words of a field's value: a state field reads by its label.
+// a silo with apps: its only source is the kernel's instance (validator check 14)
+function appsSilo(m: Json): boolean {
+  const spec = isObj(m.spec) ? m.spec : {}
+  const sources = (Array.isArray(spec.sources) ? spec.sources : []).filter(isObj)
+  return Array.isArray(spec.apps) && spec.apps.length > 0 && sources.length === 1 && sources[0]!.root === 'kernel' && sources[0]!.kind === 'instance'
+}
+
 function valueWords(v: unknown, field: string, info: KindInfo): string {
   const env = isObj(info.spec.envelope) ? info.spec.envelope : {}
   const stField = isObj(env.state) && isStr(env.state.field) ? env.state.field : null
@@ -508,6 +518,32 @@ export class SiloSurfaces {
               oldest: t.oldest,
               ...(t.escalated > 0 ? { escalated: t.escalated } : {}),
             })
+        }
+      }
+
+      // the kernel's own rows for a silo with apps (catalogs.md `instance`:
+      // composed by the kernel, slots or not — a manifest over instance
+      // declares no needs-you entry)
+      if (appsSilo(s.manifest)) {
+        const inst = kinds.get('instance')
+        for (const r of inst ? recordsOfKind(kinds, base, 'instance') : []) {
+          const row = instanceRow(r.rec)
+          if (!row || this.opts.acks?.isAcked(s.id, r.key, r.rec.state, row.at)) continue
+          out.needsYou.push({
+            kind: 'silo',
+            reason: 'kernel',
+            silo: s.id,
+            siloName: s.name,
+            key: r.key,
+            recordKind: inst!.name,
+            urgency: row.urgency,
+            text: row.text,
+            at: row.at,
+            file: null,
+            ...(isStr(r.rec.identity) && r.rec.identity !== '' ? { identity: r.rec.identity } : {}),
+            ...(isStr(r.rec.state) ? { state: r.rec.state } : {}),
+            actions: row.why === 'available' ? ['upgrade-instance'] : row.why === 'rolled-back' || row.why === 'failed' ? ['rollback-instance'] : [],
+          })
         }
       }
 

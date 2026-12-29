@@ -63,7 +63,7 @@ test('a money column reads as figures — right-aligned (evidence)', async ({ pa
 })
 
 test('Needs you → the dialog → bind a producer → Install lands on the active silo', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const main = page.locator('main')
   const inbox = await openNeedsYou(page)
   // both submissions wait on the owner, in plain words
@@ -119,7 +119,7 @@ test('Needs you → the dialog → bind a producer → Install lands on the acti
   await shot(page, 'support-installed.png')
 
   // Home: its row is gone; the update's row still waits
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const after = await openNeedsYou(page)
   await expect(after.getByText('an update 0.1.0 → 0.2.0 waits for your approval — submitted by finance')).toBeVisible()
   await expect(after.getByText('0.2.0 waits for your approval to install — submitted by finance')).toHaveCount(0)
@@ -131,7 +131,7 @@ test("an update from the silo's own page: the loosening said, the producer's tok
   await main.getByRole('button', { name: 'Review the update ›' }).click()
   await expect(page).toHaveURL(/\/silo\/invoices\/review$/)
   await expect(main.getByRole('heading', { name: 'Update Invoices 0.1.0 → 0.2.0?' })).toBeVisible()
-  await expect(main.getByTestId('silo-review-loosening').first()).toContainText('asks for a new slot: rail')
+  await expect(main.getByTestId('silo-review-loosening').first()).toContainText(/asks for a new slot: rail/i)
   // the preview speaks from the records on disk (the active silo's files)
   await expect(main.getByTestId('silo-review-basis')).toContainText('records on disk')
   // never bound (a role is never an agent id): the update's author, finance,

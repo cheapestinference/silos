@@ -59,8 +59,8 @@ export function triggerSummary(t: Trigger): string {
 }
 
 // A `once` that has run is ENDED — a terminal state of its own, never
-// "paused". The resident parks a fired once as paused:true (it has no
-// other switch: resident.ts runOnceScheduled), and every surface used to
+// "paused". The resident parks a fired once as paused:true + spent
+// (resident/core.ts settleOnce), and every surface used to
 // read that word literally: the builder's sidebar counted 12 automations of
 // which 9 were finished probes, each offering a "Resume" that would have
 // re-fired the probe. One rule, read by the Automations list and page, the
@@ -78,6 +78,12 @@ export function isEnded(a: Automation, nowMs: number, live = false): boolean {
   if (LIVE_STATUSES.has(a.lastRun.status)) return false
   const at = Date.parse(a.trigger.at)
   return Number.isNaN(at) || at <= nowMs
+}
+
+// What a surface calls «paused»: the switch — not a spent once whose run
+// waits for a limit's reset (it retries by itself; Pause holds it).
+export function isPaused(a: Automation): boolean {
+  return a.paused && !(a.spent && a.lastRun?.status === 'waiting_reset')
 }
 
 function formatDay(at: string): string {

@@ -73,12 +73,12 @@ export function OriginMark({ taskKey, outside, onKept }: { taskKey: string; outs
             disabled={busy}
             onClick={() => void keep()}
             data-testid="task-origin-keep"
-            className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta hover:border-terracotta disabled:opacity-50"
+            className="rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-0.5 text-[12px] font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-50"
           >
             {"Keep it — it's mine"}
           </button>
           {error ? (
-            <span role="alert" className="basis-full text-[12px] text-terracotta">
+            <span role="alert" className="basis-full text-[12px] text-terracotta-strong">
               {error}
             </span>
           ) : null}

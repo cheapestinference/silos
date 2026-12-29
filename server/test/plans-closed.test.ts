@@ -2,7 +2,7 @@
 // while open — read-only, for references only (tasks-conversations t5):
 // the conversation's chip and the task's page. Never in the silo's reading.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SiloRegistry } from '../src/silos/registry.js'
@@ -12,6 +12,8 @@ import { TransitionJournal } from '../src/silos/journal.js'
 import { OverlayStore } from '../src/silos/overlay.js'
 import { outsideDetail } from '../src/silos/views.js'
 import { ClosedPlans, projectConventionDir } from '../src/plans-closed.js'
+import { tasksUnreadableRows } from '../src/inbox.js'
+import { unreadableTasksOf } from '../src/task-mode/engine.js'
 
 const REF_DIR = join(import.meta.dirname, '..', '..', 'docs', 'standard', 'reference')
 type Json = Record<string, any>
@@ -121,6 +123,75 @@ describe('closed plans resolve by their old key, read-only', () => {
     expect(reading.records.map((r) => r.record.id)).toEqual(['live'])
     // read-only on closed/: the bytes and the mtimes as they were
     expect(files.map((f) => [readFileSync(f, 'utf8'), statSync(f).mtimeMs])).toEqual(before)
+  })
+
+  it('a folder of years is read whole: every plan is listed and the last file by name still resolves', () => {
+    const n = 520
+    for (let i = 0; i < n; i++)
+      put(`proj/plans/closed/p${String(i).padStart(4, '0')}.plan.json`, plan(`Plan ${i}`, [{ id: 't1', title: 'A', owner: 'writer', status: 'done' }]))
+    const { closed } = setup()
+    expect(closed.listing({ isAgent })).toHaveLength(n)
+    expect(closed.resolve(`folder:${join(base, 'proj')}/p0${n - 1}/tasks/t1`, { isAgent })?.record.title).toBe(`Plan ${n - 1}`)
+  })
+
+  it('an id on two tasks of a closed file — a plan or a monthly archive — is said, never dropped in silence', () => {
+    const proj = join(base, 'proj')
+    const twice = (id: string): Json[] => ['a', 'b'].map((title) => ({ id, title, owner: 'writer', status: 'done' }))
+    put('proj/plans/ship.plan.json', plan('Ship', [{ id: 't1', title: 'Open one', owner: 'writer', status: 'pending' }]))
+    put('proj/plans/closed/ship.plan.json', plan('Ship', [...twice('t4'), { id: 't5', title: 'c', owner: 'writer', status: 'done' }]))
+    put('proj/plans/closed/fine.plan.json', plan('Fine', [{ id: 't1', title: 'old shape', owner: 'writer', status: 'done', notes: 'text' }]))
+    put('proj/plans/closed/tasks-2026-09.plan.json', plan('proj — closed 2026-09', [{ id: 't8', title: 'older copy', owner: 'writer', status: 'done' }]))
+    put('proj/plans/closed/tasks-2026-10.plan.json', plan('proj — closed 2026-10', twice('t8')))
+    const { closed } = setup()
+    const bad = closed.unreadable({ isAgent })
+    expect(bad.map((p) => [p.key, p.file, p.tasks.map((t) => t.id)])).toEqual([
+      [`folder:${proj}/ship`, join(proj, 'plans', 'closed', 'ship.plan.json'), ['t4', 't4']],
+      [`folder:${proj}/tasks-2026-10`, join(proj, 'plans', 'closed', 'tasks-2026-10.plan.json'), ['t8', 't8']],
+    ])
+    // an open plan of the same name has a row of its own: the keys never meet
+    const open = { ...bad[0]! }
+    delete open.closed
+    const rows = tasksUnreadableRows([open, ...bad], 0)
+    expect(new Set(rows.map((r) => r.key)).size).toBe(3)
+    // by key: the file's why — for the archive too, never an older copy
+    expect(closed.unreadWhy(`folder:${proj}/ship/tasks/t4`, { isAgent })).toMatch(/plans\/closed\/ship\.plan\.json: id "t4"/)
+    expect(closed.unreadWhy(`folder:${proj}/tasks/tasks/t8`, { isAgent })).toMatch(/plans\/closed\/tasks-2026-10\.plan\.json: id "t8"/)
+    for (const k of ['ship/tasks/t5', 'ship', 'nope/tasks/t1', 'tasks/tasks/t99']) expect(closed.unreadWhy(`folder:${proj}/${k}`, { isAgent }), k).toBeNull()
+    expect(
+      closed
+        .listing({ isAgent })
+        .map((p) => [p.title, p.done, p.unread])
+        .sort(),
+    ).toEqual([
+      ['Fine', 0, 1],
+      ['Ship', 1, 2],
+    ])
+  })
+
+  it('a plan-shaped file that cannot be read at all is said with its path and why — live, closed or archive, whatever the reason', () => {
+    const proj = join(base, 'proj')
+    const dir = join(proj, 'plans', 'closed')
+    put('proj/plans/ship.plan.json', '{ "title": ')
+    put('proj/plans/closed/ship.plan.json', '{ "title": ')
+    put('proj/plans/closed/list.plan.json', [1, 2])
+    put('proj/plans/closed/tasks-2026-10.plan.json', 'nope')
+    put('proj/plans/closed/fine.plan.json', plan('Fine', [{ id: 't1', title: 'a', owner: 'writer', status: 'done' }]))
+    put('proj/plans/closed/notes.txt', 'not a plan')
+    put('proj/plans/closed/._fine.plan.json', 'a file manager left it')
+    mkdirSync(join(dir, 'folder.plan.json'))
+    symlinkSync(join(base, 'nowhere'), join(dir, 'link.plan.json'))
+    const { kernel, closed } = setup()
+    const names = ['folder', 'link', 'list', 'ship', 'tasks-2026-10']
+    const rows = tasksUnreadableRows([...unreadableTasksOf(kernel.reading('plans')!), ...closed.unreadable({ isAgent })], 0)
+    expect(rows.map((r) => r.kind === 'tasksUnreadable' && [r.plan.file, r.plan.folder, r.whole, r.reason !== ''])).toEqual(
+      [join(proj, 'plans', 'ship.plan.json'), ...names.map((n) => join(dir, `${n}.plan.json`))].map((f) => [f, proj, true, true]),
+    )
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length)
+    expect(closed.unreadWhy(`folder:${proj}/ship/tasks/t1`, { isAgent })).toContain('plans/closed/ship.plan.json')
+    expect(closed.unreadWhy(`folder:${proj}/fine/tasks/t1`, { isAgent })).toBeNull()
+    // fixed: its row goes
+    put('proj/plans/closed/ship.plan.json', plan('Ship', []))
+    expect(closed.unreadable({ isAgent }).map((p) => p.id)).toEqual(names.filter((n) => n !== 'ship'))
   })
 
   it('re-reads a closed plan when its file changes', () => {

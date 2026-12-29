@@ -144,7 +144,7 @@ export function EngineSignIn({ d, onSignedIn }: { d: HarnessDescriptor; onSigned
   return (
     <div className="flex flex-col gap-4 rounded-lg bg-panel p-3.5" data-testid="engine-sign-in">
       {phase.kind === 'failed' ? (
-        <p role="alert" className="text-xs text-terracotta">
+        <p role="alert" className="text-xs text-terracotta-strong">
           {phase.error}
         </p>
       ) : (
@@ -209,7 +209,7 @@ export function EngineSignIn({ d, onSignedIn }: { d: HarnessDescriptor; onSigned
       )}
       <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5">
         {phase.kind === 'failed' ? (
-          <button type="button" onClick={() => void start(phase.option)} className="text-xs font-medium text-terracotta hover:opacity-80">
+          <button type="button" onClick={() => void start(phase.option)} className="text-xs font-medium text-terracotta-strong hover:opacity-80">
             Start again
           </button>
         ) : (

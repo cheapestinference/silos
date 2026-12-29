@@ -26,6 +26,12 @@ export class SessionIndex extends EventEmitter {
   addReader(r: HarnessReader): void {
     this.readers.push(r)
   }
+  /** A reader that joins after init (an engine added while running). */
+  async addReaderLive(r: HarnessReader): Promise<void> {
+    await r.init()
+    this.readers.push(r)
+    this.relay(r)
+  }
   private readerFor(id: string): HarnessReader {
     return this.readers.find((r) => r.ownsId(id)) ?? this.fallback
   }

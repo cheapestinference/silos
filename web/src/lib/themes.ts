@@ -25,7 +25,15 @@ export const OWN_ACCENT_ID = 'own'
 
 // The tokens an accent owns. The console's selection is tinted with the
 // accent too, so a chosen accent never leaves the old one behind in a pane.
-export const ACCENT_TOKENS = ['--terracotta', '--terracotta-soft', '--on-terracotta', '--glow-base', '--glow-band', '--console-selection'] as const
+export const ACCENT_TOKENS = [
+  '--terracotta',
+  '--terracotta-strong',
+  '--terracotta-soft',
+  '--on-terracotta',
+  '--glow-base',
+  '--glow-band',
+  '--console-selection',
+] as const
 
 // theme.css's own values for the tokens a swatch draws and the contrast rule
 // measures — what «Silos» (no overrides) looks like. Kept equal to theme.css
@@ -35,10 +43,11 @@ export const SILOS_BASE: Record<Mode, TokenMap> = {
     '--canvas': '#faf9f5',
     '--panel': '#f0eee6',
     '--ink': '#141413',
-    '--ink-2': 'rgba(20, 20, 19, 0.62)',
-    '--ink-3': 'rgba(20, 20, 19, 0.45)',
+    '--ink-2': 'rgba(20, 20, 19, 0.76)',
+    '--ink-3': 'rgba(20, 20, 19, 0.62)',
     '--line': '#e8e6dd',
     '--terracotta': '#d97757',
+    '--terracotta-strong': '#ae421b',
     '--terracotta-soft': 'rgba(217, 119, 87, 0.12)',
     '--on-terracotta': '#fff',
     '--console-dark-bg': '#262624',
@@ -51,8 +60,9 @@ export const SILOS_BASE: Record<Mode, TokenMap> = {
     '--ink-3': '#a3968a',
     '--line': '#46453f',
     '--terracotta': '#d97757',
+    '--terracotta-strong': '#ee8b6a',
     '--terracotta-soft': 'rgba(217, 119, 87, 0.12)',
-    '--on-terracotta': '#fff',
+    '--on-terracotta': '#2a1208',
     '--console-dark-bg': '#262624',
   },
 }
@@ -72,7 +82,7 @@ const GRAIN: Theme = {
     '--panel': '#e2e7e4',
     '--ink': '#12362f',
     '--ink-2': '#3f5a54',
-    '--ink-3': '#62786f',
+    '--ink-3': '#566b63',
     '--line': '#cbd3cf',
     '--terracotta': '#7c5000',
     '--terracotta-soft': 'rgba(232, 174, 27, 0.15)',
@@ -89,7 +99,7 @@ const GRAIN: Theme = {
     '--panel': '#153a32',
     '--ink': '#eef3f0',
     '--ink-2': '#b9c9c4',
-    '--ink-3': '#86a199',
+    '--ink-3': '#87a29a',
     '--line': '#25493f',
     '--terracotta': '#e8ae1b',
     '--terracotta-soft': 'rgba(232, 174, 27, 0.14)',
@@ -113,7 +123,7 @@ const STEEL: Theme = {
     '--panel': '#eceff3',
     '--ink': '#151a21',
     '--ink-2': '#4a5461',
-    '--ink-3': '#6e7885',
+    '--ink-3': '#626c79',
     '--line': '#dde2e8',
     '--terracotta': '#0d6577',
     '--terracotta-soft': 'rgba(13, 101, 119, 0.1)',
@@ -253,6 +263,7 @@ export function siloTheme(siloId: string, decl: SiloThemeDecl): Theme | null {
     name: decl.name,
     light: {
       ...light,
+      '--terracotta-strong': la,
       '--terracotta-soft': light['--terracotta-soft'] ?? alpha(la, 0.12),
       '--glow-base': la,
       '--glow-band': alpha(la, 0.4),
@@ -261,6 +272,7 @@ export function siloTheme(siloId: string, decl: SiloThemeDecl): Theme | null {
     },
     dark: {
       ...dark,
+      '--terracotta-strong': da,
       '--terracotta-soft': dark['--terracotta-soft'] ?? alpha(da, 0.12),
       '--glow-base': da,
       '--glow-band': lift(da, 0.6),
@@ -337,10 +349,13 @@ export function pickLook(themes: Theme[], accents: Accent[], pref: Partial<LookP
 }
 
 // the overrides for one mode: the theme's tokens, then the accent's on top.
-// Empty for «Silos» + «Theme's own» — theme.css exactly.
+// Empty for «Silos» + «Theme's own» — theme.css exactly. Only Silos' own
+// terracotta needs a stronger step for text: every accent laid over it holds
+// the contrast rule as it is, so --terracotta-strong is that accent.
 export function lookOverrides(themes: Theme[], accents: Accent[], pref: Partial<LookPref>, mode: Mode): TokenMap {
   const { theme, accent } = pickLook(themes, accents, pref)
-  return { ...theme[mode], ...accent[mode] }
+  const over: TokenMap = { ...theme[mode], ...accent[mode] }
+  return over['--terracotta'] ? { ...over, '--terracotta-strong': over['--terracotta'] } : over
 }
 
 // the full token set a mode resolves to (theme.css's values under the

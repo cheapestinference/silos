@@ -6,10 +6,12 @@ import {
   agentPayloadExtras,
   engineOf,
   engineRows,
+  firstRun,
   siloOps,
   siloRows,
   tourSteps,
   withEngine,
+  workedFolders,
   worksPayload,
   worksProblem,
   type TourChoice,
@@ -161,5 +163,37 @@ describe('At start', () => {
   })
   it('changing the engine forgets the ticks of the other engine', () => {
     expect(withEngine(choice({ start: { plugins: true } }), 'beta').start).toEqual({})
+  })
+})
+
+describe('the first run on a machine that already worked', () => {
+  const ses = (cwd: string | null, mtime: number, worktree = false) => ({ cwd, mtime, worktree }) as never
+  const master = (sessions: unknown[]) => [{ id: 'master', sessions: sessions as never }]
+  it('is a first run while no agent of its own exists, conversations or not', () => {
+    expect(firstRun(master([ses('/home/user/shop', 1)]))).toBe(true)
+    expect(firstRun([...master([]), { id: 'builder' }])).toBe(false)
+    expect(firstRun([])).toBe(false)
+    // an app runs here: Home says it, there is nothing to welcome to
+    expect(firstRun(master([]), 1)).toBe(false)
+  })
+  it('lists each folder once, newest first: a worktree is not a folder of its own, a folder inside another is the outer one’s', () => {
+    const got = workedFolders(
+      master([
+        ses('/home/user/shop', 10),
+        ses('/home/user/shop/', 30),
+        ses('/home/user/shop/api', 50),
+        ses('/home/user/blog', 40),
+        ses('/home/user/shop/.worktrees/x', 99, true),
+        ses(null, 99),
+        ses('/', 99),
+      ]),
+    )
+    expect(got).toEqual([
+      { folder: '/home/user/shop', conversations: 3, last: 50 },
+      { folder: '/home/user/blog', conversations: 1, last: 40 },
+    ])
+  })
+  it('reads only the catch-all: an agent’s conversations are already its', () => {
+    expect(workedFolders([{ id: 'builder', sessions: [ses('/home/user/shop', 1)] as never }])).toEqual([])
   })
 })

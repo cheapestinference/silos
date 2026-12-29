@@ -51,6 +51,7 @@ import { taskOriginRoute, type TaskOrigin } from '../../lib/routes'
 import { goBackTo } from '../../lib/router'
 import { StatusGlyph } from '../PlanView'
 import type { AgentView } from '../../lib/types'
+import { archivedAgent, knownAgentName } from '../../lib/agent-name'
 
 export function OwnerMark({ owner, agents, compact = false }: { owner: string; agents: readonly AgentView[]; compact?: boolean }) {
   const a = agents.find((x) => x.id === owner)
@@ -60,20 +61,21 @@ export function OwnerMark({ owner, agents, compact = false }: { owner: string; a
     if (owner === '' || isYou(owner)) {
       return (
         <span
-          className="inline-flex shrink-0 items-center rounded-full bg-terracotta-soft px-1.5 py-px text-[10.5px] font-medium text-terracotta"
+          className="inline-flex shrink-0 items-center rounded-full bg-terracotta-soft px-1.5 py-px text-[10.5px] font-medium text-terracotta-strong"
           title={owner ? 'yours' : 'nobody owns it'}
         >
           {owner ? 'you' : 'nobody'}
         </span>
       )
     }
+    const gone = archivedAgent(agents, owner)
     return (
       <span
-        data-testid="owner-person"
+        data-testid={gone ? 'owner-archived' : 'owner-person'}
         className="inline-flex min-w-0 shrink-0 items-center rounded-full border border-line px-1.5 py-px text-[10.5px] font-medium text-ink-2"
-        title={`${owner} — not an agent here`}
+        title={gone ? `${gone.name} — archived` : `${owner} — not an agent here`}
       >
-        <span className="truncate">{owner}</span>
+        <span className="truncate">{gone?.name ?? owner}</span>
       </span>
     )
   }
@@ -93,7 +95,7 @@ export function useOrigin(o: TaskOrigin | undefined): { words: string; go: () =>
   const silos = useStore((s) => s.silos)
   const reading = useTasks()
   const words = originWords(o, {
-    agent: (id) => agents.find((a) => a.id === id)?.name,
+    agent: (id) => knownAgentName(agents, id),
     // the project's list has no name: its facet says «No plan»,
     // and its key — an older address — says only its project
     plan: (key) => {
@@ -118,7 +120,7 @@ export function useOrigin(o: TaskOrigin | undefined): { words: string; go: () =>
         break
       case 'needs-you':
       case 'yours':
-        st.changePage(o.folder !== undefined ? { kind: 'project', folder: o.folder } : null)
+        st.changePage(o.folder !== undefined ? { kind: 'project', folder: o.folder } : { kind: 'console' })
         useStore.getState().setHomeSheet(o.kind)
         break
       case 'tasks':
@@ -162,7 +164,7 @@ export function TaskGlyph({ t, plan, agents, now }: { t: TaskView; plan: Readonl
 
 export function LiveMark({ label = 'Live' }: { label?: string }) {
   return (
-    <span data-testid="task-live" className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-terracotta">
+    <span data-testid="task-live" className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-terracotta-strong">
       <span aria-hidden="true" className="dot-blink h-1.5 w-1.5 rounded-full bg-terracotta" />
       {label}
     </span>
@@ -332,7 +334,7 @@ export function NoteText({ text, from, onOpen }: { text: string; from: Pick<Task
               onClick={() => onOpen(part.task)}
               data-testid="note-task-ref"
               title={part.ref !== part.task.label ? `the note says ${part.ref}` : undefined}
-              className="font-mono text-[12.5px] text-ink underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+              className="font-mono text-[12.5px] text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta"
             >
               {part.task.label}
             </button>
@@ -403,7 +405,7 @@ export function DropConfirm({
               <button
                 type="button"
                 onClick={() => void openSession(live.folder, live.id)}
-                className="underline decoration-[var(--health-amber)]/40 underline-offset-2 hover:text-terracotta"
+                className="underline decoration-[var(--health-amber)]/40 underline-offset-2 hover:text-terracotta-strong"
               >
                 open ›
               </button>
@@ -520,15 +522,15 @@ export function ConversationTask({ sessionId, unlanded = null }: { sessionId: st
                     ? `${lead.ref} — linked; it stays ${lead.state.replace('_', ' ')}`
                     : lead.ref
           }
-          className="group/task inline-flex min-w-0 shrink items-center gap-1 text-[12px] text-ink-2 hover:text-terracotta"
+          className="group/task inline-flex min-w-0 shrink items-center gap-1 text-[12px] text-ink-2 hover:text-terracotta-strong"
         >
           <TasksIcon size={12} strokeWidth={2} aria-hidden="true" className="shrink-0 text-ink-3 group-hover/task:text-terracotta" />
           <span className="shrink-0">{said.lead}</span>
-          <span className={`min-w-0 max-w-[40ch] truncate group-hover/task:text-terracotta ${said.word === 'worked' ? 'text-ink-2' : 'text-ink'}`}>
+          <span className={`min-w-0 max-w-[40ch] truncate group-hover/task:text-terracotta-strong ${said.word === 'worked' ? 'text-ink-2' : 'text-ink'}`}>
             {lead.title}
           </span>
           {said.word === 'working' || said.word === 'linked' ? (
-            <span aria-hidden="true" className="shrink-0 text-ink-3 group-hover/task:text-terracotta">
+            <span aria-hidden="true" className="shrink-0 text-ink-3 group-hover/task:text-terracotta-strong">
               ›
             </span>
           ) : // finished: the house's green ✓; let go while still open: its
@@ -537,7 +539,7 @@ export function ConversationTask({ sessionId, unlanded = null }: { sessionId: st
             <>
               <Check size={12} strokeWidth={2.25} aria-label="finished" className="shrink-0 text-emerald-600 dark:text-emerald-400" />
               {unlanded ? (
-                <span data-testid="conversation-task-unlanded" className="shrink-0 text-terracotta">
+                <span data-testid="conversation-task-unlanded" className="shrink-0 text-terracotta-strong">
                   · {unlanded}
                 </span>
               ) : null}
@@ -559,7 +561,7 @@ export function ConversationTask({ sessionId, unlanded = null }: { sessionId: st
           onClick={(e) => setPeek(peek ? null : e.currentTarget.getBoundingClientRect())}
           // said in words, in the line's own voice, with the glyph of what it
           // does: «›» on the task goes to it, «⌄» here opens the list
-          className="group/more inline-flex shrink-0 items-center gap-0.5 rounded-sm text-[12px] tabular-nums text-ink-2 hover:text-terracotta aria-expanded:text-terracotta"
+          className="group/more inline-flex shrink-0 items-center gap-0.5 rounded-sm text-[12px] tabular-nums text-ink-2 hover:text-terracotta-strong aria-expanded:text-terracotta-strong"
         >
           <span aria-hidden="true" className="pr-1 text-ink-3/70">
             ·

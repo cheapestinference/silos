@@ -27,7 +27,7 @@ import type { UsageRecord } from './harnesses/contract.js'
 import type { SessionMeta } from './types.js'
 import type { TurnDeclaration } from './live-turns.js'
 import type { TurnWindows } from './chat-service.js'
-import { consoleWindowId, type RunOf, type UsageLedger, type UsageWindow, type WindowOutcome } from './usage-ledger.js'
+import { consoleWindowId, sessionsOfWindow, type RunOf, type UsageLedger, type UsageWindow, type WindowOutcome } from './usage-ledger.js'
 import { addTokens, attribute, totalTokens, type AttributedRecord, type ThreadedRecords } from './usage-attribution.js'
 import { localYmd } from './control.js'
 
@@ -154,6 +154,9 @@ export interface UsageDeps {
   /** «one money»: write a window's transcript cost where own-turns.ts reads
    *  it — 'later' when its record isn't closed yet (retried) */
   writeCost?(w: UsageWindow, cost: { costUsd: number | null; model?: string }): 'done' | 'later' | 'skip'
+  /** the session the console of this key writes, as the server holds it
+   *  (TerminalService.boundSessionOf) — null: its engine reported none */
+  consoleSession?(key: string): string | null
   now?: () => number
   /** retry delay for writeCost's 'later' (tests) */
   retryMs?: number
@@ -174,6 +177,8 @@ const pricingOf = (p: ResolvedProvider | null | undefined): Pricing => ({
   ...(p?.kind === 'claude-account' ? { account: p.id } : p ? {} : { account: 'default' }),
   priced: providerPrices(p),
 })
+/** The console key of a console window's id (consoleWindowId). */
+const keyOfWindow = (w: UsageWindow): string => w.id.slice('console:'.length, w.id.lastIndexOf(':'))
 const CONCURRENCY = 8
 const RETRIES = 15
 const CONVERSATION_ROWS = 20
@@ -428,13 +433,56 @@ export class UsageService implements TurnWindows {
     })
   }
 
+  /** The engine said which session a console writes (TerminalService
+   *  `native-bound`, `session-left`): its window is read by that session, also once closed. */
+  consoleBound(key: string, sessionId: string): void {
+    for (const w of this.d.ledger.openConsoles()) if (keyOfWindow(w) === key) this.bindWindow(w, sessionId)
+  }
+
+  private bindWindow(w: UsageWindow, sessionId: string): void {
+    const folder = this.d.sessions.all().find((m) => m.id === sessionId)?.folder ?? w.session.folder
+    this.d.ledger.bind(w.id, { folder, id: sessionId })
+  }
+
+  /** The binding the server holds for this window's console, written if the
+   *  ledger does not have it yet (one bound before `bind` lines existed, or
+   *  whose event was missed). */
+  private settleBinding(w: UsageWindow): void {
+    let sessionId: string | null = null
+    try {
+      sessionId = this.d.consoleSession?.(keyOfWindow(w)) ?? null
+    } catch {
+      /* not known now */
+    }
+    if (sessionId !== null) this.bindWindow(w, sessionId)
+  }
+
   /** A console's tmux is gone: its window closes. */
-  consoleClosed(key: string): void {
-    for (const w of this.d.ledger.openConsoles()) if (w.id.startsWith(`console:${key}:`)) this.d.ledger.close(w.id, 'done')
+  async consoleClosed(key: string): Promise<void> {
+    await Promise.all(
+      this.d.ledger
+        .openConsoles()
+        .filter((w) => keyOfWindow(w) === key)
+        .map((w) => this.closeConsole(w)),
+    )
+  }
+
+  // The close lands at once; whether the console ever had a session is asked
+  // of its engine right after, while a transcript written now is still there
+  // — later, «never written» and «gone» look the same.
+  private async closeConsole(w: UsageWindow): Promise<void> {
+    this.settleBinding(w)
+    this.d.ledger.close(w.id, 'done')
+    const { folder, id } = w.session
+    if (w.bound || this.d.sessions.all().some((m) => m.id === id)) return
+    // no answer from the reader says nothing of the session
+    const recs = await this.d.sessions.usageRecords(folder, id).catch(() => [])
+    if (!Array.isArray(recs)) this.d.ledger.markUnused(w.id)
   }
 
   /** A listing of the live consoles (boot and every periodic listing): every
-   *  open console window not in it closes; every live console with no open
+   *  open console window not in it closes; one in it gets the session its
+   *  console is bound to, if the ledger lacks it; every live console with no open
    *  window — one launched before the register, or by a process that never
    *  told it — gets one opened NOW when `adopt` names its agent. What it used
    *  before stays unattributed: nothing is guessed backwards. */
@@ -444,9 +492,12 @@ export class UsageService implements TurnWindows {
   ): void {
     const windowed = new Set<string>()
     for (const w of this.d.ledger.openConsoles()) {
-      const key = w.id.slice('console:'.length, w.id.lastIndexOf(':'))
-      if (!keys.has(key)) this.d.ledger.close(w.id, 'done')
-      else windowed.add(key)
+      const key = keyOfWindow(w)
+      if (!keys.has(key)) void this.closeConsole(w)
+      else {
+        this.settleBinding(w)
+        windowed.add(key)
+      }
     }
     if (!adopt) return
     for (const key of keys) {
@@ -573,13 +624,17 @@ export class UsageService implements TurnWindows {
       return m ? { m, listed: true } : { m: { id, folder } as SessionMeta, listed: false }
     }
     const windows = this.d.ledger.windows().filter((w) => Date.parse(w.at) < to && (w.closedAt === undefined || Date.parse(w.closedAt) >= from))
+    // what an unused console was opened under names no session: nothing to
+    // measure there, whatever its engine can say
+    const neverHad = new Set(windows.filter((w) => w.unused).map((w) => `${w.session.folder}/${w.session.id}`))
     const toRead = new Map<string, { folder: string; id: string; m: SessionMeta; listed: boolean; order: number }>()
-    for (const w of windows) {
-      const k = `${w.session.folder}/${w.session.id}`
-      if (toRead.has(k)) continue
-      const { m, listed } = metaOf(w.session.folder, w.session.id)
-      toRead.set(k, { folder: w.session.folder, id: w.session.id, m, listed, order: listed ? (m.startedAt ?? m.mtime) : Date.parse(w.at) })
-    }
+    for (const w of windows)
+      for (const s of sessionsOfWindow(w)) {
+        const k = `${s.folder}/${s.id}`
+        if (toRead.has(k)) continue
+        const { m, listed } = metaOf(s.folder, s.id)
+        toRead.set(k, { folder: s.folder, id: s.id, m, listed, order: listed ? (m.startedAt ?? m.mtime) : Date.parse(w.at) })
+      }
     // conversations that may hold a loose record of the range: touched since
     // `from` and born before `to`
     for (const m of all) {
@@ -603,6 +658,7 @@ export class UsageService implements TurnWindows {
         if (!cur || `${c.m.folder}/${c.m.id}` === threadKey || (`${cur.folder}/${cur.id}` !== threadKey && c.m.mtime > cur.mtime))
           threadMeta.set(threadKey, c.m)
       }
+      if (recs === 'unmeasured' && !c.listed && neverHad.has(`${c.folder}/${c.id}`)) continue
       if (recs === 'unmeasured') {
         unmeasuredEngines.set(threadKey, this.d.engineLabelOf(c.m))
         continue
@@ -614,21 +670,29 @@ export class UsageService implements TurnWindows {
       readThreads.add(threadKey)
       conversations.push({ sessionKey: `${c.folder}/${c.id}`, threadKey, records: recs })
     }
+    // a window's thread is its latest session's: a console is read by every
+    // session it became, and named by the last
     const windowThread = new Map<string, string>()
+    const placed: Array<{ window: UsageWindow; threadKey: string; until?: number }> = []
     const threadPricing = new Map<string, Pricing>() // the thread's latest window's provider
     for (const w of windows) {
-      const t = threadOf(metaOf(w.session.folder, w.session.id).m)
-      windowThread.set(w.id, t)
-      threadPricing.set(t, { provider: w.provider, ...(w.account ? { account: w.account } : {}), priced: w.priced })
+      for (const { folder, id, until } of sessionsOfWindow(w)) {
+        const t = threadOf(metaOf(folder, id).m)
+        windowThread.set(w.id, t)
+        placed.push({ window: w, threadKey: t, ...(until !== undefined ? { until } : {}) })
+        threadPricing.set(t, { provider: w.provider, ...(w.account ? { account: w.account } : {}), priced: w.priced })
+      }
     }
-    // gone: a CLOSED window whose own transcript can't be read and whose
-    // thread has nothing readable (an open one may not have written yet)
+    // gone: a CLOSED window none of whose sessions can be read and whose
+    // threads have nothing readable (an open one may not have written yet)
     const gone = new Set<string>()
     for (const w of windows) {
-      const t = windowThread.get(w.id)!
-      if (w.closedAt !== undefined && unreadable.has(`${w.session.folder}/${w.session.id}`) && !readThreads.has(t) && !unmeasuredEngines.has(t)) gone.add(w.id)
+      const isGone = (s: { folder: string; id: string }): boolean => {
+        const t = threadOf(metaOf(s.folder, s.id).m)
+        return unreadable.has(`${s.folder}/${s.id}`) && !readThreads.has(t) && !unmeasuredEngines.has(t)
+      }
+      if (w.closedAt !== undefined && !w.unused && sessionsOfWindow(w).every(isGone)) gone.add(w.id)
     }
-    const placed = windows.map((w) => ({ window: w, threadKey: windowThread.get(w.id)! }))
     const since = this.d.ledger.since()
     const attributed = attribute({ windows: placed, conversations, since, from, to })
     return { attributed, unmeasuredEngines, windowThread, threadMeta, threadPricing, gone, windows }

@@ -330,4 +330,120 @@ describe('ChatService — provider per conversation and per turn', () => {
     // an explicit pick (a NEW console opened on an account) wins over everything
     expect(chat.consoleProviderFor('c6', '/tmp/c6', undefined, keyProviderId)).toMatchObject({ id: keyProviderId })
   })
+
+  it('a provider whose key was cleared runs nothing: the turn and the console are refused with the reason, whoever names it', async () => {
+    const { chat, prefs } = chatWithPrefs(OK_SCRIPT)
+    providers.update(keyProviderId, { baseUrl: 'https://moved.example.com' })
+    registry.create({ id: 'k1', name: 'K1', folder: '/tmp/k1', provider: keyProviderId })
+    registry.create({ id: 'k2', name: 'K2', folder: '/tmp/k2' })
+    prefs.patch(mungePath('/tmp/k2'), 's-key', { provider: keyProviderId })
+    const NO_KEY = /ci has no key/
+    await expect(drain(chat.send({ turnId: 't1', agentId: 'k1', text: 'x' }))).rejects.toThrow(NO_KEY)
+    await expect(drain(chat.send({ turnId: 't2', agentId: 'k2', text: 'x', resume: { sessionId: 's-key', mode: 'append' } }))).rejects.toThrow(NO_KEY)
+    await expect(drain(chat.send({ turnId: 't3', agentId: 'k2', text: 'x', overrides: { provider: keyProviderId } }))).rejects.toThrow(NO_KEY)
+    expect(calls).toHaveLength(0)
+    expect(() => chat.consoleProviderFor('k1', '/tmp/k1')).toThrow(NO_KEY)
+    expect(() => chat.consoleProviderFor('k2', '/tmp/k2', 's-key')).toThrow(NO_KEY)
+    // reading what a live console runs on refuses nothing
+    expect(chat.consoleProviderOf('k1', '/tmp/k1')).toMatchObject({ id: keyProviderId })
+    // the key pasted again: the refused conversation goes on
+    providers.update(keyProviderId, { apiKey: 'sk-new-abcdef123456' })
+    await drain(chat.send({ turnId: 't4', agentId: 'k2', text: 'x', resume: { sessionId: 's-key', mode: 'append' } }))
+    expect((calls[0]?.options.env as Record<string, string>).ANTHROPIC_AUTH_TOKEN).toBe('sk-new-abcdef123456')
+  })
+
+  it('an active fallback that loses its key is dropped: the turn runs on the primary', async () => {
+    registry.create({ id: 'k3', name: 'K3', folder: '/tmp/k3', fallback: [keyProviderId] })
+    const { chat } = chatWithPrefs(limitedScript(Date.now() + 3_600_000))
+    await drain(chat.send({ turnId: 't1', agentId: 'k3', text: 'x' }))
+    expect(chat.fallbackStateOf('k3')?.providerId).toBe(keyProviderId)
+    providers.update(keyProviderId, { baseUrl: 'https://moved.example.com' })
+    await drain(chat.send({ turnId: 't2', agentId: 'k3', text: 'y' }))
+    expect(calls).toHaveLength(2)
+    expect((calls[1]?.options.env as Record<string, string>).ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(chat.fallbackStateOf('k3')).toBeNull()
+  })
+})
+
+describe('a model belongs to the provider it was chosen for', () => {
+  const cwd = '/tmp/pair'
+  let chat: ChatService, prefs: ConversationPrefsStore, gw: string
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    gw = providers.create({ label: 'gw', baseUrl: 'https://api.example.com/anthropic', apiKey: 'sk-gw-abcdef123456', models: ['m-1', 'm-2'] }).id
+    registry.create({ id: 'builder', name: 'Builder', folder: cwd })
+    prefs = new ConversationPrefsStore(base)
+    chat = new ChatService({ registry, native, providers, convPrefs: prefs, queryFn: fakeQuery(OK_SCRIPT, calls) })
+  })
+  const pin = (p: { provider?: string; model?: string }) => {
+    prefs.patch(mungePath(cwd), 's1', p)
+  }
+  const turn = async (extra: Partial<Parameters<ChatService['send']>[0]> = {}) => {
+    await drain(chat.send({ turnId: `t${calls.length}`, agentId: 'builder', text: 'x', resume: { sessionId: 's1', mode: 'append' }, ...extra }))
+    const o = calls.at(-1)!.options
+    return { url: (o.env as Record<string, string>).ANTHROPIC_BASE_URL, model: o.model }
+  }
+  const lost = () => chat.lostChoiceOf('builder', { folder: mungePath(cwd), sessionId: 's1' })
+
+  it('its key stops listing it: the turn and the console run the same listed model, and the conversation is told', async () => {
+    pin({ provider: gw, model: 'm-2' })
+    expect((await turn()).model).toBe('m-2')
+    expect(lost()).toBeNull()
+    providers.update(gw, { models: ['m-9'] })
+    expect(await turn()).toEqual({ url: 'https://api.example.com/anthropic', model: 'm-9' })
+    expect(chat.consoleRunsOn('builder', cwd, 's1')).toMatchObject({ provider: { id: gw }, model: 'm-9' })
+    expect(lost()).toEqual({ why: 'not-listed', provider: gw, label: 'gw', model: 'm-2' })
+  })
+
+  it.each(['conversation', 'agent'] as const)(
+    "its key is deleted (chosen by the %s): the turn, the console and a run ask the machine's login for nothing of that key",
+    async (level) => {
+      if (level === 'agent') registry.update('builder', { provider: gw, model: 'm-2' })
+      else pin({ provider: gw, model: 'm-2' })
+      providers.delete(gw)
+      expect(await turn()).toEqual({ url: undefined, model: undefined })
+      expect(chat.consoleRunsOn('builder', cwd, 's1')).toMatchObject({ provider: { id: 'default' }, model: null })
+      expect(
+        await turn({
+          unattended: true,
+          turn: { class: 'run', automationId: 'a1' },
+          ...(level === 'conversation' ? { overrides: { provider: gw, model: 'm-2' } } : {}),
+        }),
+      ).toEqual({ url: undefined, model: undefined })
+      expect(lost()).toEqual({ why: 'provider-gone', provider: gw, label: null, model: 'm-2' })
+    },
+  )
+
+  it("a turn diverted to the fallback account leaves the key's model behind", async () => {
+    registry.update('builder', { provider: gw, model: 'm-2', fallback: ['account:alt'] })
+    const deps = (chat as unknown as { deps: { queryFn: unknown } }).deps
+    deps.queryFn = fakeQuery(limitedScript(Date.now() + 3_600_000), calls)
+    expect((await turn()).model).toBe('m-2')
+    deps.queryFn = fakeQuery(OK_SCRIPT, calls)
+    expect(await turn()).toEqual({ url: undefined, model: undefined })
+    expect(lost()).toBeNull()
+  })
+
+  it("the unattended switch: a run's own model rides only if the switch's provider runs it", async () => {
+    registry.update('builder', { provider: gw, model: 'm-1' })
+    let to = 'account:alt'
+    const switched = new ChatService({
+      registry,
+      native,
+      providers,
+      convPrefs: prefs,
+      queryFn: fakeQuery(OK_SCRIPT, calls),
+      settings: { unattendedProvider: () => to },
+    })
+    const run = async (model: string) => {
+      await drain(
+        switched.send({ turnId: 'r', agentId: 'builder', text: 'x', unattended: true, turn: { class: 'run', automationId: 'a1' }, overrides: { model } }),
+      )
+      return calls.at(-1)!.options.model
+    }
+    expect(await run('m-2')).toBeUndefined()
+    to = providers.create({ label: 'gw2', baseUrl: 'https://two.example.com', apiKey: 'sk-g2-abcdef123456', models: ['z-1', 'm-2'] }).id
+    expect(await run('m-2')).toBe('m-2')
+    expect(await run('m-1')).toBe('z-1')
+  })
 })

@@ -52,7 +52,8 @@ export function groupSilos(
   // the server sends the uninstalled newest first — kept as sent
   for (const u of uninstalled ?? []) groupOf(lineupOf(u)).uninstalled.push(u)
   // every catalog offer is optional (a recommended one is installed at boot)
-  g.optional.available.push(...available)
+  // an app of Silos' own that is off is already listed as installed
+  g.optional.available.push(...available.filter((a) => !a.turnsOn))
   return g
 }
 

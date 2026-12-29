@@ -21,6 +21,7 @@
 // Reached from Home's Usage tile, an agent's Measured, the caps' «See today
 // ›», Automations' header. Never the sidebar.
 // A turn on a plan shows no dollars: tokens and «on plan».
+import { SEG_GROUP, segItem } from './segmented'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useStore } from '../store'
 import { api } from '../lib/api'
@@ -49,6 +50,7 @@ import { AgentMeasures } from './AgentMeasures'
 import { MASTER_ID } from '../lib/constants'
 import { HeaderTabs } from './HeaderTabs'
 import { NarrowChip } from './FacetBar'
+import { agentNameIn } from '../lib/agent-name'
 
 const PERIODS: Array<{ id: UsagePeriod; label: string; words: string }> = [
   { id: 'today', label: 'Today', words: 'today' },
@@ -75,7 +77,7 @@ export function UsagePage() {
   const period: UsagePeriod = p.period ?? 'today'
   const view: UsageView = p.by ?? 'agent'
   const agentId = p.agent
-  const agentName = agentId ? (agents.find((a) => a.id === agentId)?.name ?? agentId) : null
+  const agentName = agentId ? agentNameIn(agents, agentId) : null
   const go = (patch: { period?: UsagePeriod; by?: UsageView; agent?: string | null }): void => {
     const next = { period, by: view, agent: agentId ?? null, ...patch }
     changePage({
@@ -113,13 +115,12 @@ export function UsagePage() {
   // the bars follow By agent over the whole fleet; every other read, by class
   const stacking = useMemo(() => {
     if (!report) return null
-    const names = new Map(agents.map((a) => [a.id, a.name]))
     const rowName = new Map(report.rows.filter((r) => r.key.startsWith('agent:')).map((r) => [r.key.slice('agent:'.length), r.label]))
     return stackingOf(
       report,
       view === 'agent' && !agentId,
       agents.map((a) => a.id),
-      (id) => rowName.get(id) ?? names.get(id) ?? id,
+      (id) => rowName.get(id) ?? agentNameIn(agents, id),
     )
   }, [report, view, agentId, agents])
 
@@ -147,7 +148,7 @@ export function UsagePage() {
             </div>
           ) : null}
           {error ? (
-            <p role="alert" className="text-[13px] text-terracotta">
+            <p role="alert" className="text-[13px] text-terracotta-strong">
               Usage can't be read: {error}
             </p>
           ) : null}
@@ -213,7 +214,7 @@ function WhereItRan({ report }: { report: UsageReport }) {
 // edge, drawn as Tasks draws its layout switch
 function PeriodSwitch({ value, onChange }: { value: UsagePeriod; onChange: (id: UsagePeriod) => void }) {
   return (
-    <span role="radiogroup" aria-label="Period" data-testid="usage-period" className="flex items-center gap-0.5">
+    <span role="radiogroup" aria-label="Period" data-testid="usage-period" className={SEG_GROUP}>
       {PERIODS.map((o) => (
         <button
           key={o.id}
@@ -222,7 +223,7 @@ function PeriodSwitch({ value, onChange }: { value: UsagePeriod; onChange: (id: 
           aria-checked={o.id === value}
           aria-label={o.label}
           onClick={() => onChange(o.id)}
-          className={`whitespace-nowrap rounded-md px-2 py-1 text-[12px] max-sm:px-1.5 ${o.id === value ? 'text-ink' : 'text-ink-3 hover:text-ink'}`}
+          className={segItem(o.id === value)}
         >
           {/* a phone keeps the views' room: «7d», not «7 days» */}
           <span className="max-sm:hidden">{o.label}</span>
@@ -253,7 +254,7 @@ function OnTheirOwn({
     return (
       <p className="mt-8 text-[12.5px] text-ink-2" data-testid="usage-own-door">
         What {agents.length === 1 ? 'it' : 'they'} created on {agents.length === 1 ? 'its' : 'their'} own is measured over 30 days —{' '}
-        <button type="button" onClick={onThirtyDays} className="font-medium text-terracotta hover:underline">
+        <button type="button" onClick={onThirtyDays} className="font-medium text-terracotta-strong hover:underline">
           30 days ›
         </button>
       </p>
@@ -345,11 +346,11 @@ function Rows({
         const agentId = r.key.startsWith('agent:') ? r.key.slice('agent:'.length) : null
         const isTail = r.key === 'unattributed' || r.key === 'silos' || r.key === 'before' || r.key === 'none' || r.key === 'more'
         const label = r.ref ? (
-          <button type="button" onClick={() => void openSession(r.ref!.folder, r.ref!.id)} className="min-w-0 truncate text-left hover:text-terracotta">
+          <button type="button" onClick={() => void openSession(r.ref!.folder, r.ref!.id)} className="min-w-0 truncate text-left hover:text-terracotta-strong">
             {r.label}
           </button>
         ) : agentId && !report.agent ? (
-          <button type="button" onClick={() => onAgent(agentId)} className="min-w-0 truncate text-left hover:text-terracotta">
+          <button type="button" onClick={() => onAgent(agentId)} className="min-w-0 truncate text-left hover:text-terracotta-strong">
             {r.label}
           </button>
         ) : (
@@ -374,7 +375,7 @@ function Rows({
                     <button
                       type="button"
                       onClick={() => void openSession(c.ref!.folder, c.ref!.id)}
-                      className="min-w-0 truncate text-left hover:text-terracotta"
+                      className="min-w-0 truncate text-left hover:text-terracotta-strong"
                     >
                       {c.label}
                     </button>

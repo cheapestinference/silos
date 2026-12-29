@@ -96,7 +96,7 @@ export function boardRoutes(app: FastifyInstance, ctx: BoardRoutesCtx): void {
               .slice(0, 60)
           : ''
       const origin = typeof req.headers.origin === 'string' && /^https?:\/\/[^/\s]+$/.test(req.headers.origin) ? req.headers.origin : ''
-      const d = devices.add(sub, rawLabel || 'A browser', origin, new Date())
+      const d = devices.add(sub, rawLabel || 'A browser', origin, new Date(), req.sessionEmail)
       return reply.code(201).send(view(d))
     })
     app.delete<{ Params: { id: string } }>('/api/push/devices/:id', async (req, reply) => {

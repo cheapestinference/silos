@@ -53,6 +53,7 @@ import {
 import { applyFilter, computeFacets } from '../src/lib/facets'
 import type { AgentView, SessionView, SiloRecordRow, SiloTaskFlow } from '../src/lib/types'
 import { serverTaskRow } from './server-task-row'
+import { agentNameIn, knownAgentName, setArchivedAgents } from '../src/lib/agent-name'
 const taskOfRow = (r: Parameters<typeof rawTaskOfRow>[0]): ReturnType<typeof rawTaskOfRow> => rawTaskOfRow(serverTaskRow(r))
 
 const NOW = Date.parse('2026-11-03T12:00:00Z')
@@ -674,6 +675,7 @@ describe('the sidebar: «Now» on top, every plan one folded line', () => {
       done: 1,
       dropped: 0,
       open: 0,
+      unread: 0,
     })
     const now = at('2026-11-24T12:00:00Z')
     const folds = closedPlanFolds(
@@ -703,5 +705,18 @@ describe('waitCarry — Silos carries the ask, or the owner relays it', () => {
     expect(waitCarry(flow({ asked: null, waitsOnRelay: true }))).toEqual({ kind: 'relay' })
     expect(waitCarry(flow({ waitsOnRelay: false }))).toBeNull()
     expect(waitCarry({ flow: null })).toBeNull()
+  })
+})
+
+describe('an agent named by its id', () => {
+  it('in play, archived, or nobody Silos knows', () => {
+    const agents = [{ id: 'builder', name: 'Builder' }]
+    setArchivedAgents([{ id: 'finance', name: 'Finance' }])
+    expect(['builder', 'finance', 'ana'].map((id) => agentNameIn(agents, id))).toEqual(['Builder', 'Finance', 'ana'])
+    expect(knownAgentName(agents, 'ana')).toBeUndefined()
+    expect(noteAuthorWords({ by: 'finance', fromOwner: false }, agents)).toBe('Finance')
+    // brought back under a new name: the roster's wins
+    expect(agentNameIn([...agents, { id: 'finance', name: 'Money' }], 'finance')).toBe('Money')
+    setArchivedAgents([])
   })
 })

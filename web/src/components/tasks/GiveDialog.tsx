@@ -268,7 +268,7 @@ export function GiveDialog({
               data-testid="new-task-change"
               onClick={() => setPlacing(true)}
               aria-expanded={false}
-              className="text-[12px] text-ink-3 underline decoration-line underline-offset-2 hover:text-terracotta"
+              className="text-[12px] text-ink-3 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
             >
               change
             </button>
@@ -327,7 +327,7 @@ export function GiveDialog({
         </div>
       ) : null}
       {err ? (
-        <p role="alert" className="text-[12px] text-terracotta">
+        <p role="alert" className="text-[12px] text-terracotta-strong">
           {err}
         </p>
       ) : null}
@@ -337,7 +337,7 @@ export function GiveDialog({
           data-testid="give-primary"
           data-act={voice.primary.act}
           disabled={disabled}
-          className="rounded-full bg-terracotta px-3.5 py-1 text-[12.5px] font-medium text-on-terracotta shadow-[0_1px_0_var(--shadow-soft)] enabled:hover:brightness-105 disabled:opacity-50"
+          className="rounded-full bg-terracotta-strong px-3.5 py-1 text-[12.5px] font-medium text-on-terracotta shadow-[0_1px_0_var(--shadow-soft)] enabled:hover:brightness-105 disabled:opacity-50"
         >
           {busy === 'primary' && voice.primary.act === 'assign' ? `Giving to ${ownerAgent?.name ?? ''}…` : voice.primary.label}
         </button>
@@ -393,7 +393,7 @@ function GivenRow({
           type="button"
           data-testid="give-given-open"
           onClick={onOpen}
-          className="font-medium underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta/50"
+          className="font-medium underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta/50"
         >
           {given.title}
         </button>
@@ -405,7 +405,11 @@ function GivenRow({
         </p>
       ) : null}
       <span className="flex flex-wrap items-center gap-3 pt-0.5">
-        <button type="button" onClick={onOpen} className="text-[12px] font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="text-[12px] font-medium text-ink underline decoration-line underline-offset-2 hover:text-terracotta-strong"
+        >
           Open the task ›
         </button>
         <button type="button" data-testid="give-another" onClick={onAnother} className="text-[12px] text-ink-2 hover:text-ink">

@@ -85,6 +85,7 @@
 // before the record names it are the engine's storage — nothing. The
 // judged record is persisted (seals.json) so a boot diffs against it.
 import { createHash, randomBytes } from 'node:crypto'
+import { replaceOwnFile } from './replace-file.js'
 import {
   createReadStream,
   existsSync,
@@ -301,9 +302,7 @@ const dayOf = (ms: number): string => {
 
 function atomicWrite(file: string, data: Buffer | string, mode?: number): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  writeFileSync(tmp, data, mode !== undefined ? { mode } : undefined)
-  renameSync(tmp, file)
+  replaceOwnFile(file, data, mode)
 }
 
 // files that carry secrets under the restore regime: 0600 when no mode is
@@ -560,6 +559,8 @@ export interface SealsOpts {
   home: string
   now?: () => number
   log?: (line: string) => void
+  /** the read-hash walk's bound (tests; READ_WALK_MAX otherwise) */
+  readWalkMax?: number
   /** the agents in play (folders for configFiles, ids for plugins) */
   agents?: () => SealAgent[]
   /** the union of every registered engine's configFiles(folder, home) */
@@ -691,12 +692,14 @@ export class Seals {
     this.home = opts.home
     this.now = opts.now ?? Date.now
     this.log = opts.log ?? ((l) => console.log(l))
+    this.readWalkMax = opts.readWalkMax ?? READ_WALK_MAX
     this.agentsOf = opts.agents ?? (() => [])
     this.configFilesOf = opts.configFilesOf ?? (() => [])
     this.aliasesOf = opts.pluginRootAliases ?? null
     this.judgeSource = opts.marketplaceJudge ?? null
   }
 
+  private readonly readWalkMax: number
   private readonly aliasesOf: (() => string[]) | null
   private readonly judgeSource: MarketplaceJudgeSource | null
   // the record pass's counts, logged once per boot pass; the marketplaces
@@ -824,7 +827,27 @@ export class Seals {
   }
 
   private saveCache(): void {
+    this.rowsUnsaved = false
     atomicWrite(this.abs(SEALS_FILE), JSON.stringify(this.cache, null, 2) + '\n', 0o600)
+  }
+
+  // A row raised (or folded into its open row) inside a reads pass is saved
+  // by the pass, once, at its end — outside a pass, now. The whole cache is
+  // one file: a sweep that raised a row per gone plugin file wrote it once
+  // per file (1 400 files × a 2 MB cache held the loop 6 s at every start —
+  // silos#t76).
+  private rowsUnsaved = false
+  private saveRaised(): void {
+    if (this.recordPass !== null) {
+      this.rowsUnsaved = true
+      return
+    }
+    this.saveCache()
+  }
+  // a pass that threw still leaves on disk the rows it raised
+  private passFailed(): void {
+    this.recordPass = null
+    if (this.rowsUnsaved) this.saveCache()
   }
 
   private readCopy(rel: string): { hash: string; bytes: Buffer | null } | null {
@@ -988,7 +1011,7 @@ export class Seals {
   private addRow(row: NewRow): SealRow {
     const r = { ...row, id: randomBytes(6).toString('hex'), at: new Date(this.now()).toISOString() } as SealRow
     this.cache.rows.push(r)
-    this.saveCache()
+    this.saveRaised()
     return r
   }
 
@@ -1152,12 +1175,21 @@ export class Seals {
     }
     const record = this.pluginRecordFile()
     const keep = (f: string): boolean => !isEngineBookkeeping(f) && f !== record && (!f.startsWith(root) || underAny(f, kept) || named.has(f) || onTheWay(f))
+    // a row's answer holds while the row lists the same files (a row only
+    // ever gains or loses files) and the record keeps and names the same
+    // paths: the board asks on every pass, and a row can list a thousand
+    const rule = JSON.stringify([[...kept].sort(), [...named].sort()])
     return this.cache.rows.flatMap((r): SealRow[] => {
       if (r.kind !== 'configChanged' || r.record) return [r]
+      const memo = this.shownRows.get(r)
+      if (memo && memo.rule === rule && memo.files === r.files && memo.count === r.files.length) return memo.out
       const files = r.files.filter(keep)
-      return files.length === 0 ? [] : files.length === r.files.length ? [r] : [{ ...r, files }]
+      const out: SealRow[] = files.length === 0 ? [] : files.length === r.files.length ? [r] : [{ ...r, files }]
+      this.shownRows.set(r, { rule, files: r.files, count: r.files.length, out })
+      return out
     })
   }
+  private readonly shownRows = new WeakMap<SealRow, { rule: string; files: readonly string[]; count: number; out: SealRow[] }>()
 
   row(id: string): SealRow | null {
     return this.cache.rows.find((r) => r.id === id) ?? null
@@ -1521,7 +1553,12 @@ export class Seals {
   }
 
   /** The plan with its trees walked (`walk` = walkFiles or its async twin),
-   *  bounded by READ_WALK_MAX across all trees; deduplicated, first wins. */
+   *  bounded by READ_WALK_MAX across all trees; deduplicated, first wins.
+   *  Each tree counts once however many steps name it: walked again per
+   *  agent folder, a home-wide tree spent the whole bound by itself, its
+   *  last (empty) walk replaced the first, and the pass — reading nothing,
+   *  «not cut» — swept every plugin file as gone; the next full walk raised
+   *  them all as appeared (the same two rows, every day). */
   // a generator so the async pass can release the loop every SLICE files
   // (drain() runs it straight through for the sync callers)
   private *materialize(steps: ReadStep[], walked: Map<string, string[]>): Generator<void, { watched: WatchedRead[]; truncated: boolean; dirs: Set<string> }> {
@@ -1532,13 +1569,16 @@ export class Seals {
       seen.add(file)
       out.push({ file, folder, agentIds, ...(dir ? { dir } : {}) })
     }
-    let budget = READ_WALK_MAX
+    let budget = this.readWalkMax
     const dirs = new Set<string>()
     for (const st of steps) {
       if (st.kind === 'file') {
         add(st.file, st.folder, st.agentIds)
         continue
       }
+      // a tree several steps name (a home-wide config, once per agent folder)
+      // is one tree: walked once, charged once — its first step's
+      if (dirs.has(st.dir)) continue
       const files = (walked.get(st.dir) ?? []).slice(0, Math.max(0, budget))
       budget -= files.length
       dirs.add(st.dir)
@@ -1561,7 +1601,7 @@ export class Seals {
     for (const d of dirs) this.walkedNow.add(d)
     if (truncated && !this.warnedWalk) {
       this.warnedWalk = true
-      this.log(`seals: more than ${READ_WALK_MAX} engine config files — the read-hash watch stops there`)
+      this.log(`seals: more than ${this.readWalkMax} engine config files — the read-hash watch stops there`)
     }
   }
 
@@ -1572,9 +1612,9 @@ export class Seals {
     const steps = this.readPlan()
     // each tree walked with what budget is left, in order — as one walk
     const walked = new Map<string, string[]>()
-    let budget = READ_WALK_MAX
+    let budget = this.readWalkMax
     for (const st of steps) {
-      if (st.kind !== 'tree') continue
+      if (st.kind !== 'tree' || walked.has(st.dir)) continue
       const files = walkFiles(st.dir, Math.max(0, budget), { links: true })
       walked.set(st.dir, files)
       budget -= files.length
@@ -1589,9 +1629,9 @@ export class Seals {
   async watchedReadsAsync(): Promise<{ watched: WatchedRead[]; truncated: boolean; dirs: Set<string> }> {
     const steps = this.readPlan()
     const walked = new Map<string, string[]>()
-    let budget = READ_WALK_MAX
+    let budget = this.readWalkMax
     for (const st of steps) {
-      if (st.kind !== 'tree') continue
+      if (st.kind !== 'tree' || walked.has(st.dir)) continue
       const files = await walkFilesAsync(st.dir, Math.max(0, budget), { links: true })
       walked.set(st.dir, files)
       budget -= files.length
@@ -2125,7 +2165,7 @@ export class Seals {
         if (!open.moves.some((x) => x.plugin === m.plugin && x.from === m.from && x.to === m.to)) open.moves.push(m)
       }
       open.at = new Date(this.now()).toISOString()
-      this.saveCache()
+      this.saveRaised()
       return
     }
     this.addRow({ kind: 'enginePlugins', ...shape, plugins: [...plugins], day, ...(moves ? { moves: [...moves] } : {}) })
@@ -2188,7 +2228,7 @@ export class Seals {
     if (open) {
       if (!open.files.includes(file)) open.files.push(file)
       open.at = new Date(this.now()).toISOString()
-      this.saveCache()
+      this.saveRaised()
       return
     }
     this.addRow({
@@ -2212,6 +2252,9 @@ export class Seals {
       const files = new Set(watched.map((w) => w.file))
       if (!this.walkTruncated) this.sweepGonePluginFiles(files)
       this.settlePluginRecord(pass, { files, truncated: this.walkTruncated })
+    } catch (err) {
+      this.passFailed()
+      throw err
     } finally {
       this.recordPass = null
     }
@@ -2285,14 +2328,17 @@ export class Seals {
       // only when the pass needs it (R8)
       if (this.judgeSource && this.needsJudge(pass)) pass.judge = await this.judgeSource.nowAsync()
       this.settlePluginRecord(pass, { files, truncated: this.walkTruncated })
+    } catch (err) {
+      this.passFailed()
+      throw err
     } finally {
       this.recordPass = null
       this.touchedDuringPass = null
     }
     this.noteWalkedDirs()
     if (JSON.stringify(this.cache.pluginRecord ?? null) !== recordBefore) this.readsDirty = true
-    // rows and their folds saved themselves (addRow / raise*); the rest only if changed
-    if (this.readsDirty) this.saveCache()
+    // one save for the pass: its reads, and the rows it raised or folded
+    if (this.readsDirty || this.rowsUnsaved) this.saveCache()
   }
 
   /** A file Silos read under the engine's plugins/ tree that the walk no

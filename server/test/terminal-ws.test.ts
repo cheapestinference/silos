@@ -29,6 +29,9 @@ import { MemoryService } from '../src/memory-service.js'
 import { TerminalService } from '../src/terminal-service.js'
 import { AgentStateStore } from '../src/agent-state.js'
 import { buildServer, type ServerDeps } from '../src/server.js'
+import { SilosIdClient } from '../src/silos-id.js'
+import { SessionTokenStore, SESSION_TTL_MS } from '../src/session-tokens.js'
+import { WS_SIGNED_OUT } from '../src/socket-credentials.js'
 
 const TOKEN = 't0k-termws'
 let app: FastifyInstance | undefined
@@ -294,5 +297,121 @@ describe('/ws/console/:key', () => {
     const { port } = await setup(30_000, undefined, undefined, { tmuxSocket: socket })
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/console/nope?token=${TOKEN}&cols=80&rows=24`)
     await new Promise<void>((resolve) => ws.on('close', () => resolve()))
+  })
+})
+
+// ——— a socket lives as long as the credential that opened it ———
+describe('open websockets and their credential', () => {
+  const OWNER = 'owner@example.com'
+  const NEVER = 3_600_000
+  const TUNNEL = { host: 'silos.example.com', 'cf-connecting-ip': '203.0.113.7' }
+
+  async function signedIn(socketSweepMs: number) {
+    const clock = { t: 1_700_000_000_000 }
+    const allowed = [OWNER]
+    const owner = { token: TOKEN }
+    const sessions = new SessionTokenStore({ now: () => clock.t })
+    const silosId = new SilosIdClient(
+      { brokerUrl: 'https://id.example.com', publicOrigin: 'https://silos.example.com', ownerEmails: [OWNER] },
+      {
+        fetchImpl: (async () => {
+          throw new Error('no network should happen')
+        }) as unknown as typeof fetch,
+      },
+    )
+    const { port } = await setup(30_000, undefined, undefined, undefined, {
+      silosId,
+      sessions,
+      allowlist: () => allowed,
+      ownerToken: () => owner.token,
+      socketSweepMs,
+    })
+    const created = await app!.inject({ method: 'POST', url: '/api/terminals', headers: { 'x-token': TOKEN }, payload: { agentId: 'writer' } })
+    const { id } = created.json() as { id: string }
+    const open = async (path: string, credential: string): Promise<{ ws: WebSocket; closed: Promise<number> }> => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}?token=${credential}`, { headers: TUNNEL })
+      const closed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)))
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve)
+        ws.once('error', reject)
+      })
+      return { ws, closed }
+    }
+    const signOut = (credential: string) => app!.inject({ method: 'POST', url: '/api/auth/logout', headers: { ...TUNNEL, 'x-token': credential } })
+    // the socket still answers its heartbeat
+    const alive = async (ws: WebSocket): Promise<void> => {
+      const answered = new Promise<void>((resolve) =>
+        ws.on('message', (d: Buffer) => {
+          if (d.length === 0 || String(d).includes('pong')) resolve()
+        }),
+      )
+      ws.send(JSON.stringify({ op: 'ping' }))
+      await answered
+    }
+    return { clock, allowed, owner, sessions, id, open, signOut, alive }
+  }
+
+  it("signing out closes that session's sockets at once — events and terminal — and nobody else's", async () => {
+    const s = await signedIn(NEVER) // the sweep never runs: the sign-out itself closes them
+    const mine = s.sessions.issue(OWNER),
+      other = s.sessions.issue(OWNER)
+    const events = await s.open('/ws', mine)
+    const shell = await s.open(`/ws/terminal/${s.id}`, mine)
+    const otherEvents = await s.open('/ws', other)
+    const byToken = await s.open('/ws', TOKEN)
+    await s.signOut(mine)
+    expect(await events.closed).toBe(WS_SIGNED_OUT)
+    expect(await shell.closed).toBe(WS_SIGNED_OUT)
+    await s.signOut(TOKEN) // the static token is never revoked this way
+    await s.alive(otherEvents.ws)
+    await s.alive(byToken.ws)
+  })
+
+  const ends: Array<[string, (s: Awaited<ReturnType<typeof signedIn>>) => void]> = [
+    [
+      'the 7 days pass',
+      (s) => {
+        s.clock.t += SESSION_TTL_MS
+      },
+    ],
+    [
+      'its email leaves the allowed set',
+      (s) => {
+        s.allowed.length = 0
+      },
+    ],
+  ]
+  for (const [name, end] of ends) {
+    it(`${name}: a silent socket is closed; one opened with the static token stays`, async () => {
+      const s = await signedIn(20)
+      const events = await s.open('/ws', s.sessions.issue(OWNER))
+      const byToken = await s.open('/ws', TOKEN)
+      end(s)
+      expect(await events.closed).toBe(WS_SIGNED_OUT)
+      await s.alive(byToken.ws)
+    })
+
+    it(`${name}: what the socket types next never reaches the terminal`, async () => {
+      const s = await signedIn(NEVER) // only the frame itself can notice
+      const shell = await s.open(`/ws/terminal/${s.id}`, s.sessions.issue(OWNER))
+      const write = vi.spyOn(terminals!, 'write')
+      shell.ws.send(JSON.stringify({ op: 'write', data: 'before' }))
+      await until(() => write.mock.calls.length === 1)
+      end(s)
+      // two frames: the second arrives with the socket already closing
+      shell.ws.send(JSON.stringify({ op: 'write', data: 'after' }))
+      shell.ws.send(JSON.stringify({ op: 'write', data: 'after' }))
+      expect(await shell.closed).toBe(WS_SIGNED_OUT)
+      expect(write.mock.calls.map((c) => c[1])).toEqual(['before'])
+    })
+  }
+
+  it("the static token rotated: the sockets it opened are closed, a login session's stay", async () => {
+    const s = await signedIn(20)
+    const byToken = await s.open('/ws', TOKEN)
+    const session = await s.open('/ws', s.sessions.issue(OWNER))
+    s.owner.token = 'a-new-token'
+    expect(await byToken.closed).toBe(WS_SIGNED_OUT)
+    await s.alive(session.ws)
   })
 })

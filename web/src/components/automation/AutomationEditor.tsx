@@ -53,6 +53,7 @@ import {
 } from '../../lib/period'
 import { isBeatAutomation } from '../../lib/automations-signal'
 import { beatHomeOpen, PAUSED_BEAT_WORDS } from '../../lib/beat-home'
+import { automationAgentName } from '../../lib/agent-name'
 import { RunOnList, type RunOnPick } from '../RunOnList'
 import { automationRunsOnLabel, canonicalProviderId, modelLabel, providerShortLabel } from '../../lib/runs-on'
 import { useHarness } from '../../lib/harnesses'
@@ -345,7 +346,7 @@ function fieldOfServerError(msg: string): Field {
 
 function Problem({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <p role="alert" data-testid={testId} className="mt-1.5 text-[13px] text-terracotta">
+    <p role="alert" data-testid={testId} className="mt-1.5 text-[13px] text-terracotta-strong">
       {children}
     </p>
   )
@@ -470,7 +471,7 @@ function BeatRhythmDoor({ agentId, agentName }: { agentId: string; agentName: st
       type="button"
       data-testid="beat-rhythm-door"
       onClick={() => openAgentControl(agentId)}
-      className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+      className="text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
     >
       Set its rhythm on {agentName}&rsquo;s page ›
     </button>
@@ -794,7 +795,7 @@ export function AutomationEditor(
       : null
   const parsedRun = runOf(form)
   const headerCommand = parsedRun?.kind === 'command' ? parsedRun : null
-  const agentName = agent ? (isMaster ? ANYWHERE_LABEL : agent.name) : 'the agent'
+  const agentName = agent ? (isMaster ? ANYWHERE_LABEL : agent.name) : automation ? automationAgentName(automation, agents) : 'the agent'
   const threadForHeader: Thread = form.threadMode === 'keep' ? { mode: 'keep', ...(isMaster ? { folder: form.folder.trim() } : {}) } : { mode: 'new' }
 
   return (
@@ -827,7 +828,7 @@ export function AutomationEditor(
               onBlur={() => setTouched((t) => ({ ...t, name: true }))}
               className="min-w-[10ch] max-w-full truncate border-b border-dashed border-ink-3/50 bg-transparent text-ink outline-none [field-sizing:content] placeholder:text-ink-3 hover:border-ink-3 focus:border-terracotta"
             />
-            <span className="shrink-0 font-sans text-xs text-terracotta">{editing ? 'Editing' : 'New'}</span>
+            <span className="shrink-0 font-sans text-xs text-terracotta-strong">{editing ? 'Editing' : 'New'}</span>
           </span>
         }
         facts={
@@ -1058,7 +1059,7 @@ export function AutomationEditor(
                     type="button"
                     data-testid="schedule-to-cron"
                     onClick={() => update({ when: 'cron' })}
-                    className="mt-3 rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                    className="mt-3 rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                   >
                     or a cron expression ›
                   </button>
@@ -1076,7 +1077,7 @@ export function AutomationEditor(
                     type="button"
                     data-testid="schedule-to-period"
                     onClick={() => update({ when: 'period' })}
-                    className="mt-3 rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta"
+                    className="mt-3 rounded text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong"
                   >
                     or every so many minutes, hours, days or weeks ›
                   </button>
@@ -1168,7 +1169,7 @@ export function AutomationEditor(
                     <button
                       type="button"
                       onClick={() => void useStore.getState().openSession(keptConversation.folder, keptConversation.sessionId)}
-                      className="mt-1.5 rounded text-[13px] font-medium text-terracotta hover:underline"
+                      className="mt-1.5 rounded text-[13px] font-medium text-terracotta-strong hover:underline"
                     >
                       Open its conversation →
                     </button>
@@ -1204,7 +1205,7 @@ export function AutomationEditor(
                             type="button"
                             data-testid="command-timeout-set"
                             onClick={() => update({ timeoutMode: 'min', timeoutMin: '' })}
-                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta"
                           >
                             Stop it after a while
                           </button>
@@ -1230,7 +1231,7 @@ export function AutomationEditor(
                             type="button"
                             data-testid="command-timeout-none"
                             onClick={() => update({ timeoutMode: 'none', timeoutMin: '' })}
-                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta hover:decoration-terracotta"
+                            className="text-[13px] text-ink-2 underline decoration-line underline-offset-2 hover:text-terracotta-strong hover:decoration-terracotta"
                           >
                             No limit
                           </button>
@@ -1280,7 +1281,7 @@ export function AutomationEditor(
               <button
                 type="button"
                 onClick={discard}
-                className="rounded-lg border border-terracotta px-4 py-1.5 text-sm font-medium text-terracotta hover:bg-terracotta-soft"
+                className="rounded-lg border border-terracotta px-4 py-1.5 text-sm font-medium text-terracotta-strong hover:bg-terracotta-soft"
               >
                 Discard
               </button>
@@ -1289,14 +1290,17 @@ export function AutomationEditor(
             <>
               <p className="mr-auto min-w-0 text-[13px] text-ink-2" data-testid="editor-status">
                 {serverError?.field === 'general' ? (
-                  <span className="text-terracotta">{serverError.message}</span>
+                  <span className="text-terracotta-strong">{serverError.message}</span>
                 ) : changed && !valid && touched.save ? (
                   'Fix what’s marked above to save.'
                 ) : changed ? (
                   'Unsaved changes'
                 ) : editing ? (
                   'No changes yet'
-                ) : null}
+                ) : (
+                  // a disabled Create says what it waits for
+                  'Pick a template, or say who runs it and what it does.'
+                )}
               </p>
               <button type="button" onClick={() => requestLeave(exit)} className="rounded-lg px-3 py-1.5 text-sm text-ink-2 hover:text-ink">
                 Cancel
@@ -1305,7 +1309,7 @@ export function AutomationEditor(
                 type="button"
                 onClick={() => void save()}
                 disabled={!canSave}
-                className="rounded-lg bg-terracotta px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-lg bg-terracotta-strong px-4 py-1.5 text-sm font-medium text-on-terracotta hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {saving ? 'Saving…' : editing ? 'Save' : 'Create automation'}
               </button>

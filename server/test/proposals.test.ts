@@ -297,7 +297,7 @@ describe('accept an automation — the same path as the direct create, stamped',
       expect(view.words.oncePassed).toBeTruthy()
       const r = await accept(kept.id, { inputHash: kept.inputHash })
       expect(r.statusCode).toBe(201)
-      expect(r.json().automation).toMatchObject({ paused: true })
+      expect(r.json().automation).toMatchObject({ paused: true, spent: true })
       expect(r.json().automation.nextRunAt).toBeUndefined()
       expect(r.json().oncePassed).toBe(ONCE_PASSED_KEPT)
       const ran = await proposeCommand({ ...command(), name: 'Ran', trigger: past })

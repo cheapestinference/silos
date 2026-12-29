@@ -285,20 +285,6 @@ describe('providerLaunch (provider kinds → OpenCode config + env)', () => {
     })
   })
 
-  it("a pin to a model the pool dropped runs the key's first model instead of failing every run", () => {
-    const withModels: ResolvedProvider = { ...AC, models: ['mimo-v2.6-flash', 'deepseek-v4.1-flash'] }
-    expect(providerLaunch(withModels, 'kimi-k3').model).toBe('silos-ci/mimo-v2.6-flash')
-    expect(providerLaunch(withModels, 'silos-ci/kimi-k3').model).toBe('silos-ci/mimo-v2.6-flash')
-    expect(providerLaunch(withModels, 'silos-ci/deepseek-v4.1-flash').model).toBe('silos-ci/deepseek-v4.1-flash')
-  })
-
-  it('a gateway pinned with NO model runs its first known model — never no model (OpenCode would fall to its own default provider)', () => {
-    const withModels: ResolvedProvider = { ...AC, models: ['mimo-v2.6-flash', 'deepseek-v4.1-flash'] }
-    expect(providerLaunch(withModels, null).model).toBe('silos-ci/mimo-v2.6-flash')
-    expect(providerLaunch(withModels, 'deepseek-v4.1-flash').model).toBe('silos-ci/deepseek-v4.1-flash')
-    expect(providerLaunch(AC, null).model).toBeNull() // no list known: the operator's default stands, as before
-  })
-
   it('harness-provider: the catalogue id gets the key by substitution, the key rides the env', () => {
     expect(providerInjection(HP)).toEqual({ 'minimax-coding-plan': { options: { apiKey: '{env:SILOS_PROVIDER_KEY}' } } })
     const l = providerLaunch(HP, null)

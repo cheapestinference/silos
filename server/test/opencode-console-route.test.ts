@@ -734,6 +734,34 @@ describe('POST /api/console — an OpenCode agent', () => {
     expect(holders).not.toHaveBeenCalled()
   })
 
+  it("a session whose console moved on to another one (`/new` typed in it) opens in a console of its own, never the other's", async () => {
+    const h = await setup()
+    h.putSession('ses_old')
+    h.agentDb.set('ses_old', 'oc')
+    terminals.bindNativeId('ses_old', 'ses_old') // resumed under its own id
+    terminals.bindNativeId('ses_old', 'ses_new')
+    vi.spyOn(terminals, 'hasConsole').mockImplementation(async (k) => k === 'ses_old')
+    const res = await app.inject({ method: 'POST', url: '/api/console', payload: { id: 'ses_old' } })
+    expect(res.statusCode).toBe(201)
+    const { key } = res.json() as { key: string }
+    expect(key).not.toBe('ses_old')
+    expect(h.newSession().args.slice(-2)).toEqual(['--session', 'ses_old'])
+    expect(terminals.keyOfNativeId('ses_old')).toBe(key)
+    expect(terminals.keyOfNativeId('ses_new')).toBe('ses_old')
+  })
+
+  it('a new conversation right after typing in the waiting console: its session is sealed first, so the console is not handed out again', async () => {
+    const h = await setup()
+    const first = (await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'oc' } })).json() as { key: string }
+    vi.spyOn(terminals, 'listConsoles').mockResolvedValue([{ key: first.key, attached: 0, createdMs: 0 }])
+    vi.spyOn(terminals, 'reattachConsole').mockImplementation(async (k) => (k === first.key ? { key: k, theme: 'dark' } : null))
+    h.agentDb.set('ses_t', 'oc')
+    h.mark('ses_t', first.key)
+    const next = (await app.inject({ method: 'POST', url: '/api/console', payload: { agentId: 'oc' } })).json() as { key: string }
+    expect(next.key).not.toBe(first.key)
+    expect(terminals.keyOfNativeId('ses_t')).toBe(first.key)
+  })
+
   it('a woken console (slept: tmux gone, bindings cleared) relaunches with --session', async () => {
     const h = await setup()
     h.putSession('ses_w')

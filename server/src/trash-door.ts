@@ -104,8 +104,11 @@ export const CHANGED_WHILE_MOVING = 'it changed while moving'
 export const KEPT_IN_TRASH = 'it is in the trash; Restore puts it back'
 export const NOT_APPROVED_FILE = 'what is in the trash is not the file you approved'
 export const NOT_WHAT_TRASHED = 'it is not what was trashed'
-export const SOMETHING_THERE = 'something is there now'
+export const SOMETHING_THERE = 'something is there now — move that away first'
 export const FOLDER_GONE = 'its folder is gone — restore that first'
+export const PLACE_ON_NETWORK_FS = 'its place is on a network or FUSE filesystem — move it back by hand'
+export const PLACE_ON_OTHER_DISK = 'its place is on another disk now — move it back by hand'
+export const NOT_BACK = (words: string): string => `Silos does not put it back there (${words}) — move it back by hand`
 export const ASKER_GONE = 'the agent that trashed it is gone — move it back by hand'
 export const BY_HAND = 'Silos cannot put it back without risking what is there — restore it by hand'
 // one and the same 404 for every id that is not the asker's live request
@@ -355,17 +358,23 @@ export class Judge {
     return this.hit(p, (c) => c !== 'shell') === null && !this.ofOtherProject(p)
   }
 
-  /** R3 on one spelling of a final path — its string-only conditions. */
-  final(p: string): Verdict {
-    const inHome = this.home.some((h) => under(h, p))
-    if (!inHome && !this.territories.some((s) => s.some((t) => under(t, p)))) return never('outside')
+  /** R3 on one spelling of a final path — its string-only conditions.
+   *  `trashed`: p is where a row's item was, judged for its Restore. That it
+   *  was inside home or a project, and in the checkout the asker's own (the
+   *  only way there), was judged when it was trashed: a folder setting
+   *  changed since does not undo it. `own` false = that asker is gone. */
+  final(p: string, trashed?: { own: boolean }): Verdict {
+    if (!trashed) {
+      const inHome = this.home.some((h) => under(h, p))
+      if (!inHome && !this.territories.some((s) => s.some((t) => under(t, p)))) return never('outside')
+    }
     for (const n of this.named) if (n.at.some((x) => under(p, x))) return never('holds', `holds ${n.what}`)
     if (this.data.some((d) => under(d, p))) return never('silos')
     const e = this.hit(p, (c) => E_CLASSES.has(c))
     if (e) return never(e.cls as NeverClass)
     if (this.storeHit(p)) return never('store')
     if (p.split('/').includes('.git')) return never('git')
-    if (this.checkout.some((c) => under(c, p)) && !this.ownR2(p)) return never('checkout')
+    if (this.checkout.some((c) => under(c, p)) && !(trashed?.own ?? this.ownR2(p))) return never('checkout')
     const priv = this.isPrivate(p)
     if (this.hit(p, (c) => c === 'projects') || this.ofOtherProject(p)) return { v: 'ask', why: 'projects', private: priv }
     if (this.hit(p, (c) => c === 'notes')) return { v: 'ask', why: 'notes', private: priv }
@@ -1058,8 +1067,8 @@ export class TrashDoor {
         } catch (e) {
           const code = errno(e)
           if (code === 'EEXIST') return back(409, SOMETHING_THERE)
-          if (code === 'EXDEV') return back(403, OTHER_DISK)
-          if (code === 'EPERM') return back(409, `${BY_HAND} — it is at ${item}`)
+          if (code === 'EXDEV') return back(403, PLACE_ON_OTHER_DISK)
+          if (code === 'EPERM') return back(409, BY_HAND)
           return back(409, `the disk refused it (${code ?? 'error'})`)
         }
         try {
@@ -1089,7 +1098,7 @@ export class TrashDoor {
             } catch {
               /* left as it is */
             }
-            return back(403, OTHER_DISK)
+            return back(403, PLACE_ON_OTHER_DISK)
           }
           try {
             doorOps.rmdir(at)
@@ -1314,8 +1323,9 @@ export class TrashDoor {
   }
 
   private restoreSync(id: string, mounts: MountTable | null): Answer {
-    const row = this.d.files.get(id)
-    if (!row || row.state !== 'moved') return err(404, 'not in the trash')
+    // live: a row whose purge started has no container, and is gone
+    const row = this.d.files.live().find((r) => r.id === id)
+    if (!row) return err(404, 'not in the trash')
     const container = this.d.files.containerOf(id)
     const item = join(container, row.name)
     let st: BigIntStats
@@ -1325,16 +1335,19 @@ export class TrashDoor {
       return err(409, NOT_WHAT_TRASHED)
     }
     if (!samePair(pairOf(st), row)) return err(409, NOT_WHAT_TRASHED)
-    // the destination, judged by R3 b–h with the row's asker (no «own» when gone)
+    // it stays in the trash: every answer says why, and where it is
+    const stays = (code: number, why: string, extra: Record<string, unknown> = {}): Answer => err(code, `${why} — it is at ${item}`, extra)
+    // the destination, judged as what was trashed from there (no «own» when
+    // the asker is gone)
     const asker = this.d.registry.get(row.by)
     const judge = this.judgeFor(asker ?? ({ id: row.by, name: row.by, folder: null } as unknown as Agent), false)
     if (!judge) return err(409, NOT_WHAT_TRASHED)
-    const v = judge.final(row.path)
+    const v = judge.final(row.path, { own: asker !== null })
     if (v.v === 'never') {
-      if (v.cls === 'checkout' && !asker) return err(409, `${ASKER_GONE} — it is at ${item}`)
-      return err(409, neverError(v), { never: v.cls })
+      if (v.cls === 'checkout' && !asker) return stays(409, ASKER_GONE)
+      return stays(409, NOT_BACK(v.words), { never: v.cls })
     }
-    if (mounts !== null && hangingFs(fsTypeOf(dirname(row.path), mounts))) return err(403, NETWORK_FS)
+    if (mounts !== null && hangingFs(fsTypeOf(dirname(row.path), mounts))) return stays(403, PLACE_ON_NETWORK_FS)
     let dpin: Pinned | null
     try {
       dpin = pin(dirname(row.path))
@@ -1343,20 +1356,20 @@ export class TrashDoor {
     }
     if (dpin === null) {
       const holderRow = this.d.files.live().find((r) => r.id !== row.id && under(r.path, dirname(row.path)))
-      return err(409, holderRow ? `${FOLDER_GONE} (${holderRow.path}, trashed ${holderRow.at})` : FOLDER_GONE, holderRow ? { holds: holderRow.id } : {})
+      return stays(409, holderRow ? `${FOLDER_GONE} (${holderRow.path}, trashed ${holderRow.at})` : FOLDER_GONE, holderRow ? { holds: holderRow.id } : {})
     }
     try {
       try {
         doorOps.lstat(dpin.at(basename(row.path)))
-        return err(409, SOMETHING_THERE)
+        return stays(409, SOMETHING_THERE)
       } catch (e) {
-        if (errno(e) !== 'ENOENT') return err(409, SOMETHING_THERE)
+        if (errno(e) !== 'ENOENT') return stays(409, SOMETHING_THERE)
       }
     } finally {
       dpin.close()
     }
     const placed = this.place(row)
-    if (!placed.ok) return err(placed.code, placed.error)
+    if (!placed.ok) return stays(placed.code, placed.error)
     return answer(200, { restored: { id, path: row.path } })
   }
 

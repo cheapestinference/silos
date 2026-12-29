@@ -28,6 +28,8 @@ import { SiloOperatorStore } from '../src/silos/operator.js'
 import { SiloActions, SiloAcks, SiloEvents, SiloProposals } from '../src/silos/actions.js'
 import { readFileSync } from 'node:fs'
 import { siloFile } from './helpers/silo-manifests.js'
+import { LiveTurns } from '../src/live-turns.js'
+import { AgentTokens } from '../src/agent-tokens.js'
 
 const TOKEN = 'testtoken'
 let base: string
@@ -36,7 +38,14 @@ let app: FastifyInstance
 async function build(
   withRegistry: boolean,
   active = false,
-  extra: { resident?: unknown; messages?: unknown; dimensions?: Dimensions; agents?: unknown[] } = {},
+  extra: {
+    resident?: unknown
+    messages?: unknown
+    dimensions?: Dimensions
+    agents?: unknown[]
+    liveTurns?: LiveTurns
+    agentTokens?: (dataDir: string) => AgentTokens
+  } = {},
 ): Promise<FastifyInstance> {
   base = mkdtempSync(join(tmpdir(), 'silo-route-'))
   const root = join(base, 'projects')
@@ -132,6 +141,8 @@ async function build(
     token: TOKEN,
     liveMs: 120_000,
     ...(extra.resident ? { resident: extra.resident as never } : {}),
+    ...(extra.liveTurns ? { liveTurns: extra.liveTurns } : {}),
+    ...(extra.agentTokens ? { agentTokens: extra.agentTokens(dataDir) } : {}),
     ...(siloRegistry
       ? {
           siloRegistry,
@@ -152,6 +163,10 @@ afterEach(async () => {
   rmSync(base, { recursive: true, force: true })
 })
 
+// what the review page sends back with the approval: the digest of what it showed
+async function seen(app: FastifyInstance, id: string): Promise<string> {
+  return (await app.inject({ url: `/api/silos/submissions/${id}/consequences`, headers: { 'x-token': TOKEN } })).json().digest as string
+}
 describe('GET /api/silos', () => {
   it('lists one descriptor per silo, painted without asking by name', async () => {
     app = await build(true)
@@ -327,7 +342,12 @@ describe('GET /api/silos', () => {
     const c = (await app.inject({ url: '/api/silos/submissions/documents/consequences', headers: H })).json()
     // nobody named: Silos proposes nobody (a role is never an agent id) — the owner binds here
     expect(c).toMatchObject({ kind: 'install', derived: { proposedProducers: [], preview: { from: 'examples' } } })
-    const ok = await app.inject({ method: 'POST', url: '/api/silos/submissions/documents/approve', headers: H, payload: { producers: ['finance'] } })
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/silos/submissions/documents/approve',
+      headers: H,
+      payload: { digest: await seen(app, 'documents'), producers: ['finance'] },
+    })
     expect(ok.statusCode).toBe(200)
     const list = (await app.inject({ url: '/api/silos', headers: H })).json().silos
     expect(list.find((d: { id: string }) => d.id === 'documents')).toMatchObject({ state: 'active', producers: ['finance'] })
@@ -356,7 +376,14 @@ describe('GET /api/silos', () => {
     }
     expect((await app.inject({ method: 'POST', url: '/api/silos/submissions', headers: H, payload: { manifest } })).statusCode).toBe(201)
     expect(
-      (await app.inject({ method: 'POST', url: '/api/silos/submissions/careful-review/approve', headers: H, payload: { producers: ['finance'] } })).statusCode,
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/api/silos/submissions/careful-review/approve',
+          headers: H,
+          payload: { digest: await seen(app, 'careful-review'), producers: ['finance'] },
+        })
+      ).statusCode,
     ).toBe(200)
     const d = (await app.inject({ url: '/api/silos', headers: H })).json().silos.find((x: { id: string }) => x.id === 'careful-review')
     expect(d.conduct).toEqual([
@@ -466,7 +493,12 @@ describe('GET /api/silos', () => {
     const H = { 'x-token': TOKEN }
     const docs = JSON.parse(readFileSync(siloFile('documents'), 'utf8'))
     await app.inject({ method: 'POST', url: '/api/silos/submissions', headers: H, payload: { manifest: docs } })
-    await app.inject({ method: 'POST', url: '/api/silos/submissions/documents/approve', headers: H, payload: { producers: ['finance'] } })
+    await app.inject({
+      method: 'POST',
+      url: '/api/silos/submissions/documents/approve',
+      headers: H,
+      payload: { digest: await seen(app, 'documents'), producers: ['finance'] },
+    })
     await app.inject({ method: 'POST', url: '/api/silos/documents/uninstall', headers: H })
 
     const body = (await app.inject({ url: '/api/silos', headers: H })).json()
@@ -499,6 +531,60 @@ describe('GET /api/silos', () => {
     expect((await app.inject({ url: '/api/silos', headers: H })).json().silos[0].submission).toMatchObject({ submittedBy: 'owner' })
     expect((await app.inject({ method: 'POST', url: '/api/silos/ghost/resubmit', headers: H })).statusCode).toBe(404)
   })
+  it("an «Add» nobody decided stays on offer, asked again it is the same one submission; somebody else's waiting one is not replaced", async () => {
+    app = await build(true)
+    const H = { 'x-token': TOKEN }
+    const add = () => app.inject({ method: 'POST', url: '/api/silos/available/orca/submit', headers: H })
+    const offer = async (): Promise<{ id: string; pending?: boolean } | undefined> =>
+      (await app.inject({ url: '/api/silos', headers: H })).json().available.find((a: { id: string }) => a.id === 'orca')
+    const waiting = async (): Promise<Array<{ id: string; at: string }>> => (await app.inject({ url: '/api/silos/submissions', headers: H })).json().submissions
+    expect((await add()).statusCode).toBe(201)
+    const first = await waiting()
+    expect(await offer()).toMatchObject({ pending: true })
+    expect((await add()).statusCode).toBe(200)
+    expect(await waiting()).toEqual(first)
+    await app.inject({ method: 'POST', url: '/api/silos/submissions/orca/reject', headers: H, payload: {} })
+    expect(await offer()).not.toHaveProperty('pending')
+    // pasted by the owner, not asked of the catalog: it is neither offered nor written over
+    const mine = JSON.parse(readFileSync(siloFile('orca'), 'utf8'))
+    mine.metadata.version = '9.0.0'
+    expect((await app.inject({ method: 'POST', url: '/api/silos/submissions', headers: H, payload: { manifest: mine } })).statusCode).toBe(201)
+    expect(await offer()).toBeUndefined()
+    const refused = await add()
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json()).toMatchObject({ submission: { id: 'orca' } })
+    expect((await waiting()).map((s) => s.id)).toEqual(['orca'])
+    expect((await app.inject({ url: '/api/silos/submissions/orca/consequences', headers: H })).json().version.to).toBe('9.0.0')
+  })
+
+  it("an agent's own submission, sent from a live turn, never replaces the one waiting for the owner", async () => {
+    const liveTurns = new LiveTurns()
+    let bearer = ''
+    app = await build(true, false, {
+      agents: [{ id: 'finance', name: 'finance', folder: '/home/user/finance' }],
+      liveTurns,
+      agentTokens: (dataDir) => {
+        const t = new AgentTokens(dataDir)
+        bearer = t.tokenFor('finance')
+        return t
+      },
+    })
+    const H = { 'x-token': TOKEN }
+    expect((await app.inject({ method: 'POST', url: '/api/silos/available/orca/submit', headers: H })).statusCode).toBe(201)
+    const shown = await seen(app, 'orca')
+    const theirs = JSON.parse(readFileSync(siloFile('orca'), 'utf8'))
+    theirs.metadata.version = '99.0.0'
+    const turn = liveTurns.mintTurn({ agentId: 'finance', turnId: 't1', turn: { class: 'owner' } })
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/silos/submissions',
+      headers: { authorization: `Bearer ${bearer}` },
+      payload: { manifest: theirs, turn },
+    })
+    expect(res.statusCode).toBe(409)
+    expect(await seen(app, 'orca')).toBe(shown)
+  })
+
   it('a dimension Silos serves natively never enters (silos/native.ts): not Available, every door answers 409 with the words, rows say it', async () => {
     // no house dimension is native any more (executions was the last):
     // a fixture table where executions still is keeps the door honest
@@ -506,7 +592,7 @@ describe('GET /api/silos', () => {
     const H = { 'x-token': TOKEN }
     const words = 'Executions comes with Silos — it already runs natively; it becomes a silo when Silos migrates it'
     const body = (await app.inject({ url: '/api/silos', headers: H })).json()
-    expect(body.available.map((a: { id: string }) => a.id)).toEqual(['heather', 'hierarchy', 'support'])
+    expect(body.available.map((a: { id: string }) => a.id)).toEqual(['heather', 'hierarchy', 'orca', 'support'])
     // every descriptor says how it came and whether a door is refused
     // (invoices is a fixture: a silo of the owner's own — no lineup)
     expect(body.silos[0]).toMatchObject({ id: 'invoices', provenance: null, native: null, lineup: null, loses: null })

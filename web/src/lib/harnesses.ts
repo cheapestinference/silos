@@ -42,7 +42,9 @@ const isPairOrNull = (v: unknown, a: string, b: string): boolean => v === null |
 function validDescriptor(v: unknown): v is HarnessDescriptor {
   if (!isObj(v)) return false
   if (typeof v.id !== 'string' || v.id === '' || typeof v.label !== 'string') return false
-  if (!isBool(v.default) || !isBool(v.modeSwitch)) return false
+  // `console` may be absent: a server from before the field (the page
+  // outlives a server restart) — read as true, what every engine was then
+  if (!isBool(v.default) || !isBool(v.modeSwitch) || !absentOr(v.console, isBool)) return false
   const caps = v.caps
   if (!isObj(caps) || !CAP_KEYS.every((k) => isBool(caps[k]))) return false
   if (!Array.isArray(v.providerKinds) || !v.providerKinds.every((k) => typeof k === 'string' && PROVIDER_KINDS.includes(k))) return false
@@ -79,6 +81,7 @@ function frozenCopy(list: readonly HarnessDescriptor[]): readonly HarnessDescrip
     list.map((d) =>
       Object.freeze({
         ...d,
+        console: (d as { console?: boolean }).console ?? true,
         caps: Object.freeze({ ...d.caps }),
         providerKinds: Object.freeze([...d.providerKinds]) as HarnessDescriptor['providerKinds'],
         ui: Object.freeze({
@@ -129,7 +132,7 @@ export function unknownDescriptor(id: string): HarnessDescriptor {
     loginImport: null,
     providerExport: null,
   }
-  return { id, label: id, default: false, caps, providerKinds: [], modeSwitch: false, ui }
+  return { id, label: id, default: false, caps, providerKinds: [], modeSwitch: false, console: true, ui }
 }
 
 export function descriptorOf(id: string | undefined | null): HarnessDescriptor {

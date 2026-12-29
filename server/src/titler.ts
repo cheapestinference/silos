@@ -19,7 +19,8 @@
 // Global kill switch: SILOS_NO_AUTOTITLES=1 (read in index.ts at startup —
 // the titler simply isn't constructed). Only for harnesses/environments
 // that must never touch the SDK (e.g. npm run e2e); not a product-facing setting.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { replaceOwnFile } from './replace-file.js'
 import { join } from 'node:path'
 import { looksLikeRateLimit } from './fallback.js'
 import { isEphemeralFolder } from './ephemeral.js'
@@ -388,8 +389,6 @@ export class Titler {
   }
 
   private writeState(s: TitlerState): void {
-    const tmp = this.stateFile + '.tmp'
-    writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n')
-    renameSync(tmp, this.stateFile)
+    replaceOwnFile(this.stateFile, JSON.stringify(s, null, 2) + '\n')
   }
 }

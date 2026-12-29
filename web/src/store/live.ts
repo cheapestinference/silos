@@ -9,6 +9,7 @@ import { territoriesOf } from '../lib/territory'
 import type { State } from './state'
 import { WATCHDOG_ALIVE_GRACE_MS, KNOWS_TOAST_MS, isChatEvent, applyCounts, upsertSessionInAgents, removeSessionFromAgents } from './helpers'
 import type { ChatEngine } from './engine'
+import { viewKeyOf } from './selectors'
 import { pulseOf } from '../lib/turn-pulse'
 
 export type LiveSlice = Pick<
@@ -103,11 +104,13 @@ export const createLiveSlice =
               .agents.flatMap((a) => a.sessions)
               .find((s) => s.folder === ev.meta.folder && s.id === ev.meta.id) ?? null
           set((s) => ({ agents: applyCounts(upsertSessionInAgents(s.agents, ev.meta), ev.counts), nowTick: Date.now() }))
-          const { selected, active, newChatOpen, pendingConsoleId } = get()
+          const { selected, active, newChatOpen, pendingConsoleId, consoleOnScreen } = get()
           // the console's new conversation just persisted its first message:
           // this IS the session the open "New conversation" page was waiting
           // for — open it (title, detail, sidebar row). `exact`: no chain walk.
-          if (!selected && newChatOpen && pendingConsoleId !== null && ev.meta.id === pendingConsoleId) {
+          // The server says which console a session was born in; its id may be
+          // the engine's own.
+          if (!selected && newChatOpen && pendingConsoleId !== null && ev.meta.consoleKey === pendingConsoleId) {
             // naming at birth, console engine: the SDK engine lands the typed
             // title at chat-init (server-side), and THIS is the console's
             // equivalent moment — the session just gained its identity on
@@ -118,7 +121,9 @@ export const createLiveSlice =
             const draftTitle = get().newChatTitle?.trim()
             set({ pendingConsoleId: null, newChatTitle: null })
             void (async () => {
+              const view = viewKeyOf(get())
               if (draftTitle) await get().renameSession(ev.meta.folder, ev.meta.id, draftTitle)
+              if (viewKeyOf(get()) !== view) return // moved on while the title was saved
               await get().openSession(ev.meta.folder, ev.meta.id, { exact: true })
             })()
             return
@@ -166,6 +171,20 @@ export const createLiveSlice =
                 return
               }
             }
+          }
+          // the same moment for an engine that starts a new conversation inside
+          // its console with no parent to name: the console on screen now holds
+          // another session. Once, when the server first says so.
+          if (
+            selected &&
+            ev.meta.id !== selected.id &&
+            ev.meta.parentKey === undefined &&
+            consoleOnScreen !== null &&
+            ev.meta.consoleKey === consoleOnScreen &&
+            before?.consoleKey !== consoleOnScreen
+          ) {
+            void get().openSession(ev.meta.folder, ev.meta.id, { exact: true })
+            return
           }
           if (!selected || selected.folder !== ev.meta.folder || selected.id !== ev.meta.id) return
           if (!active) {
@@ -289,6 +308,11 @@ export const createLiveSlice =
         try {
           await get().loadOverview()
           void get().loadAutomations() // the same resync after a WS drop — fire-and-forget, doesn't block the rest
+          // what the apps and silos said while the socket was down is lost the
+          // same way (a start that finished, a new release waiting): their
+          // descriptors are read again, and every page that follows them asks
+          set((st) => ({ siloTick: st.siloTick + 1, inboxTick: st.inboxTick + 1 }))
+          void get().loadSilos()
           // Knows (column block, drawer) fetched while the server was down
           // stayed empty for good — and any `knows` event lost with the WS
           // never arrives: every kind re-fetches, quietly (no pulse, no toast).

@@ -54,12 +54,12 @@ export function BackgroundPage() {
         testId="background-header"
         title="Background work"
         facts={
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 max-md:whitespace-normal md:truncate">
             Subagents across every conversation
             {liveCount > 0 ? (
               <>
                 {' '}
-                — <span className="text-terracotta">{liveCount} running now</span>
+                — <span className="text-terracotta-strong">{liveCount} running now</span>
               </>
             ) : (
               ''

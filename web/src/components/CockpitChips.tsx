@@ -160,7 +160,7 @@ export function CockpitChips() {
   }
 
   const chipBase =
-    'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40'
+    'flex max-w-full items-center whitespace-nowrap gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40'
   const chipQuiet = `${chipBase} text-ink-2 hover:bg-panel hover:text-ink`
   const chipAmber = `${chipBase} border border-amber-500/40 bg-amber-500/[0.07] text-amber-700 hover:bg-amber-500/[0.12] dark:text-amber-400`
   const menuClass = 'absolute bottom-full left-0 z-10 mb-1 w-60 rounded-lg border border-line bg-canvas p-1 shadow-lg'
@@ -217,12 +217,12 @@ export function CockpitChips() {
   )
 
   return (
-    // the outer wrapper (relative, NO scroll) anchors the menus; only the
-    // inner row scrolls horizontally (mobile). A menu anchored inside
-    // overflow-x-auto would get clipped by the scroll container (CSS:
-    // overflow-x auto also forces vertical clipping).
+    // the outer wrapper (relative) anchors the menus. The row WRAPS: a
+    // narrow composer takes a second line, never a hidden scroll — what a
+    // turn may do (the permission mode) is always read whole. Only a name
+    // longer than the line (a model id, an account) gives way, ellipsized.
     <div ref={rootRef} onKeyDown={onRootKeyDown} className="relative flex min-w-0 flex-1 items-center">
-      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1">
         {/* the model — shown here, changed in Run on */}
         <button
           type="button"
@@ -234,9 +234,9 @@ export function CockpitChips() {
           title="Change the model in Run on"
           className={chipQuiet}
         >
-          {chipModel}
+          <span className="min-w-0 truncate">{chipModel}</span>
           {fieldOrigin('model', conv, turnOverrides) === 'turn' ? <NextTurnMark /> : null}
-          <ChevronDown size={10} aria-hidden="true" />
+          <ChevronDown size={10} aria-hidden="true" className="shrink-0" />
         </button>
 
         {/* effort — when the catalog confirms support, or while an
@@ -253,7 +253,7 @@ export function CockpitChips() {
             effort · {effective.effort ?? 'default'}
             {effortUnsupported ? <span className="ml-1">· unsupported</span> : null}
             {fieldOrigin('effort', conv, turnOverrides) === 'turn' ? <NextTurnMark /> : null}
-            <ChevronDown size={10} aria-hidden="true" />
+            <ChevronDown size={10} aria-hidden="true" className="shrink-0" />
           </button>
         ) : null}
 
@@ -266,13 +266,13 @@ export function CockpitChips() {
             aria-haspopup="menu"
             aria-expanded={menu === 'fast'}
             onClick={() => openMenu('fast')}
-            className={fastUnsupported ? chipAmber : effective.fastMode ? `${chipBase} text-terracotta hover:bg-panel` : chipQuiet}
+            className={fastUnsupported ? chipAmber : effective.fastMode ? `${chipBase} text-terracotta-strong hover:bg-panel` : chipQuiet}
           >
             <Zap size={10} aria-hidden="true" />
             {effective.fastMode ? 'fast · on' : 'fast'}
             {fastUnsupported ? <span className="ml-1">· unsupported</span> : null}
             {fieldOrigin('fastMode', conv, turnOverrides) === 'turn' ? <NextTurnMark /> : null}
-            <ChevronDown size={10} aria-hidden="true" />
+            <ChevronDown size={10} aria-hidden="true" className="shrink-0" />
           </button>
         ) : null}
 
@@ -288,7 +288,7 @@ export function CockpitChips() {
           <Shield size={10} aria-hidden="true" />
           {permissionLabel(effective.permissionMode)}
           {fieldOrigin('permissionMode', conv, turnOverrides) === 'turn' ? <NextTurnMark /> : null}
-          <ChevronDown size={10} aria-hidden="true" />
+          <ChevronDown size={10} aria-hidden="true" className="shrink-0" />
         </button>
 
         {/* account — which Claude login or key this conversation spends,
@@ -304,10 +304,10 @@ export function CockpitChips() {
           className={diverted ? chipAmber : chipQuiet}
           title={`${nameOf(diverted ? diverted.providerId : primaryId, false)} — change in Run on`}
         >
-          <UserRound size={10} aria-hidden="true" />
-          {diverted ? `${nameOf(diverted.providerId, true)} · fallback` : nameOf(primaryId, true)}
+          <UserRound size={10} aria-hidden="true" className="shrink-0" />
+          <span className="min-w-0 truncate">{diverted ? `${nameOf(diverted.providerId, true)} · fallback` : nameOf(primaryId, true)}</span>
           {accountOrigin === 'turn' ? <NextTurnMark /> : null}
-          <ChevronDown size={10} aria-hidden="true" />
+          <ChevronDown size={10} aria-hidden="true" className="shrink-0" />
         </button>
 
         {/* an honest echo: what genuinely started, if it doesn't match what was requested */}
@@ -316,7 +316,7 @@ export function CockpitChips() {
             key={msg}
             role="status"
             title="The SDK process reported different settings than requested"
-            className="flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/[0.07] px-1.5 py-0.5 font-mono text-[11px] text-amber-700 dark:text-amber-400"
+            className="flex max-w-full items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/[0.07] px-1.5 py-0.5 font-mono text-[11px] text-amber-700 dark:text-amber-400"
           >
             ⚠ {msg}
           </span>

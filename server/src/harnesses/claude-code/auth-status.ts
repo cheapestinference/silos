@@ -16,6 +16,7 @@
 // render, so each account's answer is kept a short while (TTL); a read
 // that must be fresh (the sign-in's verify) asks again.
 import { execFile } from 'node:child_process'
+import type { LoginState } from '../contract.js'
 import { claudeOnPath } from './binary.js'
 
 /** What Silos takes from the answer. */
@@ -28,6 +29,14 @@ export interface ClaudeIdentity {
 }
 
 export const SIGNED_OUT: ClaudeIdentity = Object.freeze({ loggedIn: false, email: null, plan: null, organizationName: null })
+
+// Claude did not say: no `claude`, a timeout, an answer that is not its own.
+// Shown as signed out like any other (Silos claims no login it was not told
+// of), but told apart BY IDENTITY in loginStateOf: nobody is asked to sign in
+// again because a machine was busy.
+const UNANSWERED: ClaudeIdentity = Object.freeze({ ...SIGNED_OUT })
+
+export const loginStateOf = (id: ClaudeIdentity): LoginState => (id === UNANSWERED ? 'unknown' : id.loggedIn ? 'ok' : 'signed-out')
 
 export interface AuthStatusCall {
   file: string
@@ -76,9 +85,9 @@ export function parseAuthStatus(stdout: string): ClaudeIdentity {
   try {
     raw = JSON.parse(stdout)
   } catch {
-    return SIGNED_OUT
+    return UNANSWERED
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return SIGNED_OUT
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return UNANSWERED
   const o = raw as Record<string, unknown>
   if (o.loggedIn !== true) return SIGNED_OUT
   const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null)
@@ -133,12 +142,26 @@ export class ClaudeIdentityReader {
 
   private async ask(configDir: string | null): Promise<ClaudeIdentity> {
     const file = this.bin()
-    if (!file) return SIGNED_OUT
+    if (!file) return UNANSWERED
     try {
       const { code, stdout } = await this.runner({ file, args: [...AUTH_STATUS_ARGS], env: authStatusEnv(this.home, configDir), timeoutMs: this.timeoutMs })
-      return code === 0 ? parseAuthStatus(stdout) : SIGNED_OUT
+      const said = parseAuthStatus(stdout)
+      // signed out exits non-zero; a non-zero exit never proves a login
+      return code === 0 || !said.loggedIn ? said : UNANSWERED
     } catch {
-      return SIGNED_OUT
+      return UNANSWERED
     }
   }
+}
+
+// the one reader of a home, whoever asks: a sign-in verified in Settings is
+// what an app's page reads next
+const readers = new Map<string, ClaudeIdentityReader>()
+export function claudeIdentities(home: string): ClaudeIdentityReader {
+  let r = readers.get(home)
+  if (!r) {
+    r = new ClaudeIdentityReader({ home })
+    readers.set(home, r)
+  }
+  return r
 }

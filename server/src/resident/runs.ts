@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { mungePath } from '../agent-registry.js'
 import { looksLikeRateLimit } from '../fallback.js'
 import { EngineRefusedError } from '../harness-run.js'
+import { ConsoleBusyError } from '../console-handover.js'
 import type { SessionMeta } from '../types.js'
 import type { Automation, Run, RunStatus, RunOutcome, CommandRun, CommandLeg } from '../automations-types.js'
 import { DEFAULT_MAX_RUNS_PER_DAY, isCommandRun } from '../automations-types.js'
@@ -31,6 +32,8 @@ import { withOutcomeInstruction, parseRunOutcome, commandFailureText } from './o
 import { contextWindowFor, looksLikeTooLong, defaultIsPidAlive } from './helpers.js'
 import { ResidentPart, type ResidentCore } from './core.js'
 import { runWorkClass } from '../initiative.js'
+
+const OPEN_IN_TERMINAL = 'session open in terminal'
 
 export class RunEngine extends ResidentPart {
   readonly running = new Set<string>() // automationIds with an execution in progress IN THIS PROCESS
@@ -95,9 +98,11 @@ export class RunEngine extends ResidentPart {
   }
 
   /** Why a new run of `a` would be a no-op right now, or null when it can
-   *  run: the in-flight lock, or a run still in a live state (whatever rows
+   *  run: its agent archived, the in-flight lock, or a run still in a live state (whatever rows
    *  were written after it). */
   busyReason(a: Automation): string | null {
+    const archived = this.core.archivedWhy(a)
+    if (archived !== null) return archived
     if (this.running.has(a.id)) return 'a run of this automation is still in flight (running)'
     const held = this.engineHeld(a)
     if (held !== null) return held
@@ -129,17 +134,23 @@ export class RunEngine extends ResidentPart {
   // opposed to a pure NO-OP (the `running` lock from a run of THIS SAME
   // automation already in flight, or a latest already
   // waiting_approval/running/queued from an earlier call). Callers
-  // (runOnceScheduled/runCronScheduled/retryWaitingReset) use this to skip
-  // their post-processing (pause/reschedule) when nothing happened —
-  // without it, a concurrent tick while a `once` is still in flight would
-  // pause the automation mid-real-run.
+  // (runCronScheduled/retryWaitingReset) use this to skip their
+  // rescheduling when nothing happened.
   // `onDispatch`: called once, synchronously, when this fire is CONSUMED —
   // a run starts, a skip is written, or (a heartbeat) the slot passes in
   // silence; never on a no-op. A period's clock moves on it:
   // an owner's automation advances when a run starts, a
   // heartbeat at every slot it runs or skips — and a think that waits for
   // room keeps its slot due.
-  async executeRun(a: Automation, opts?: { promptOverride?: string; cause?: string; onDispatch?: () => void }): Promise<boolean> {
+  // `retryOf`: this fire takes up a run that waited for a reset — already
+  // approved when it first ran, so it never asks again.
+  // A fire that must not be lost (a `once`'s slot, a retry) is never consumed
+  // by a skip: it stays due and goes when the cause clears, the reason
+  // written once.
+  async executeRun(
+    a: Automation,
+    opts?: { promptOverride?: string; cause?: string; onDispatch?: () => void; retryOf?: string; chain?: string[] },
+  ): Promise<boolean> {
     const dispatched = (): void => {
       try {
         opts?.onDispatch?.()
@@ -147,8 +158,10 @@ export class RunEngine extends ResidentPart {
         console.warn(`resident: the clock of ${a.id} did not move —`, err instanceof Error ? err.message : err)
       }
     }
+    // whatever fired it: nothing runs, is written or is consumed
+    if (this.core.archivedWhy(a) !== null) return false
     if (isHeartbeat(a)) return this.executeHeartbeat(a, opts?.cause, dispatched)
-    if (this.running.has(a.id)) return this.firedWhileRunning(a, opts?.cause, dispatched)
+    if (this.running.has(a.id)) return opts?.retryOf !== undefined ? false : this.firedWhileRunning(a, opts?.cause, dispatched)
     // its engine refused: a no-op like the lock — the beat stays due
     if (this.engineHeld(a) !== null) return false
     if (this.deps.store.openRuns(a.id).length > 0) return false
@@ -158,6 +171,17 @@ export class RunEngine extends ResidentPart {
     // and never counts in it
     const manual = opts?.cause === MANUAL_CAUSE
     const agent = this.deps.registry.get(a.agentId)
+    const keepsDue = opts?.retryOf !== undefined || (a.trigger.kind === 'once' && !manual)
+    const skip = (reason: string): boolean => {
+      if (keepsDue) {
+        const last = this.deps.store.latestRun(a.id)
+        if (last?.status !== 'skipped' || last.reason !== reason) this.recordSkippedRun(a, reason)
+        return false
+      }
+      dispatched()
+      this.recordSkippedRun(a, reason)
+      return true
+    }
     // the agent's OWN recurring work waits for its territory:
     // accepted ones included; the owner's automations run with or without.
     // Only what the territory fences waits: a turn of the agent. A command
@@ -165,16 +189,12 @@ export class RunEngine extends ResidentPart {
     // either way — its argv is what was approved (silos 01-12)
     const turnless = a.run?.kind === 'command' && a.run.onFailure === 'inbox'
     if (a.origin === 'self' && agent && !turnless && !this.fenceOn(agent.id)) {
-      dispatched()
-      this.recordSkippedRun(a, `${agent.name}'s territory is off — its own automation waits for it`)
-      return true
+      return skip(`${agent.name}'s territory is off — its own automation waits for it`)
     }
     if (!manual) {
       const budget = a.maxRunsPerDay ?? DEFAULT_MAX_RUNS_PER_DAY
       if (this.deps.store.runsToday(a.id, now).length >= budget) {
-        dispatched()
-        this.recordSkippedRun(a, `daily budget reached (${budget}/day)`)
-        return true
+        return skip(`daily budget reached (${budget}/day)`)
       }
     }
     // its own recurring work, on the agent's day: the ceiling (an
@@ -191,19 +211,17 @@ export class RunEngine extends ResidentPart {
       )
       const hold = ownCapHold(today, { outsideCeiling: a.acceptedFrom !== undefined })
       if (hold) {
-        dispatched()
-        this.recordSkippedRun(
-          a,
-          hold === 'ceiling' ? `${agent.name}'s daily ceiling (${today.ceiling}) is spent` : `${agent.name}'s daily spend cap is reached`,
-        )
-        return true
+        return skip(hold === 'ceiling' ? `${agent.name}'s daily ceiling (${today.ceiling}) is spent` : `${agent.name}'s daily spend cap is reached`)
       }
     }
+    // asked before a run opens (executeChatTurn asks again for every run)
+    if (keepsDue && !isCommandRun(a) && a.thread.mode === 'keep' && a.thread.sessionId && this.isOpenInTerminal(a.thread.sessionId))
+      return skip(OPEN_IN_TERMINAL)
     // the live caps: an agent turn of an agent waits for a slot —
     // queued, never lost: a due run stays due and asks again next tick, an
     // owner's gesture ahead of what Silos inferred
     let slot: { release: () => void } | null = null
-    if (!isCommandRun(a) && this.deps.slots && !a.approval) {
+    if (!isCommandRun(a) && this.deps.slots && (!a.approval || opts?.retryOf !== undefined)) {
       const ans = this.deps.slots.tryAcquire({ id: `run:${a.id}`, agentId: a.agentId, gesture: manual, at: now.getTime() })
       if (!ans.ok) {
         this.held.set(a.id, heldWords(ans.cap, ans.running, agent?.name ?? a.agentId))
@@ -212,7 +230,7 @@ export class RunEngine extends ResidentPart {
       slot = ans
     }
     this.held.delete(a.id)
-    return this.dispatch(a, now, slot, dispatched, opts?.promptOverride, opts?.cause, null)
+    return this.dispatch(a, now, slot, dispatched, opts?.promptOverride, opts?.cause, null, opts?.retryOf, opts?.chain)
   }
 
   /** A fire that lands while the previous run of `a` is still alive (spec
@@ -220,8 +238,7 @@ export class RunEngine extends ResidentPart {
    *  run records a `skipped` run «still running since HH:MM» and is
    *  consumed (its period's clock moves, a cron reschedules); a later fire
    *  during the same run is consumed without a second row. Two fires stay
-   *  no-ops, as before: a `once` (its pending fire IS the run alive — its
-   *  post-processing would pause it mid-run) and the owner's «Run now»
+   *  no-ops, as before: a `once` (its pending fire IS the run alive) and the owner's «Run now»
    *  (it waits in its queue and goes when the run ends). */
   private firedWhileRunning(a: Automation, cause: string | undefined, dispatched: () => void): boolean {
     if (a.trigger.kind === 'once' || cause === MANUAL_CAUSE) return false
@@ -380,13 +397,15 @@ export class RunEngine extends ResidentPart {
     promptOverride: string | undefined,
     cause: string | undefined,
     hb: Extract<Prepared, { kind: 'look' | 'think' | 'round' }> | null,
+    retryOf?: string,
+    chain?: string[],
   ): Promise<boolean> {
     const opts = { ...(promptOverride !== undefined ? { promptOverride } : {}), ...(cause !== undefined ? { cause } : {}) }
     dispatched()
     const runId = randomUUID()
     if (slot) this.runSlots.set(runId, slot)
     try {
-      if (a.approval) {
+      if (a.approval && retryOf === undefined) {
         this.appendRun(a.id, {
           id: runId,
           automationId: a.id,
@@ -394,16 +413,28 @@ export class RunEngine extends ResidentPart {
           status: 'waiting_approval',
           ...(opts?.promptOverride !== undefined ? { promptOverride: opts.promptOverride } : {}),
           ...(opts?.cause !== undefined ? { cause: opts.cause } : {}),
+          ...(chain ? { chain } : {}),
         })
         return true
       }
-      await this.runNow(a, runId, hb ? hb.prompt : opts?.promptOverride, opts?.cause, hb ? { heartbeat: hb.heartbeat } : undefined)
+      await this.runNow(a, runId, hb ? hb.prompt : opts?.promptOverride, opts?.cause, {
+        ...(hb ? { heartbeat: hb.heartbeat } : {}),
+        ...(retryOf !== undefined ? { retryOf } : {}),
+        ...(chain ? { chain } : {}),
+      })
       return true
     } finally {
       this.runSlots.delete(runId)
       slot?.release()
     }
   }
+
+  /** Told as every run of any automation starts and ends, whatever fired it
+   *  (the `files` trigger tells which run made a change by it). */
+  onRun: {
+    started(automationId: string, runId: string, by: { cause?: string; chain?: string[] }): void
+    ended(automationId: string, runId: string): void
+  } | null = null
 
   // why a due run of an automation waits for a slot right now (the live
   // line's words), cleared when it starts
@@ -415,10 +446,22 @@ export class RunEngine extends ResidentPart {
   // best effort); executeChatTurn checks `state.timedOut` before touching
   // the store again, so a late result (the abort racing the turn's own
   // finish) is discarded without overwriting the already-closed run.
-  async runNow(aIn: Automation, runId: string, promptOverride?: string, cause?: string, extra?: { heartbeat?: RunHeartbeat }): Promise<void> {
+  async runNow(
+    aIn: Automation,
+    runId: string,
+    promptOverride?: string,
+    cause?: string,
+    extra?: { heartbeat?: RunHeartbeat; retryOf?: string; chain?: string[] },
+  ): Promise<void> {
     this.running.add(aIn.id)
     this.liveRunIds.set(aIn.id, runId)
+    this.onRun?.started(aIn.id, runId, { cause, chain: extra?.chain })
     const startedAt = this.now().toISOString()
+    // the waiting runs this one takes up: the one it retries, and — a run of
+    // the plain prompt — every other that waited to do that same work. One
+    // that carries its own payload is only ever taken up by its own retry.
+    const taken = this.deps.store.waitingRuns(aIn.id).filter((w) => w.id === extra?.retryOf || (promptOverride === undefined && w.promptOverride === undefined))
+    for (const w of taken) this.appendRun(aIn.id, { ...w, retriedBy: runId })
     // a heartbeat's kind and listed keys are written AT START: the
     // live turn's class reads them, never the finished run
     this.appendRun(aIn.id, {
@@ -429,6 +472,7 @@ export class RunEngine extends ResidentPart {
       startedAt,
       ...(cause !== undefined ? { cause } : {}),
       ...(extra?.heartbeat ? { heartbeat: extra.heartbeat } : {}),
+      ...(extra?.chain ? { chain: extra.chain } : {}),
     })
     const t0 = Date.now()
     const state = { timedOut: false, produced: false }
@@ -488,8 +532,12 @@ export class RunEngine extends ResidentPart {
         }
       }
     } finally {
+      // skipped at the last moment, it did nothing: what it took up waits on
+      if (taken.length > 0 && this.deps.store.runById(aIn.id, runId)?.status === 'skipped') this.core.waitAgain(aIn.id, runId)
+      this.core.settleOnce(aIn.id)
       this.running.delete(aIn.id)
       this.liveRunIds.delete(aIn.id)
+      this.onRun?.ended(aIn.id, runId)
     }
   }
 
@@ -643,7 +691,12 @@ export class RunEngine extends ResidentPart {
     const tail = tailLines(res.output, 40)
     const fence = '```'
     const told = tail.trim() !== '' ? ` The last 40 lines of its log:\n\n${fence}\n${tail}\n${fence}` : ' It printed nothing.'
-    const prompt = `${promptOverride ?? a.prompt}\n\nThe command \`${run.argv.join(' ')}\` ${failText}.${told}`
+    // the hand-over is a second pair of hands, never the only one: whoever
+    // set the automation up may be retrying the same work in a conversation
+    // of their own, and two runs of it at once is the failure (silos#t71)
+    const guard =
+      'Find the cause and fix or report it. Before you run the command again, check that nothing else is already running it — the conversation that set this automation up may be retrying it right now; if it is, leave the run to it and report what you found.'
+    const prompt = `${promptOverride ?? a.prompt}\n\nThe command \`${run.argv.join(' ')}\` ${failText}.${told}\n\n${guard}`
     this.commandLegs.set(runId, leg)
     await this.executeChatTurn(a, runId, startedAt, t0, prompt, state, { handover: true })
   }
@@ -686,7 +739,7 @@ export class RunEngine extends ResidentPart {
       if (a.thread.sessionId) {
         const folderKey = mungePath(effectiveCwd)
         if (this.isOpenInTerminal(a.thread.sessionId)) {
-          if (!state.timedOut) this.finishRun(a, runId, startedAt, t0, { status: 'skipped', reason: 'session open in terminal' })
+          if (!state.timedOut) this.finishRun(a, runId, startedAt, t0, { status: 'skipped', reason: OPEN_IN_TERMINAL })
           return
         }
         const meta = this.deps.index.getMeta(folderKey, a.thread.sessionId)
@@ -784,6 +837,7 @@ export class RunEngine extends ResidentPart {
     let toolSinceText = false
     let errorText: string | undefined
     let refused: string | undefined
+    let consoleHeld = false // the thread is open in a console (the console gate)
     let doneSubtype: string | undefined
     let rateLimitRejected = false
     let rateLimitResetsAt: string | undefined
@@ -855,6 +909,7 @@ export class RunEngine extends ResidentPart {
       }
     } catch (err) {
       if (err instanceof EngineRefusedError) refused = err.message
+      else if (err instanceof ConsoleBusyError) consoleHeld = true
       else errorText = err instanceof Error ? err.message : String(err)
     } finally {
       // `chat.send` is an async generator — its own synchronous
@@ -919,7 +974,9 @@ export class RunEngine extends ResidentPart {
     const parsed = parseRunOutcome(finalMessage)
     const summary = parsed.summary.slice(0, 200)
 
-    if (refused !== undefined && !state.produced) {
+    if (consoleHeld) {
+      this.finishRun(a, runId, startedAt, t0, { status: 'skipped', reason: 'session open in terminal' })
+    } else if (refused !== undefined && !state.produced) {
       // the engine was refused at send time (it went outdated since the last
       // reading): said plainly in the history, never a failure — the
       // engineCompat row is the owner's word, and the next beats wait for the
@@ -930,13 +987,22 @@ export class RunEngine extends ResidentPart {
       if (rateLimitRejected || looksLikeRateLimit(errorText)) {
         if (keepAlive) {
           const resetsAt = rateLimitResetsAt ?? this.parseResetFromText(errorText) ?? new Date(this.now().getTime() + 3600_000).toISOString()
-          this.safeStoreUpdate(a.id, { nextRunAt: this.nextRetryAt(agent.id, resetsAt) })
+          const retryAt = this.nextRetryAt(agent.id, resetsAt)
+          this.safeStoreUpdate(a.id, { nextRunAt: retryAt })
           // Persists this specific run's EFFECTIVE promptOverride (the
           // webhook payload, the watch fingerprint) on the Run — without
           // this, the tick's retry (retryWaitingReset) would retry with
           // the automation's BASE prompt, silently losing the context that
           // was the run's reason for existing.
-          this.finishRun(a, runId, startedAt, t0, { status: 'waiting_reset', error: errorText, resetsAt, sessionKey, promptOverride, produced: state.produced })
+          this.finishRun(a, runId, startedAt, t0, {
+            status: 'waiting_reset',
+            error: errorText,
+            resetsAt,
+            retryAt,
+            sessionKey,
+            promptOverride,
+            produced: state.produced,
+          })
         } else {
           this.finishRun(a, runId, startedAt, t0, { status: 'failed', error: errorText, sessionKey, produced: state.produced })
         }
@@ -945,9 +1011,10 @@ export class RunEngine extends ResidentPart {
       }
     } else if (rateLimitRejected && keepAlive) {
       const resetsAt = rateLimitResetsAt ?? new Date(this.now().getTime() + 3600_000).toISOString()
-      this.safeStoreUpdate(a.id, { nextRunAt: this.nextRetryAt(agent.id, resetsAt) })
+      const retryAt = this.nextRetryAt(agent.id, resetsAt)
+      this.safeStoreUpdate(a.id, { nextRunAt: retryAt })
       // Same criterion as above — persists the effective promptOverride.
-      this.finishRun(a, runId, startedAt, t0, { status: 'waiting_reset', resetsAt, sessionKey, promptOverride, produced: state.produced })
+      this.finishRun(a, runId, startedAt, t0, { status: 'waiting_reset', resetsAt, retryAt, sessionKey, promptOverride, produced: state.produced })
     } else if (doneSubtype === 'success') {
       this.safeStoreUpdate(a.id, { lastRunError: undefined })
       this.finishRun(a, runId, startedAt, t0, {
@@ -995,6 +1062,7 @@ export class RunEngine extends ResidentPart {
       sessionKey?: string
       reason?: string
       resetsAt?: string
+      retryAt?: string
       promptOverride?: string
       produced?: boolean
       command?: CommandLeg
@@ -1045,12 +1113,14 @@ export class RunEngine extends ResidentPart {
       endedAt,
       durationMs,
       ...(cause !== undefined ? { cause } : {}),
+      ...(opened?.chain ? { chain: opened.chain } : {}),
       ...(out.sessionKey !== undefined ? { sessionKey: out.sessionKey } : {}),
       ...(out.error !== undefined ? { error: out.error } : {}),
       ...(out.summary !== undefined ? { summary: out.summary } : {}),
       ...(out.outcome !== undefined ? { outcome: out.outcome } : {}),
       ...(out.reason !== undefined ? { reason: out.reason } : {}),
       ...(out.resetsAt !== undefined ? { resetsAt: out.resetsAt } : {}),
+      ...(out.retryAt !== undefined && out.status === 'waiting_reset' ? { retryAt: out.retryAt } : {}),
       ...(out.produced !== undefined ? { produced: out.produced } : {}),
       ...(command ? { command, ...(command.exitCode !== undefined ? { exitCode: command.exitCode } : {}) } : {}),
       ...(handedLeg ? { handover: true } : {}),

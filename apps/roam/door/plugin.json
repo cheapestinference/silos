@@ -1,0 +1,7 @@
+{
+  "name": "silos.door",
+  "version": "0.1.0",
+  "title": "Silos door",
+  "description": "Lets Roam be opened inside Silos, at Silos' own address: admits the requests Silos forwards, at the address they came to.",
+  "icon": "public"
+}

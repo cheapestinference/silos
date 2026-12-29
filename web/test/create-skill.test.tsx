@@ -29,7 +29,7 @@ beforeEach(() => {
     detail: null,
     filter: '',
     active: null,
-    execOut: null,
+    execOuts: {},
     modal: null,
     error: null,
     selectAgent: vi.fn(),

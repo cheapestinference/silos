@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentRegistry, mungePath } from '../src/agent-registry.js'
@@ -14,7 +14,10 @@ import { SessionOriginsStore } from '../src/session-origins'
 import { Resident, RUN_OUTCOME_INSTRUCTION, parseRunOutcome, withOutcomeInstruction } from '../src/resident.js'
 import { nextRun } from '../src/cron.js'
 import type { QueryArgs, SdkMessage, SdkQueryHandle } from '../src/harnesses/claude-code/sdk-types.js'
-import type { Automation } from '../src/automations-types.js'
+import type { Automation, WatchCheck, WatchTrigger } from '../src/automations-types.js'
+import { defaultExecFn } from '../src/resident/helpers.js'
+import { FOLLOW_UP_CAUSE } from '../src/automations-types.js'
+import type { SessionMeta } from '../src/types.js'
 
 let base: string, root: string, dataDir: string, agentFolder: string
 let registry: AgentRegistry, native: NativeStore, index: SessionIndex, store: AutomationsStore, chat: ChatService, lineage: LineageStore
@@ -824,6 +827,59 @@ describe('Resident — webhook', () => {
   })
 })
 
+describe('Resident — webhook called by a run', () => {
+  const hook = (id: string, over: Partial<Automation> = {}): void => {
+    store.create(mkAutomation({ id, trigger: { kind: 'webhook', secret: 's' }, ...over }))
+  }
+  const runOf = (id: string): { automationId: string; runId: string } => ({
+    automationId: id,
+    runId: store.listRuns(id).find((r) => r.status !== 'skipped')!.id,
+  })
+
+  it('each run carries who led to it, through its approval; what is already there is refused, said once; an outside call fires', async () => {
+    hook('a')
+    hook('b', { approval: true })
+    hook('c')
+    const resident = mkResident()
+    resident.fireWebhook('a', 's', undefined)
+    await resident.drain()
+    expect(store.latestRun('a')!.chain).toBeUndefined()
+    expect(resident.fireWebhook('b', 's', undefined, runOf('a'))).toEqual({ ok: true })
+    await resident.drain()
+    resident.approveRun(store.latestRun('b')!.id)
+    await resident.drain()
+    expect(store.latestRun('b')).toMatchObject({ status: 'ok', chain: ['a'] })
+    resident.fireWebhook('c', 's', undefined, runOf('b'))
+    await resident.drain()
+    expect(store.latestRun('c')).toMatchObject({ status: 'ok', chain: ['a', 'b'] })
+
+    for (let i = 0; i < 2; i++) expect(resident.fireWebhook('a', 's', undefined, runOf('c'))).toMatchObject({ code: 409 })
+    expect(store.listRuns('a').map((r) => r.status)).toEqual(['skipped', 'ok'])
+    expect(store.latestRun('a')!.reason).toContain('Auto c')
+    expect(resident.fireWebhook('a', 's', undefined)).toEqual({ ok: true })
+    await resident.drain()
+    expect(store.listRuns('a').map((r) => r.status)).toEqual(['ok', 'skipped', 'ok'])
+  })
+
+  it('a run that calls its own webhook starts nothing', async () => {
+    hook('a')
+    const resident = mkResident()
+    resident.fireWebhook('a', 's', undefined)
+    await resident.drain()
+    expect(resident.fireWebhook('a', 's', undefined, runOf('a'))).toMatchObject({ code: 409 })
+    expect(store.listRuns('a').map((r) => r.status)).toEqual(['skipped', 'ok'])
+  })
+
+  it('a wrong secret or a pause is answered before the chain, and writes nothing', async () => {
+    hook('a', { paused: true })
+    store.appendRun('a', { id: 'r', automationId: 'a', at: clock.toISOString(), status: 'ok' })
+    const resident = mkResident()
+    expect(resident.fireWebhook('a', 'x', undefined, runOf('a'))).toMatchObject({ code: 401 })
+    expect(resident.fireWebhook('a', 's', undefined, runOf('a'))).toMatchObject({ code: 409 })
+    expect(store.listRuns('a')).toHaveLength(1)
+  })
+})
+
 describe('Resident — files trigger', () => {
   it('a file matching the glob fires a run (debounced); one that does not match does not', async () => {
     const watchDir = join(base, 'watched')
@@ -898,6 +954,541 @@ describe('Resident — files trigger', () => {
 
     writeFileSync(join(watchDir, 'note.md'), '# hello again')
     await until(() => store.listRuns('f4')[0]?.status === 'ok')
+  })
+})
+
+describe('Resident — files trigger: every change is told, in one run', () => {
+  let watched: string
+  const fired = async (over: Partial<Automation> = {}): Promise<Resident> => {
+    watched = join(base, 'watched-many')
+    mkdirSync(watched, { recursive: true })
+    store.create(mkAutomation({ id: 'many', trigger: { kind: 'files', folder: watched, glob: '*.md', debounceMs: 80 }, ...over }))
+    const resident = mkResident()
+    resident.start()
+    await new Promise((r) => setTimeout(r, 300))
+    return resident
+  }
+  const drop = (...names: string[]): void => {
+    for (const n of names) writeFileSync(join(watched, n), 'x')
+  }
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400))
+
+  it('three files dropped together are one run that names the three', async () => {
+    await fired()
+    drop('a.md', 'b.md', 'c.md')
+    await until(() => store.listRuns('many')[0]?.status === 'ok')
+    expect(store.listRuns('many')).toHaveLength(1)
+    for (const n of ['a.md', 'b.md', 'c.md']) expect(calls[0]!.prompt).toContain(`- ${n}`)
+  })
+
+  // every turn does `work(n)` before it ends, n from 1
+  const working = (work: (n: number) => void | Promise<void>): void => {
+    chat = new ChatService({
+      registry,
+      native,
+      dataDir,
+      queryFn: (args) => {
+        calls.push(args)
+        const n = calls.length
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield script[0]!
+            await work(n)
+            for (const m of script.slice(1)) yield m
+          },
+          async interrupt() {
+            return undefined
+          },
+        }
+      },
+    })
+  }
+  const statuses = (): string[] => store.listRuns('many').map((r) => r.status)
+
+  it.each([
+    ['well before it ends', 400],
+    ['as it ends', 0],
+  ])('a run that writes what it watches, %s: one marked follow-up, then a skip that names the paths — never a third run', async (_when, ms) => {
+    working(async () => {
+      drop('a.md', 'out.md')
+      if (ms) await new Promise((r) => setTimeout(r, ms))
+    })
+    const resident = await fired()
+    drop('a.md')
+    await until(() => statuses().length === 3)
+    await settle()
+    await resident.tick(clock)
+    await settle()
+    expect(statuses()).toEqual(['skipped', 'ok', 'ok'])
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.prompt).toContain('Files changed during your last run (2):')
+    const [skip, follow, first] = store.listRuns('many')
+    expect([first!.cause, follow!.cause]).toEqual([undefined, FOLLOW_UP_CAUSE])
+    expect(skip!.reason).toMatch(/own writes look like the cause: .*a\.md/)
+    expect(skip!.reason).toContain('out.md')
+    // idle again: a change fires as ever
+    working(() => {})
+    ;(resident as unknown as { deps: { chat: ChatService } }).deps.chat = chat
+    drop('later.md')
+    await until(() => calls.length === 3)
+    await resident.drain()
+    expect(calls[2]!.prompt).toContain('File changed: later.md')
+    expect(store.latestRun('many')!.cause).toBeUndefined()
+  })
+
+  it('«Run now» counts as a run of it: its writes make one follow-up at most', async () => {
+    working(() => drop('out.md'))
+    const resident = await fired()
+    await resident.runNowManual('many')
+    await until(() => statuses().length === 3)
+    await settle()
+    expect(statuses()).toEqual(['skipped', 'ok', 'ok'])
+  })
+
+  it('a follow-up that asks first is still one once approved', async () => {
+    working(() => drop('out.md'))
+    const resident = await fired({ approval: true })
+    drop('a.md')
+    for (const n of [1, 2]) {
+      await until(() => store.latestRun('many')?.status === 'waiting_approval')
+      resident.approveRun(store.latestRun('many')!.id)
+      await until(() => calls.length === n)
+    }
+    await until(() => store.latestRun('many')?.status === 'skipped')
+    await settle()
+    expect(statuses()).toEqual(['skipped', 'ok', 'ok'])
+  })
+
+  it("what the run's conversation says it wrote is left out; an earlier run's write of the same thread is not", async () => {
+    const wrote = (path: string, writes: number) => ({ path, edits: 0, writes, reads: 0, sent: 0, disk: 0 })
+    let files = [wrote('watched-many/old.md', 1)]
+    const m = { id: 'sess-1', folder: mungePath(agentFolder), cwd: base } as SessionMeta
+    Object.assign(index, { allSessions: () => [m], getContext: () => ({ files }), refresh: async () => m, getMeta: () => m })
+    working((n) => {
+      if (n > 1) return
+      files = [wrote('watched-many/old.md', 1), wrote(join(base, 'watched-many/mine.md'), 1)]
+      drop('mine.md', 'old.md', 'theirs.md')
+    })
+    await fired({ thread: { mode: 'keep', sessionId: 'sess-1' } })
+    drop('a.md')
+    await until(() => calls.length === 2)
+    await settle()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.prompt).toContain('during your last run (2)')
+    for (const p of ['old.md', 'theirs.md']) expect(calls[1]!.prompt).toContain(`- ${p}`)
+    expect(calls[1]!.prompt).not.toContain('mine.md')
+    expect(statuses()).toEqual(['ok', 'ok'])
+  })
+
+  it('what changes during a run goes in one run after it, with no skip said', async () => {
+    let release = (): void => {}
+    const held = new Promise<void>((r) => {
+      release = r
+    })
+    chat = new ChatService({
+      registry,
+      native,
+      dataDir,
+      queryFn: (args) => {
+        calls.push(args)
+        const first = calls.length === 1
+        return {
+          async *[Symbol.asyncIterator]() {
+            if (first) await held
+            for (const m of script) yield m
+          },
+          async interrupt() {
+            return undefined
+          },
+        }
+      },
+    })
+    await fired()
+    drop('a.md')
+    await until(() => calls.length === 1)
+    drop('b.md')
+    await settle()
+    drop('c.md')
+    await settle()
+    expect(calls).toHaveLength(1)
+    release()
+    await until(() => store.listRuns('many').filter((r) => r.status === 'ok').length === 2)
+    expect(store.listRuns('many').map((r) => r.status)).toEqual(['ok', 'ok'])
+    expect(calls[1]!.prompt).toContain('- b.md\n- c.md')
+    expect(calls[1]!.prompt).not.toContain('a.md')
+  })
+
+  it("what waits for the owner's go or for the engine gathers, and goes on a tick", async () => {
+    let refused: string | null = 'the engine needs an update'
+    const resident = await fired()
+    ;(resident as unknown as { deps: { engineRefusal: () => string | null } }).deps.engineRefusal = () => refused
+    drop('a.md')
+    await settle()
+    drop('b.md')
+    await settle()
+    await resident.tick(clock)
+    expect(calls).toHaveLength(0)
+    refused = null
+    await resident.tick(clock)
+    await resident.drain()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.prompt).toContain('- a.md\n- b.md')
+  })
+})
+
+describe('Resident — files trigger: who made a change, and what changed while Silos was stopped', () => {
+  let left: string, right: string
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 400))
+  const rows = (id: string): string[] => store.listRuns(id).map((r) => r.status)
+  // ends once nothing is live and nothing more comes
+  const quiet = async (resident: Resident): Promise<void> => {
+    await settle()
+    await resident.drain()
+    await settle()
+    await resident.drain()
+  }
+  const start = async (): Promise<Resident> => {
+    const resident = mkResident({ now: () => new Date() })
+    resident.start()
+    await new Promise((r) => setTimeout(r, 300))
+    return resident
+  }
+  // writes `file` through a command: no conversation tells of it
+  const writes = (file: string): Partial<Automation> => ({
+    run: { kind: 'command', argv: ['/bin/sh', '-c', 'echo "$$" >> "$1"', 'sh', file], cwd: agentFolder, onFailure: 'inbox' },
+  })
+  const watching = (id: string, folder: string, over: Partial<Automation> = {}): void => {
+    store.create(mkAutomation({ id, trigger: { kind: 'files', folder, glob: '*.md', debounceMs: 60 }, ...over }))
+  }
+  beforeEach(() => {
+    left = join(base, 'left')
+    right = join(base, 'right')
+    for (const d of [left, right]) mkdirSync(d)
+  })
+
+  it.each([[false], [true]])(
+    "two automations that write each other's files go round once (asking first: %s); an outside change starts them again",
+    async (approval) => {
+      watching('a', left, writes(join(right, 'from-a.md')))
+      watching('b', right, { ...writes(join(left, 'from-b.md')), approval })
+      const resident = await start()
+      const round = async (n: number): Promise<void> => {
+        if (approval) {
+          await until(() => store.latestRun('b')?.status === 'waiting_approval')
+          resident.approveRun(store.latestRun('b')!.id)
+        }
+        await until(() => rows('a').filter((s) => s === 'skipped').length === n)
+        await quiet(resident)
+        expect(rows('a').filter((s) => s === 'ok')).toHaveLength(n)
+        expect(rows('b').filter((s) => s === 'ok')).toHaveLength(n)
+      }
+      writeFileSync(join(left, 'person.md'), 'x')
+      await round(1)
+      expect(store.latestRun('b')!.chain).toEqual(['a'])
+      expect(store.latestRun('a')!.reason).toContain('from-b.md')
+      expect(store.latestRun('a')!.reason).toContain('Auto b')
+      writeFileSync(join(left, 'person.md'), 'again')
+      await round(2)
+    },
+  )
+
+  it('a ring of three stops where it began', async () => {
+    const third = join(base, 'third')
+    mkdirSync(third)
+    watching('a', left, writes(join(right, 'x.md')))
+    watching('b', right, writes(join(third, 'x.md')))
+    watching('c', third, writes(join(left, 'x.md')))
+    const resident = await start()
+    writeFileSync(join(left, 'person.md'), 'x')
+    await until(() => rows('a').includes('skipped'))
+    await quiet(resident)
+    expect([rows('a'), rows('b'), rows('c')]).toEqual([['skipped', 'ok'], ['ok'], ['ok']])
+    expect(store.latestRun('c')!.chain).toEqual(['a', 'b'])
+  })
+
+  it('a loop through a webhook stops where it began, whichever trigger closes it', async () => {
+    watching('a', left)
+    store.create(mkAutomation({ id: 'b', trigger: { kind: 'webhook', secret: 's' }, ...writes(join(left, 'from-b.md')) }))
+    const resident = await start()
+    writeFileSync(join(left, 'person.md'), 'x')
+    await until(() => rows('a')[0] === 'ok')
+    await quiet(resident)
+    expect(resident.fireWebhook('b', 's', undefined, { automationId: 'a', runId: store.latestRun('a')!.id })).toEqual({ ok: true })
+    await until(() => rows('a').includes('skipped'))
+    await quiet(resident)
+    expect([rows('a'), rows('b')]).toEqual([['skipped', 'ok'], ['ok']])
+    expect(store.latestRun('b')!.chain).toEqual(['a'])
+  })
+
+  it("an unrelated run's write fires as any change does", async () => {
+    watching('a', left)
+    store.create(mkAutomation({ id: 'other', trigger: { kind: 'webhook', secret: 's' }, ...writes(join(left, 'x.md')) }))
+    const resident = await start()
+    for (const n of [1, 2]) {
+      resident.fireWebhook('other', 's', undefined)
+      await until(() => rows('a').filter((s) => s === 'ok').length === n)
+      await quiet(resident)
+    }
+    expect(rows('a')).toEqual(['ok', 'ok'])
+    expect(store.latestRun('a')!.cause).toBeUndefined()
+  })
+
+  it('a command that writes what it watches: one follow-up, then a skip', async () => {
+    watching('a', left, writes(join(left, 'own.md')))
+    const resident = await start()
+    writeFileSync(join(left, 'person.md'), 'x')
+    await until(() => rows('a').includes('skipped'))
+    await quiet(resident)
+    expect(rows('a')).toEqual(['skipped', 'ok', 'ok'])
+    expect(store.listRuns('a')[1]!.cause).toBe(FOLLOW_UP_CAUSE)
+  })
+
+  it('what changed while Silos was stopped is one run at the next start, told once; a first start tells nothing', async () => {
+    for (const n of ['same.md', 'edited.md', 'gone.md']) writeFileSync(join(left, n), 'x')
+    watching('a', left)
+    const first = await start()
+    await quiet(first)
+    expect(rows('a')).toEqual([])
+    first.stop()
+    writeFileSync(join(left, 'edited.md'), 'longer')
+    writeFileSync(join(left, 'new.md'), 'x')
+    writeFileSync(join(left, 'new.txt'), 'x')
+    rmSync(join(left, 'gone.md'))
+    const second = await start()
+    await until(() => rows('a')[0] === 'ok')
+    await quiet(second)
+    expect(rows('a')).toEqual(['ok'])
+    for (const n of ['edited.md', 'gone.md', 'new.md']) expect(calls[0]!.prompt).toContain(`- ${n}`)
+    for (const n of ['same.md', 'new.txt']) expect(calls[0]!.prompt).not.toContain(n)
+    second.stop()
+    const third = await start()
+    await quiet(third)
+    expect(rows('a')).toEqual(['ok'])
+  })
+
+  it("a change gathered but not handed over before the stop is not lost, and one a run made is still that run's", async () => {
+    watching('a', left, writes(join(left, 'own.md')))
+    // stopped as the run ends, its own write not yet handled
+    const first = mkResident({
+      now: () => new Date(),
+      broadcast: (m) => {
+        if ((m as { run?: { status: string } }).run?.status === 'ok') first.stop()
+      },
+    })
+    first.start()
+    await new Promise((r) => setTimeout(r, 300))
+    writeFileSync(join(left, 'person.md'), 'x')
+    await until(() => rows('a')[0] === 'ok')
+    await first.drain()
+    expect(rows('a')).toEqual(['ok'])
+    const second = await start()
+    await until(() => rows('a').includes('skipped'))
+    await quiet(second)
+    expect(rows('a')).toEqual(['skipped', 'ok', 'ok'])
+    expect(store.listRuns('a')[1]!.cause).toBe(FOLLOW_UP_CAUSE)
+  })
+
+  it('paused is not stopped: what changed meanwhile is not told; nor is a folder that is missing at start', async () => {
+    writeFileSync(join(left, 'a.md'), 'x')
+    writeFileSync(join(right, 'b.md'), 'x')
+    watching('a', left)
+    watching('b', right)
+    const first = await start()
+    first.pause('a')
+    writeFileSync(join(left, 'a.md'), 'edited')
+    first.resume('a')
+    await quiet(first)
+    first.stop()
+    renameSync(right, join(base, 'away'))
+    const second = await start()
+    await quiet(second)
+    expect([rows('a'), rows('b')]).toEqual([[], []])
+  })
+
+  it('a change made as the watch is rebuilt is told', async () => {
+    watching('a', left)
+    const resident = await start()
+    resident.reconcileFileWatchers()
+    writeFileSync(join(left, 'a.md'), 'x')
+    await until(() => rows('a')[0] === 'ok')
+    await quiet(resident)
+    expect(rows('a')).toEqual(['ok'])
+  })
+})
+
+describe("Resident — an archived agent's automations wait, whatever fires them", () => {
+  const HOUR = 3600_000
+  const iso = (ms: number): string => new Date(ms).toISOString()
+  const restore = (): void => {
+    registry.unarchive('finance')
+  }
+
+  it('clocks: nothing runs or is written; restored, a cron starts at its next slot and a `once` still due runs', async () => {
+    const at = iso(clock.getTime())
+    store.create(mkAutomation({ id: 'c', trigger: { kind: 'cron', expr: '0 * * * *', tz: 'UTC' }, nextRunAt: at }))
+    store.create(
+      mkAutomation({
+        id: 'w',
+        trigger: { kind: 'watch', every: '0 * * * *', check: { type: 'path', path: '/nowhere' }, runWhen: 'changed' },
+        lastFingerprint: 'before',
+        nextRunAt: at,
+      }),
+    )
+    store.create(mkAutomation({ id: 'o', trigger: { kind: 'once', at }, nextRunAt: at }))
+    const before = store.get('o')
+    registry.archive('finance')
+    // a restart in the meantime, long after the slot, loses nothing either
+    clock = new Date(clock.getTime() + 24 * HOUR)
+    const resident = mkResident()
+    resident.start()
+    for (let i = 0; i < 3; i++) {
+      await resident.tick(clock)
+      await resident.drain()
+    }
+    expect(calls).toHaveLength(0)
+    expect(['c', 'w', 'o'].flatMap((id) => store.listRuns(id))).toEqual([])
+    expect(store.get('o')).toEqual(before)
+    expect(resident.heldWhy('c')).toContain('FINANCE is archived')
+    restore()
+    await resident.tick(clock)
+    await resident.drain()
+    expect(store.listRuns('o').map((r) => r.status)).toEqual(['ok'])
+    expect(store.get('o')!.spent).toBe(true)
+    expect(calls).toHaveLength(1)
+    clock = new Date(clock.getTime() + HOUR)
+    await resident.tick(clock)
+    await resident.drain()
+    expect(store.listRuns('c').map((r) => r.status)).toEqual(['ok'])
+    expect(resident.heldWhy('c')).toBeNull()
+  })
+
+  it('Run now, a webhook and an approval answer why; the approval still waits', async () => {
+    store.create(mkAutomation({ id: 'wh', trigger: { kind: 'webhook', secret: 's' }, approval: true }))
+    const resident = mkResident()
+    resident.fireWebhook('wh', 's', 'one')
+    await resident.drain()
+    const waiting = store.latestRun('wh')!
+    registry.archive('finance')
+    const why = { error: expect.stringContaining('FINANCE is archived'), code: 409 }
+    expect(resident.approveRun(waiting.id)).toEqual(why)
+    expect(resident.fireWebhook('wh', 's', 'two')).toEqual(why)
+    expect(await resident.runNowManual('wh')).toEqual(why)
+    expect(store.listRuns('wh').map((r) => r.status)).toEqual(['waiting_approval'])
+    restore()
+    expect(resident.approveRun(waiting.id)).toEqual({ ok: true })
+    await resident.drain()
+    expect(store.latestRun('wh')!.status).toBe('ok')
+  })
+
+  it('a run waiting for its reset waits on, and retries once restored', async () => {
+    store.create(mkAutomation({ id: 'r', trigger: { kind: 'webhook', secret: 's' } }))
+    store.appendRun('r', {
+      id: 'r1',
+      automationId: 'r',
+      at: iso(clock.getTime() - HOUR),
+      status: 'waiting_reset',
+      retryAt: iso(clock.getTime() - 1),
+      promptOverride: 'the payload',
+    })
+    registry.archive('finance')
+    const resident = mkResident()
+    await resident.tick(clock)
+    await resident.drain()
+    expect(calls).toHaveLength(0)
+    restore()
+    await resident.tick(clock)
+    await resident.drain()
+    expect(calls.map((c) => c.prompt)).toEqual([expect.stringContaining('the payload')])
+  })
+
+  it('events: a finished conversation or a changed file fires nothing', async () => {
+    registry.create({ id: 'builder', name: 'Builder', folder: join(base, 'other') })
+    const dir = join(base, 'watched-archived')
+    mkdirSync(dir, { recursive: true })
+    store.create(mkAutomation({ id: 'fin', trigger: { kind: 'conversation', when: 'finished', sourceAgentId: 'builder' } }))
+    store.create(mkAutomation({ id: 'fil', trigger: { kind: 'files', folder: dir, glob: '*.md', debounceMs: 20 } }))
+    const resident = mkResident()
+    resident.start()
+    registry.archive('finance')
+    await new Promise((r) => setTimeout(r, 300))
+    chat.emit('chat-event', { agentId: 'builder', event: { ev: 'chat-done', turnId: 't', subtype: 'success', costUsd: 0 } })
+    writeFileSync(join(dir, 'a.md'), 'x')
+    await new Promise((r) => setTimeout(r, 300))
+    await resident.drain()
+    expect([...store.listRuns('fin'), ...store.listRuns('fil')]).toEqual([])
+  })
+})
+
+describe('Resident — «conversation finished» of a console', () => {
+  // any engine: what its reader says of the conversation (SessionMeta)
+  let consoles: Set<string>
+  const meta = (id: string, endedSec: number | undefined, over: Partial<SessionMeta> = {}): SessionMeta => ({
+    id,
+    folder: 'proj',
+    title: 't',
+    skills: [],
+    cwd: agentFolder,
+    mtime: 1,
+    size: 1,
+    turnCount: 1,
+    ...(endedSec !== undefined ? { turnEndedAt: clock.getTime() + endedSec * 1000 } : {}),
+    ...over,
+  })
+  const see = async (r: Resident, ...ms: SessionMeta[]): Promise<number> => {
+    for (const m of ms) index.emit('session', m)
+    await r.drain()
+    return store.listRuns('fin').length
+  }
+  const start = (seeded = true): Resident => {
+    consoles = new Set(['s1', 's2'])
+    store.create(mkAutomation({ id: 'fin', trigger: { kind: 'conversation', when: 'finished' } }))
+    const resident = mkResident({ inConsole: (m) => consoles.has(m.id), owners: { agentIdOf: () => 'finance' } as never })
+    resident.start()
+    if (seeded) resident.seedPendingBaseline()
+    return resident
+  }
+
+  it('each turn end fires once, told with its conversation; an open turn, or the same end seen again, fires nothing', async () => {
+    const r = start()
+    expect(await see(r, meta('s1', undefined, { turnOpen: true }))).toBe(0)
+    expect(await see(r, meta('s1', 5), meta('s1', 5, { mtime: 2 }))).toBe(1)
+    expect(calls[0]!.prompt).toContain('Conversation finished: s1 (agent finance, project proj).')
+    expect(await see(r, meta('s1', 5, { turnOpen: true }))).toBe(1)
+    expect(await see(r, meta('s1', 9))).toBe(2)
+  })
+
+  it("what ended before the index was read, an old transcript, and a branch's copied history are not news", async () => {
+    const r = start(false)
+    expect(await see(r, meta('s1', 5))).toBe(0)
+    r.seedPendingBaseline()
+    expect(await see(r, meta('s1', 5), meta('s2', -60))).toBe(0)
+    consoles.add('s3')
+    expect(await see(r, meta('s3', 5, { resumedFrom: 's1' }))).toBe(0)
+    expect(await see(r, meta('s3', 7, { resumedFrom: 's1' }))).toBe(1)
+  })
+
+  it('a conversation no console of Silos is writing never fires (a process a run started by itself)', async () => {
+    const r = start()
+    expect(await see(r, meta('nested', 5))).toBe(0)
+  })
+
+  it("a chat turn is told once, by its chat-done — its transcript's end adds nothing, even with a console opened right after", async () => {
+    const r = start()
+    chat.emit('chat-event', { agentId: 'finance', event: { ev: 'chat-init', turnId: 't', folder: 'proj', sessionId: 's1' } })
+    clock = new Date(clock.getTime() + 10_000)
+    chat.emit('chat-event', { agentId: 'finance', event: { ev: 'chat-done', turnId: 't', subtype: 'success', costUsd: 0 } })
+    await r.drain()
+    expect(await see(r, meta('s1', -1))).toBe(1)
+    expect(await see(r, meta('s1', 4))).toBe(2) // the console's own next turn
+  })
+
+  it("a run's own turn never fires its trigger, read from the transcript either", async () => {
+    const r = start()
+    consoles.add('sess-1')
+    const folder = mungePath(agentFolder)
+    await r.runNowManual('fin')
+    await r.drain()
+    expect(await see(r, meta('sess-1', 0, { folder }))).toBe(1)
   })
 })
 
@@ -985,6 +1576,357 @@ describe('Resident — watch trigger (check: http)', () => {
     await resident.drain()
     expect(guarded).toEqual(['http://example.com/a'])
     expect(plain).toEqual(['http://example.com/b'])
+  })
+})
+
+describe('Resident — a watch check that hangs, streams or breaks', () => {
+  const COMMAND = { type: 'command', cwd: '/', command: 'x' } as const
+  const URL_OWN = { type: 'http', url: 'http://example.com/a' } as const
+  const URL_AGENT = { type: 'http', url: 'http://example.com/a', publicOnly: true } as const
+  // never answers; ends only through its signal
+  const hang = (signal?: AbortSignal | null): Promise<never> => new Promise((_, fail) => signal?.addEventListener('abort', () => fail(signal.reason)))
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function dueWatch(resident: Resident, check: WatchCheck, runWhen: WatchTrigger['runWhen'] = 'changed'): Promise<void> {
+    store.create(mkAutomation({ id: 'w', trigger: { kind: 'watch', every: '* * * * *', check, runWhen }, lastFingerprint: 'before' }))
+    await resident.tick(clock)
+    clock = new Date(store.get('w')!.nextRunAt as string)
+  }
+
+  it.each([
+    ['a command', COMMAND],
+    ["the owner's url", URL_OWN],
+    ["an agent's url", URL_AGENT],
+  ])(
+    '%s that hangs is started once whatever the ticks, ends at its deadline as a failed check in the history, and goes on at its cadence',
+    async (_, check) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let started = 0
+      const resident = mkResident({
+        execFn: (_c, _d, signal) => {
+          started++
+          return hang(signal)
+        },
+        guardedFetchFn: (_u, o) => {
+          started++
+          return hang(o.signal)
+        },
+        fetchFn: ((_u: string, o: RequestInit) => {
+          started++
+          return hang(o.signal)
+        }) as unknown as typeof fetch,
+      })
+      await dueWatch(resident, check, 'nonzero')
+      const due = store.get('w')!.nextRunAt
+      for (let i = 0; i < 5; i++) {
+        clock = new Date(clock.getTime() + 30_000)
+        await resident.tick(clock)
+      }
+      expect(started).toBe(1)
+      expect(store.listRuns('w')).toEqual([])
+
+      vi.runOnlyPendingTimers()
+      await resident.drain()
+      expect(store.listRuns('w')).toMatchObject([{ status: 'skipped', reason: expect.stringContaining('the check failed') }])
+      expect(calls).toHaveLength(0)
+      const next = store.get('w')!.nextRunAt as string
+      expect(Date.parse(next)).toBeGreaterThan(Date.parse(due as string))
+
+      // the next one starts, and the same failure is not said twice
+      clock = new Date(next)
+      await resident.tick(clock)
+      expect(started).toBe(2)
+      vi.runOnlyPendingTimers()
+      await resident.drain()
+      expect(store.listRuns('w')).toHaveLength(1)
+    },
+  )
+
+  it('work that ignores its deadline is recorded, and still holds the place until it ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let started = 0
+    let end = (): void => {}
+    const resident = mkResident({
+      execFn: () => {
+        started++
+        return new Promise((ok) => {
+          end = () => ok({ stdout: '', code: 0 })
+        })
+      },
+    })
+    await dueWatch(resident, COMMAND, 'zero')
+    await resident.tick(clock)
+    vi.runOnlyPendingTimers()
+    await resident.drain()
+    expect(store.listRuns('w')).toHaveLength(1)
+    clock = new Date(clock.getTime() + 3600_000)
+    await resident.tick(clock)
+    expect(started).toBe(1)
+    end()
+    await new Promise((r) => setImmediate(r))
+    await resident.tick(clock)
+    expect(started).toBe(2)
+  })
+
+  it("an endless answer to the owner's url is cut at the cap: a failed check, which `changed` fires on", async () => {
+    let cancelled = false
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (c) => {
+        c.enqueue(new Uint8Array(500_000))
+      },
+      cancel: () => {
+        cancelled = true
+      },
+    })
+    const resident = mkResident({ fetchFn: (async () => new Response(endless)) as unknown as typeof fetch })
+    await dueWatch(resident, URL_OWN)
+    await resident.tick(clock)
+    await resident.drain()
+    expect(cancelled).toBe(true)
+    expect(store.listRuns('w').map((r) => r.status)).toEqual(['ok', 'skipped'])
+    expect(calls[0]?.prompt).toContain('the check failed')
+  })
+
+  it.each([
+    [
+      'paused',
+      () => {
+        store.update('w', { paused: true })
+      },
+    ],
+    [
+      'deleted',
+      () => {
+        store.delete('w')
+      },
+    ],
+    [
+      'given another trigger',
+      () => {
+        store.update('w', { trigger: { kind: 'cron', expr: '0 9 * * *' } })
+      },
+    ],
+  ])('a check whose automation was %s meanwhile fires and records nothing', async (_, change) => {
+    let end = (): void => {}
+    const resident = mkResident({
+      execFn: () =>
+        new Promise((ok) => {
+          end = () => ok({ stdout: 'new', code: 0 })
+        }),
+    })
+    await dueWatch(resident, COMMAND)
+    await resident.tick(clock)
+    change()
+    end()
+    await resident.drain()
+    expect(calls).toHaveLength(0)
+    expect(store.listRuns('w')).toEqual([])
+  })
+
+  // what ends a check: its definition changes
+  const CHANGES: Array<[string, () => void]> = [
+    [
+      'paused',
+      () => {
+        store.update('w', { paused: true })
+      },
+    ],
+    [
+      'deleted',
+      () => {
+        store.delete('w')
+      },
+    ],
+    [
+      'given another check',
+      () => {
+        store.update('w', { trigger: { kind: 'watch', every: '* * * * *', check: { ...COMMAND, command: 'y' }, runWhen: 'changed' } })
+      },
+    ],
+    [
+      'given another trigger',
+      () => {
+        store.update('w', { trigger: { kind: 'cron', expr: '0 9 * * *' } })
+      },
+    ],
+    [
+      'left without its agent (archived)',
+      () => {
+        registry.archive('finance')
+      },
+    ],
+  ]
+  const CHECKS: Array<[string, WatchCheck]> = [
+    ['a command', COMMAND],
+    ["the owner's url", URL_OWN],
+    ["an agent's url", URL_AGENT],
+  ]
+  it.each(CHANGES.flatMap(([how, change]) => CHECKS.map(([what, check]) => [what, how, check, change] as const)))(
+    '%s that hangs is cancelled as its automation is %s, and records nothing',
+    async (_w, _h, check, change) => {
+      let signal: AbortSignal | null | undefined
+      const resident = mkResident({
+        execFn: (_c, _d, s) => {
+          signal = s
+          return hang(s)
+        },
+        guardedFetchFn: (_u, o) => {
+          signal = o.signal
+          return hang(o.signal)
+        },
+        fetchFn: ((_u: string, o: RequestInit) => {
+          signal = o.signal
+          return hang(o.signal)
+        }) as unknown as typeof fetch,
+      })
+      await dueWatch(resident, check)
+      await resident.tick(clock)
+      expect(signal?.aborted).toBe(false)
+      change()
+      expect(signal?.aborted).toBe(true)
+      await resident.drain()
+      expect(store.listRuns('w')).toEqual([])
+      expect(calls).toHaveLength(0)
+    },
+  )
+
+  it("the new definition is checked at once, even while the old work can't be cancelled; the old one's end changes nothing", async () => {
+    const ends: Array<(r: { stdout: string; code: number }) => void> = []
+    const ran: string[] = []
+    const resident = mkResident({
+      execFn: (command) => {
+        ran.push(command)
+        return new Promise((ok) => {
+          ends.push(ok)
+        })
+      },
+    })
+    await dueWatch(resident, COMMAND, 'zero')
+    await resident.tick(clock)
+    store.update('w', { trigger: { kind: 'watch', every: '* * * * *', check: { ...COMMAND, command: 'y' }, runWhen: 'zero' } })
+    await resident.tick(clock)
+    expect(ran).toEqual(['x', 'y'])
+    ends[0]!({ stdout: 'old', code: 0 })
+    await new Promise((r) => setImmediate(r))
+    await resident.tick(clock)
+    expect(ran).toEqual(['x', 'y']) // the new one still holds the place
+    expect(calls).toHaveLength(0)
+    ends[1]!({ stdout: 'new', code: 0 })
+    await resident.drain()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('an edit that keeps the trigger as it was leaves its check alone', async () => {
+    let end = (): void => {}
+    let signal: AbortSignal | undefined
+    const resident = mkResident({
+      execFn: (_c, _d, s) => {
+        signal = s
+        return new Promise((ok) => {
+          end = () => ok({ stdout: 'new', code: 0 })
+        })
+      },
+    })
+    await dueWatch(resident, COMMAND)
+    await resident.tick(clock)
+    store.update('w', { name: 'Renamed', trigger: structuredClone(store.get('w')!.trigger) })
+    registry.create({ id: 'builder', name: 'Builder', folder: join(base, 'other') })
+    expect(signal?.aborted).toBe(false)
+    end()
+    await resident.drain()
+    expect(calls).toHaveLength(1)
+  })
+
+  // what a check remembers is its definition's: the output and the failure
+  it("a new definition starts from nothing: its first check is a baseline, and its failure is said even in the old one's words", async () => {
+    let out: string | null = 'x1'
+    const resident = mkResident({
+      execFn: async () => {
+        if (out === null) throw new Error('refused')
+        return { stdout: out, code: 0 }
+      },
+    })
+    const check = async (): Promise<void> => {
+      clock = new Date(store.get('w')!.nextRunAt as string)
+      await resident.tick(clock)
+      await resident.drain()
+    }
+    const said = (): number => store.listRuns('w').filter((r) => r.reason?.startsWith('the check failed')).length
+    const define = (command: string, runWhen: WatchTrigger['runWhen']): void => {
+      store.update('w', { trigger: { kind: 'watch', every: '* * * * *', check: { ...COMMAND, command }, runWhen } })
+    }
+    store.create(mkAutomation({ id: 'w', trigger: { kind: 'watch', every: '* * * * *', check: COMMAND, runWhen: 'changed' } }))
+    await resident.tick(clock)
+    await check()
+    define('y', 'changed')
+    out = 'y1'
+    await check()
+    expect(calls).toHaveLength(0)
+    // the same trigger sent again forgets nothing: the change since is seen
+    store.update('w', { trigger: structuredClone(store.get('w')!.trigger) })
+    out = 'y2'
+    await check()
+    expect(calls).toHaveLength(1)
+
+    define('y', 'nonzero')
+    out = null
+    await check()
+    await check()
+    expect(said()).toBe(1)
+    define('z', 'nonzero')
+    out = 'z1'
+    await check()
+    out = null
+    await check()
+    await check()
+    expect(said()).toBe(2)
+  })
+
+  it('the resident stopping ends the check in flight and records nothing', async () => {
+    let signal: AbortSignal | undefined
+    const resident = mkResident({
+      execFn: (_c, _d, s) => {
+        signal = s
+        return hang(s)
+      },
+    })
+    await dueWatch(resident, COMMAND)
+    await resident.tick(clock)
+    resident.stop()
+    await resident.drain()
+    expect(signal?.aborted).toBe(true)
+    expect(store.listRuns('w')).toEqual([])
+  })
+
+  it('the default command: ended by its signal or over the cap it throws and its whole group dies; else its exit code and output', async () => {
+    const pidFile = join(base, 'pid')
+    // a child of the shell, not the shell itself
+    const command = `sleep 600 & echo $! > ${pidFile}.tmp; mv ${pidFile}.tmp ${pidFile}; wait`
+    const dead = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch {
+        return true
+      }
+    }
+    const ctl = new AbortController()
+    const p = defaultExecFn(command, base, ctl.signal)
+    const failed = expect(p).rejects.toThrow('enough')
+    await until(() => existsSync(pidFile))
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    ctl.abort(new Error('enough'))
+    await failed
+    await until(() => dead(pid))
+
+    const on = new AbortController().signal
+    await expect(defaultExecFn('yes', base, on, 1000)).rejects.toThrow('over 1000 bytes')
+    expect(await defaultExecFn('echo out; echo err >&2', base, on)).toEqual({ stdout: 'out\n', code: 0 })
+    expect(await defaultExecFn('echo out; echo err >&2; exit 3', base, on)).toEqual({ stdout: 'out\nerr\n', code: 3 })
+    expect(await defaultExecFn('true', join(base, 'gone'), on)).toEqual({ stdout: '', code: 1 })
   })
 })
 
@@ -1221,6 +2163,262 @@ describe('Resident — missed-run policy', () => {
     expect(store.listRuns('stale1')[0]?.status).toBe('failed')
     expect(store.listRuns('stale1')[0]?.error).toContain('restart')
     void a
+  })
+})
+
+// Three things kept apart: the owner's pause, a `once` that is spent, and a
+// run waiting for a reset — which drives its own retry.
+describe('Resident — a `once` and the runs that wait are never lost', () => {
+  const HOUR = 3600_000
+  const iso = (ms: number): string => new Date(ms).toISOString()
+  const limited = (resetsAt: number): SdkMessage[] => [
+    { type: 'system', subtype: 'init', session_id: 'sess-limit' },
+    { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, rateLimitType: 'five_hour' } } as unknown as SdkMessage,
+    { type: 'result', subtype: 'error_during_execution', total_cost_usd: 0 },
+  ]
+  const failing: SdkMessage[] = [
+    { type: 'system', subtype: 'init', session_id: 'sess-bad' },
+    { type: 'result', subtype: 'error_during_execution', total_cost_usd: 0 },
+  ]
+  const once = (id: string, over: Partial<Automation> = {}): Automation => {
+    const at = iso(clock.getTime())
+    return store.create(mkAutomation({ id, trigger: { kind: 'once', at }, createdAt: iso(clock.getTime() - HOUR), nextRunAt: at, keepAlive: true, ...over }))
+  }
+  const tick = async (r: Resident, at = clock.getTime()): Promise<void> => {
+    clock = new Date(at)
+    await r.tick(clock)
+    await r.drain()
+  }
+  const statuses = (id: string): string[] => store.listRuns(id).map((r) => r.status)
+
+  it('approved and then at a limit: it retries at the reset without asking again, and is spent only then', async () => {
+    once('ask', { approval: true })
+    const resident = mkResident()
+    await tick(resident)
+    expect(store.get('ask')).toMatchObject({ paused: false })
+    const reset = clock.getTime() + 2 * HOUR
+    script = limited(reset)
+    resident.approveRun(store.latestRun('ask')!.id)
+    await resident.drain()
+    expect(statuses('ask')).toEqual(['waiting_reset'])
+    expect(store.get('ask')!.spent).toBeUndefined()
+    script = successScript('sess-ok')
+    await tick(resident, reset)
+    expect(statuses('ask')).toEqual(['ok', 'waiting_reset'])
+    expect(store.waitingRuns('ask')).toEqual([])
+    expect(store.get('ask')).toMatchObject({ paused: true, spent: true })
+    await tick(resident, reset + 30_000)
+    expect(calls).toHaveLength(2)
+  })
+
+  it("«Run now» of a spent `once` at a limit retries; the owner's pause holds it, resuming lets it go", async () => {
+    once('again')
+    const resident = mkResident()
+    await tick(resident)
+    expect(store.get('again')).toMatchObject({ spent: true })
+    clock = new Date(clock.getTime() + HOUR)
+    const reset = clock.getTime() + HOUR
+    script = limited(reset)
+    await resident.runNowManual('again')
+    await resident.drain()
+    resident.pause('again')
+    script = successScript('sess-ok')
+    await tick(resident, reset)
+    expect(calls).toHaveLength(2)
+    expect(store.waitingRuns('again')).toHaveLength(1)
+    resident.resume('again')
+    await tick(resident, reset + 30_000)
+    expect(calls).toHaveLength(3)
+    expect(store.get('again')).toMatchObject({ paused: true, spent: true })
+    // resuming a spent one never repeats its slot
+    resident.resume('again')
+    await tick(resident, reset + 60_000)
+    expect(calls).toHaveLength(3)
+  })
+
+  it('a retry run before the slot leaves the slot its own', async () => {
+    const at = clock.getTime() + 5 * HOUR
+    once('early', { trigger: { kind: 'once', at: iso(at) }, nextRunAt: iso(at) })
+    const resident = mkResident()
+    const reset = clock.getTime() + HOUR
+    script = limited(reset)
+    await resident.runNowManual('early')
+    await resident.drain()
+    script = successScript('sess-ok')
+    await tick(resident, reset)
+    expect(store.get('early')).toMatchObject({ paused: false, nextRunAt: iso(at) })
+    await tick(resident, at)
+    expect(calls).toHaveLength(3)
+    expect(store.get('early')!.spent).toBe(true)
+  })
+
+  it("a restart long after its moment goes on from the slot's run; only a slot with no run is missed", async () => {
+    const t = clock.getTime()
+    const row = (id: string, over: object) => store.appendRun(id, { id: `${id}-1`, automationId: id, at: iso(t), status: 'ok', ...over })
+    once('waits', { nextRunAt: iso(t + 8 * HOUR) })
+    row('waits', { status: 'waiting_reset', resetsAt: iso(t + 8 * HOUR), retryAt: iso(t + 8 * HOUR) })
+    once('cut')
+    row('cut', { status: 'running' })
+    once('held')
+    row('held', { status: 'skipped', reason: 'daily budget reached (24/day)' })
+    once('ended')
+    row('ended', { status: 'failed', error: 'timeout' })
+    once('never')
+    clock = new Date(t + 9 * HOUR)
+    const resident = mkResident()
+    resident.start()
+    expect(store.latestRun('never')).toMatchObject({ status: 'skipped', slotLost: true })
+    expect(store.get('never')).toMatchObject({ spent: true, lastRun: { status: 'skipped' } })
+    expect(store.get('ended')).toMatchObject({ spent: true })
+    expect(statuses('ended')).toEqual(['failed'])
+    await tick(resident)
+    expect(calls).toHaveLength(3)
+    for (const id of ['waits', 'cut', 'held']) {
+      expect(store.latestRun(id)!.status).toBe('ok')
+      expect(store.get(id)!.spent).toBe(true)
+    }
+  })
+
+  it('cut by restarts over and over: the slot is lost and said, never relaunched', async () => {
+    once('loop')
+    for (const n of [1, 2, 3])
+      store.appendRun('loop', { id: `c${n}`, automationId: 'loop', at: iso(clock.getTime()), status: 'failed', error: 'interrupted by a server restart' })
+    const resident = mkResident()
+    resident.start()
+    expect(store.latestRun('loop')).toMatchObject({ slotLost: true })
+    await tick(resident)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('a skip leaves it due — each cause said once, whatever the ticks — and it runs when the cause clears', async () => {
+    const sessionsDir = join(base, 'claude-sessions-once')
+    mkdirSync(sessionsDir, { recursive: true })
+    writeFileSync(join(sessionsDir, 'x.json'), JSON.stringify({ pid: 4242, sessionId: 'sess-t' }))
+    let alive = true
+    let fence = false
+    once('own', { origin: 'self' })
+    once('budget', { maxRunsPerDay: 0 })
+    once('terminal', { thread: { mode: 'keep', sessionId: 'sess-t' } })
+    const resident = mkResident({ claudeSessionsDir: sessionsDir, isPidAlive: () => alive, heartbeat: { fenceOn: () => fence } as never })
+    for (const n of [0, 1, 2]) await tick(resident, clock.getTime() + n * 30_000)
+    for (const id of ['own', 'budget', 'terminal']) {
+      expect(statuses(id)).toEqual(['skipped'])
+      expect(store.get(id)).toMatchObject({ paused: false })
+    }
+    expect(calls).toHaveLength(0)
+    alive = false
+    fence = true
+    store.update('budget', { maxRunsPerDay: 1 })
+    await tick(resident, clock.getTime() + 30_000)
+    for (const id of ['own', 'budget', 'terminal']) {
+      expect(statuses(id)).toEqual(['ok', 'skipped'])
+      expect(store.get(id)!.spent).toBe(true)
+    }
+  })
+
+  it("the owner's Skip ends the slot; a failed run ends it too, for Needs you to say", async () => {
+    once('no', { approval: true })
+    once('bad')
+    script = failing
+    const resident = mkResident()
+    await tick(resident)
+    resident.skipRun(store.latestRun('no')!.id)
+    expect(store.get('no')).toMatchObject({ spent: true, lastRun: { status: 'skipped' } })
+    expect(store.latestRun('no')!.slotLost).toBeUndefined()
+    expect(store.get('bad')).toMatchObject({ spent: true, lastRun: { status: 'failed' } })
+    await tick(resident, clock.getTime() + 30_000)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('two webhook payloads at a limit: each is retried with its own, one after the other', async () => {
+    store.create(mkAutomation({ id: 'hook', trigger: { kind: 'webhook', secret: 's' }, keepAlive: true }))
+    const resident = mkResident()
+    const reset = clock.getTime() + HOUR
+    script = limited(reset)
+    for (const order of ['first', 'second']) {
+      resident.fireWebhook('hook', 's', { order })
+      await resident.drain()
+    }
+    expect(store.waitingRuns('hook')).toHaveLength(2)
+    script = successScript('sess-ok')
+    await tick(resident, reset)
+    await tick(resident, reset + 30_000)
+    await tick(resident, reset + 60_000)
+    expect(calls).toHaveLength(4)
+    expect(calls[2]!.prompt).toContain('first')
+    expect(calls[3]!.prompt).toContain('second')
+    expect(store.waitingRuns('hook')).toEqual([])
+    // the same answer from the file as from memory
+    const cold = new AutomationsStore(dataDir)
+    cold.load()
+    expect(cold.waitingRuns('hook')).toEqual([])
+  })
+
+  it('a retry cut by a restart: the payload waits again and is retried', async () => {
+    store.create(mkAutomation({ id: 'cuthook', trigger: { kind: 'webhook', secret: 's' }, keepAlive: true }))
+    const t = clock.getTime()
+    store.appendRun('cuthook', {
+      id: 'w',
+      automationId: 'cuthook',
+      at: iso(t),
+      status: 'waiting_reset',
+      resetsAt: iso(t),
+      promptOverride: 'order 42',
+      retriedBy: 'cut',
+    })
+    store.appendRun('cuthook', { id: 'cut', automationId: 'cuthook', at: iso(t), status: 'running' })
+    const resident = mkResident()
+    resident.start()
+    await tick(resident)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.prompt).toContain('order 42')
+    expect(store.waitingRuns('cuthook')).toEqual([])
+  })
+
+  it('«Run now» of the plain prompt takes up the run that waited to do the same', async () => {
+    store.create(mkAutomation({ id: 'cr', trigger: { kind: 'cron', expr: '0 9 * * *' }, nextRunAt: iso(clock.getTime()), keepAlive: true }))
+    const resident = mkResident()
+    const reset = clock.getTime() + HOUR
+    script = limited(reset)
+    await tick(resident)
+    script = successScript('sess-ok')
+    await resident.runNowManual('cr')
+    await resident.drain()
+    expect(store.waitingRuns('cr')).toEqual([])
+  })
+
+  it("what an older Silos left on disk: a parked `once` reads as spent and its waiting run is retried; an owner's pause stays one", async () => {
+    const t = clock.getTime()
+    const wait = (id: string) => store.appendRun(id, { id: `${id}-w`, automationId: id, at: iso(t), status: 'waiting_reset', resetsAt: iso(t + HOUR) })
+    once('approved', { approval: true, paused: true, nextRunAt: iso(t + HOUR) })
+    wait('approved')
+    once('byowner', { paused: true, nextRunAt: iso(t + HOUR) })
+    wait('byowner')
+    once('failed', { paused: true, nextRunAt: undefined })
+    store.appendRun('failed', { id: 'f1', automationId: 'failed', at: iso(t), status: 'failed', error: 'x' })
+    // superseded long ago: only the newest run of a webhook ever waited then
+    store.create(mkAutomation({ id: 'oldhook', trigger: { kind: 'webhook', secret: 's' } }))
+    wait('oldhook')
+    store.appendRun('oldhook', { id: 'later', automationId: 'oldhook', at: iso(t), status: 'ok' })
+    store = new AutomationsStore(dataDir)
+    store.load(t + 9 * HOUR)
+    expect(['approved', 'byowner', 'failed'].map((id) => store.get(id)!.spent)).toEqual([true, undefined, true])
+    clock = new Date(t + 9 * HOUR)
+    const resident = mkResident()
+    resident.start()
+    await tick(resident)
+    expect(calls).toHaveLength(1)
+    expect(store.latestRun('approved')!.status).toBe('ok')
+    expect(store.waitingRuns('byowner')).toHaveLength(1)
+  })
+
+  it("a pause written since stays the owner's across a restart", () => {
+    const t = clock.getTime()
+    once('kept', { approval: true, paused: true, nextRunAt: iso(t + HOUR) })
+    store.appendRun('kept', { id: 'k1', automationId: 'kept', at: iso(t), status: 'waiting_reset', resetsAt: iso(t + HOUR), retryAt: iso(t + HOUR) })
+    const cold = new AutomationsStore(dataDir)
+    cold.load(t + HOUR)
+    expect(cold.get('kept')!.spent).toBeUndefined()
   })
 })
 
@@ -1565,6 +2763,66 @@ describe('Resident — conversation trigger', () => {
     await index.refresh(folderKey, sessionId) // a rising edge
     await until(() => calls.length === 1) // the trigger DID fire a new run
     await until(() => store.listRuns('conv-keep2')[0]?.status === 'ok')
+  })
+
+  it("needs_you: a run's question fires with its chain, never the automation that led to it; the owner's later question there is an outside cause", async () => {
+    const folderKey = mungePath(agentFolder)
+    mkdirSync(join(root, folderKey), { recursive: true })
+    const ask = async (sessionId: string): Promise<void> => {
+      writeFileSync(
+        join(root, folderKey, `${sessionId}.jsonl`),
+        JSON.stringify({
+          type: 'assistant',
+          cwd: agentFolder,
+          timestamp: new Date().toISOString(),
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'tu1', name: 'AskUserQuestion', input: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] } }],
+          },
+        }) + '\n',
+      )
+      await index.refresh(folderKey, sessionId)
+    }
+    let asks = true
+    const asking = new ChatService({
+      registry,
+      native,
+      dataDir,
+      queryFn: (args) => {
+        const sid = `sess-ask-${calls.push(args)}`
+        return {
+          async *[Symbol.asyncIterator]() {
+            const [init, ...rest] = successScript(sid)
+            yield init!
+            if (asks) await ask(sid)
+            yield* rest
+          },
+          async interrupt() {
+            return undefined
+          },
+        }
+      },
+    })
+    store.create(mkAutomation({ id: 'a', trigger: { kind: 'webhook', secret: 's' } }))
+    store.create(mkAutomation({ id: 'n', trigger: { kind: 'conversation', when: 'needs_you', sourceAgentId: 'finance' } }))
+    const resident = mkResident({ chat: asking, now: () => new Date() })
+    resident.start()
+    resident.fireWebhook('a', 's', undefined)
+    await until(() => store.listRuns('n').length === 2)
+    await resident.drain()
+    expect(store.listRuns('n').map((r) => r.status)).toEqual(['skipped', 'ok'])
+    expect(store.listRuns('n')[1]!.chain).toEqual(['a'])
+
+    // the owner goes on with a conversation that was a run of `n`
+    asks = false
+    await resident.runNowManual('n')
+    await resident.drain()
+    const [, sid] = store.latestRun('n')!.sessionKey!.split('/')
+    await until(() => Date.now() > Date.parse(store.latestRun('n')!.endedAt!) + 50)
+    await ask(sid!)
+    await resident.drain()
+    expect(store.listRuns('n').map((r) => r.status)).toEqual(['ok', 'ok', 'skipped', 'ok'])
+    expect(store.latestRun('n')!.chain).toBeUndefined()
   })
 
   // a turn that dies in 'chat-error' (with no later 'chat-done' —

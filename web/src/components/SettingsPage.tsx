@@ -9,16 +9,16 @@
 //
 // The tabs group by what each thing IS (one house per thing,
 // edited where it is shown; a tab is never «the rest» or «configuration»):
-//   You           Access · Appearance · Notifications
-//   Fleet         Accounts & providers · Engines · Territory · Archived agents
-//   Library       Memories · Skills · Silos
-//   This install  Maintenance · About
-import { useEffect, useRef, useState } from 'react'
+//   Silos     Access · People · Accounts & providers · Projects · Silos ·
+//             Notifications · Appearance · Maintenance · About
+//   Console   Engines · Territory · Archived agents · Memories · Skills
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Moon, Sun } from 'lucide-react'
 import { useStore, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MIN, TERMINAL_FONT_MAX, type SettingsTab } from '../store'
 import { api } from '../lib/api'
 import { fetchAuthConfig, getGoogleIdentity, signOutEverywhere } from '../lib/auth'
 import { useDarkMode } from './Sidebar'
+import { SCROLL_ROW, useScrollRow } from './HeaderTabs'
 import { PageHeader } from './PageHeader'
 import { NotificationsTab } from './NotificationsTab'
 import { ProvidersTab } from './ProvidersTab'
@@ -26,62 +26,49 @@ import { SessionsMaintenance } from './settings/SessionsMaintenance'
 import { TrashedFiles } from './settings/TrashedFiles'
 import { EnginesTab } from './settings/Engines'
 import { MemoriesTab } from './settings/Memories'
-import { Page, QUIET_BTN, Section, SettingRow } from './settings/primitives'
+import { Page, QUIET_BTN, Section, SettingRow, SubnavContext, UpgradeSelect, type SubnavApi, type UpgradeMode } from './settings/primitives'
 import { MASTER_ID } from '../lib/constants'
 import { SkillsCatalogTab } from './SkillsInventory'
 import { settingsSection } from '../lib/routes'
+import { CONSOLE_SETTINGS, consoleOff } from '../lib/rail'
 import { descriptorIn, useHarnessDescriptors } from '../lib/harnesses'
 import { TerritorySection } from './settings/Territory'
+import { TrustedProxyRow } from './settings/TrustedProxy'
+import { PeopleTab } from './settings/People'
+import { ProjectsTab } from './settings/Projects'
 import { LookRows } from './settings/Look'
 import { SilosPage } from './silo/SilosPage'
-import type { AgentSummary, HarnessDescriptor } from '../lib/types'
+import type { AgentSummary, HarnessDescriptor, SilosUpdate } from '../lib/types'
 import { missionLine } from '../lib/mission'
 
-// the nav's groups say WHAT a section is about: you (the person at the
-// keyboard), the fleet (what the agents run on and may reach), the library
-// they share, and this install's own housekeeping.
+// the nav's groups say WHOSE a section is: the server's (who opens it, the
+// accounts and apps it holds, how it looks and is kept up), or the Console's —
+// what its agents run on, may reach and remember.
 const GROUPS: { label: string; tabs: { id: SettingsTab; label: string }[] }[] = [
   {
-    label: 'You',
+    label: 'Silos',
     tabs: [
       { id: 'access', label: 'Access' },
-      { id: 'appearance', label: 'Appearance' },
-      { id: 'notifications', label: 'Notifications' },
-    ],
-  },
-  {
-    label: 'Fleet',
-    tabs: [
+      { id: 'people', label: 'People' },
       { id: 'accounts', label: 'Accounts & providers' },
-      { id: 'engines', label: 'Engines' },
-      { id: 'territory', label: 'Territory' },
-      { id: 'archived', label: 'Archived agents' },
-    ],
-  },
-  // Silos: installing, retiring and the catalog are platform
-  // management; the silos in use are tiles on Home
-  {
-    label: 'Library',
-    tabs: [
-      { id: 'memories', label: 'Memories' },
-      { id: 'skills', label: 'Skills' },
+      { id: 'projects', label: 'Projects' },
       { id: 'silos', label: 'Silos' },
-    ],
-  },
-  // housekeeping — reached only from here, on purpose: it is
-  // not a product surface
-  {
-    label: 'This install',
-    tabs: [
-      { id: 'maintenance', label: 'Maintenance' },
+      { id: 'notifications', label: 'Notifications' },
+      { id: 'appearance', label: 'Appearance' },
       { id: 'about', label: 'About' },
     ],
   },
+  { label: 'Console', tabs: [...CONSOLE_SETTINGS] },
 ]
 
 // the catalog sections are two-pane (list + detail) and the ledger wants
 // the whole height; every other section is a single reading column.
 const FULL_BLEED: ReadonlySet<SettingsTab> = new Set<SettingsTab>(['memories', 'skills', 'maintenance'])
+
+// the sections made of several independent parts: one part on screen at a
+// time, the parts listed under the section in the spine (settings/primitives
+// — a part announces itself by its title). Every other section is one page.
+const WITH_PARTS: ReadonlySet<SettingsTab> = new Set<SettingsTab>(['engines'])
 
 function Identity({ letter, photo, name, email }: { letter: string; photo?: string | null; name: string; email?: string | null }) {
   return (
@@ -89,7 +76,9 @@ function Identity({ letter, photo, name, email }: { letter: string; photo?: stri
       {photo ? (
         <img src={photo} alt="" referrerPolicy="no-referrer" className="h-10 w-10 shrink-0 rounded-full" />
       ) : (
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-sm text-terracotta">{letter}</div>
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-sm text-terracotta-strong">
+          {letter}
+        </div>
       )}
       <div className="min-w-0">
         <p className="truncate text-sm text-ink">{name}</p>
@@ -133,7 +122,7 @@ function AccessTab() {
         description={
           google
             ? 'Visits from other machines sign in with Google; only the emails this server allows get in. On this machine Silos opens without it.'
-            : 'Silos opens on this machine. Google sign-in, for visits from elsewhere, is off — it turns on when the server is given a Silos ID (SILOS_ID_URL, in its environment or in server.env in its data folder).'
+            : 'Silos opens on this machine. Remote sign-in, for visits from elsewhere, is off.'
         }
       >
         {identity ? (
@@ -165,6 +154,23 @@ function AccessTab() {
             hint={local ? 'On this machine — no sign-in needed.' : google ? 'Not signed in with Google.' : 'Opened with the server’s token.'}
           />
         )}
+        {google === false ? (
+          <div data-testid="remote-signin-steps" className="border-t border-line py-4 text-[13px] leading-relaxed text-ink-2">
+            <p className="font-medium text-ink">Turn on remote sign-in</p>
+            <ol className="mt-1 list-decimal pl-5">
+              <li>
+                Add these two lines to the file <code className="font-mono text-[12px]">server.env</code> in Silos’ data folder, with your own address:
+              </li>
+            </ol>
+            <pre className="my-2 ml-5 overflow-x-auto rounded-lg border border-line bg-panel px-3 py-2 font-mono text-[11.5px] text-ink">
+              {'SILOS_ID_URL=https://auth.silosplatform.com\nSILOS_OWNER_EMAIL=you@example.com'}
+            </pre>
+            <ol start={2} className="list-decimal pl-5">
+              <li>Restart Silos. You then sign in with Google from another machine, at the address this server is published on.</li>
+            </ol>
+          </div>
+        ) : null}
+        <TrustedProxyRow signIn={google === true} />
       </Section>
     </Page>
   )
@@ -229,7 +235,7 @@ function ConsoleColours({ descriptor }: { descriptor: HarnessDescriptor }) {
               : 'Light or dark with Silos, like the Claude console.'}{' '}
             An open console keeps its colours until you restart it (↻).
           </span>
-          {error ? <span className="block text-terracotta">{error}</span> : null}
+          {error ? <span className="block text-terracotta-strong">{error}</span> : null}
         </>
       }
     >
@@ -330,6 +336,7 @@ function ArchivedTab() {
   const loadOverview = useStore((s) => s.loadOverview)
   const agents = useStore((s) => s.agents)
   const [list, setList] = useState<AgentSummary[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   async function load(): Promise<void> {
     const all = await api.agents.list(true)
@@ -342,7 +349,13 @@ function ArchivedTab() {
   }, [agentsSignal])
 
   async function restore(id: string): Promise<void> {
-    await api.agents.unarchive(id)
+    setError(null)
+    try {
+      await api.agents.unarchive(id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      return
+    }
     await Promise.all([load(), loadOverview()])
   }
 
@@ -352,6 +365,11 @@ function ArchivedTab() {
         title={`Archived agents${list !== null && list.length > 0 ? ` (${list.length})` : ''}`}
         description="Out of the sidebar, conversations kept. Restore brings one back where it was."
       >
+        {error ? (
+          <p role="alert" className="text-xs text-terracotta-strong">
+            {error}
+          </p>
+        ) : null}
         {list === null ? (
           <p>Loading…</p>
         ) : list.length === 0 ? (
@@ -433,7 +451,10 @@ function MutedFolders() {
 function AboutTab() {
   // this install's version against the published one (server update-check.ts,
   // asked at most daily; latest null = unknown: offline, or checks are off)
-  const [update, setUpdate] = useState<{ installed: string; kind: string; latest: string | null; newer: boolean; how: string } | null>(null)
+  // and its upgrade switch (self-update.ts): auto only where Silos can take
+  // a release itself — elsewhere the switch leaves auto out and says how
+  const [update, setUpdate] = useState<SilosUpdate | null>(null)
+  const [switchError, setSwitchError] = useState<string | null>(null)
   useEffect(() => {
     void Promise.resolve(api.update?.())
       .then((u) => {
@@ -441,6 +462,18 @@ function AboutTab() {
       })
       .catch(() => {})
   }, [])
+  const sw = update?.switch
+  async function changeMode(mode: UpgradeMode): Promise<void> {
+    setSwitchError(null)
+    try {
+      const next = await api.setUpdateSwitch(mode)
+      setUpdate((u) => (u ? { ...u, switch: next } : u))
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  const words: Partial<Record<UpgradeMode, string>> = { manual: 'Home says when one is out', pinned: 'stays on this version' }
+  if (sw?.offers.includes('auto')) words.auto = 'Silos updates itself'
   return (
     <Page>
       <Section title="About">
@@ -455,6 +488,28 @@ function AboutTab() {
             />
           )
         ) : null}
+        {sw ? (
+          <SettingRow
+            label="New versions"
+            hint={
+              <>
+                {sw.mode === 'auto' ? (
+                  <span className="block">Silos installs a new release and restarts on it; a release that does not come up is put back and said on Home.</span>
+                ) : null}
+                {sw.autoRefusal ? <span className="block">Not automatic here: {sw.autoRefusal}.</span> : null}
+                {sw.last ? (
+                  <span className="block">
+                    Last automatic update: {sw.last.from} → {sw.last.to}
+                    {sw.last.ok ? '' : ' — it did not come up, still on ' + sw.last.from}.
+                  </span>
+                ) : null}
+                {switchError ? <span className="block text-terracotta-strong">{switchError}</span> : null}
+              </>
+            }
+          >
+            <UpgradeSelect label="Silos updates" testId="silos-upgrades" value={sw.mode} words={words} onChange={(m) => void changeMode(m)} />
+          </SettingRow>
+        ) : null}
       </Section>
     </Page>
   )
@@ -467,9 +522,47 @@ export function SettingsPage() {
   // copy — a copy kept the previous section when the footer ⚙ / ⌘K
   // «Settings» navigated to a bare /settings.
   const tab: SettingsTab = settingsSection(page?.kind === 'settings' ? page.tab : undefined)
+  // the Console's sections are there only while it is on
+  const off = consoleOff(useStore((s) => s.silos))
+  const groups = off ? GROUPS.filter((g) => g.label !== 'Console') : GROUPS
   // every section has its URL (/settings/<tab>): a click
   // NAVIGATES, so the address bar, ⌘K, reload and back/forward all agree.
   const openTab = (t: SettingsTab): void => changePage({ kind: 'settings', tab: t })
+
+  // The open section's parts: announced by the parts themselves (title →
+  // id), ordered as they stand in the pane (a part that arrives late — an
+  // engine read from the server — takes its place, not the end of the list).
+  const hasParts = WITH_PARTS.has(tab)
+  const pane = useRef<HTMLDivElement>(null)
+  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map())
+  const [order, setOrder] = useState<readonly string[]>([])
+  // no reset when the section changes: a part takes itself back when it
+  // unmounts, and a reset here would run after the new parts announced themselves
+  const register = useCallback((id: string, title: string): (() => void) => {
+    setTitles((m) => (m.get(id) === title ? m : new Map(m).set(id, title)))
+    return () =>
+      setTitles((m) => {
+        if (!m.has(id)) return m
+        const n = new Map(m)
+        n.delete(id)
+        return n
+      })
+  }, [])
+  useLayoutEffect(() => {
+    if (!hasParts) return
+    const ids = [...(pane.current?.querySelectorAll<HTMLElement>('[data-subsection]') ?? [])]
+      .map((e) => e.dataset.subsection!)
+      .filter((id, i, all) => titles.has(id) && all.indexOf(id) === i)
+    setOrder((prev) => (prev.length === ids.length && prev.every((x, i) => x === ids[i]) ? prev : ids))
+  }, [hasParts, titles])
+  const wanted = page?.kind === 'settings' ? page.section : undefined
+  // the address's part when it exists, else the first: a section's bare
+  // address (every door elsewhere) opens on its first part
+  const activePart = !hasParts ? null : wanted !== undefined && order.includes(wanted) ? wanted : (order[0] ?? null)
+  const subnav = useMemo<SubnavApi | null>(() => (hasParts ? { active: activePart, register } : null), [hasParts, activePart, register])
+  const openPart = (id: string): void => changePage({ kind: 'settings', tab, section: id })
+  const parts = hasParts && order.length > 1 ? order.map((id) => ({ id, title: titles.get(id) ?? id })) : []
+  const partsRow = useScrollRow<HTMLElement>('[aria-current="true"]', [activePart, parts.length])
 
   // Every per-provider model list (ui.models 'provider-model' — today
   // OpenCode's) is refreshed when Settings opens: `opencode
@@ -488,15 +581,8 @@ export function SettingsPage() {
   }, [descriptors])
 
   const fullBleed = FULL_BLEED.has(tab)
-  // a phone's row scrolls sideways: the open section is always in view
-  const spine = useRef<HTMLElement>(null)
-  useEffect(() => {
-    const nav = spine.current
-    const el = nav?.querySelector<HTMLElement>('[aria-current="true"]')
-    if (!nav || !el || nav.scrollWidth <= nav.clientWidth) return
-    const left = el.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft
-    nav.scrollLeft = Math.max(0, left - 20)
-  }, [tab])
+  // a phone's row of pills: the open one in view, a cut one fading out
+  const spine = useScrollRow<HTMLElement>('[aria-current="true"]', [tab])
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
@@ -506,73 +592,122 @@ export function SettingsPage() {
       <PageHeader
         testId="settings-header"
         title="Settings"
-        facts={<span className="min-w-0 truncate">This Silos — you, the fleet’s accounts and engines, the library, housekeeping</span>}
+        facts={
+          <span className="min-w-0 max-md:whitespace-normal md:truncate">
+            {off ? 'What belongs to this machine' : 'What belongs to this machine, and what belongs to the Console'}
+          </span>
+        }
       />
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* the spine: grouped sections. Phones get the same buttons as one
-            scrolling row (eyebrows hidden); from md up, a column with the
-            group eyebrows and the Sidebar's terracotta left accent on the
+            scrolling row (group names hidden); from md up, a column with the
+            group names and the Sidebar's terracotta left accent on the
             open section. */}
-        <nav
-          ref={spine}
-          aria-label="Settings sections"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-3 py-2 md:w-48 md:flex-col md:gap-0 md:overflow-y-auto md:border-b-0 md:border-r md:px-2 md:py-3 lg:w-56"
-        >
-          {GROUPS.map((g) => (
-            <div key={g.label} className="flex shrink-0 gap-1 md:block md:pb-3">
-              <div className="hidden px-3 pb-1 pt-1 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-2 md:block">{g.label}</div>
-              {g.tabs.map((t) => {
-                const current = tab === t.id
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    aria-current={current ? 'true' : undefined}
-                    onClick={() => openTab(t.id)}
-                    className={`relative shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-left text-[13px] transition-colors duration-150 md:flex md:w-full md:rounded-md md:py-[5px] ${
-                      current
-                        ? 'bg-panel font-medium text-ink md:bg-transparent md:before:absolute md:before:bottom-1 md:before:left-0 md:before:top-1 md:before:w-0.5 md:before:rounded-full md:before:bg-terracotta'
-                        : 'text-ink-2 hover:text-ink md:hover:bg-canvas/60'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                )
-              })}
-            </div>
-          ))}
-        </nav>
-        <div className={`relative min-h-0 flex-1 ${fullBleed ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}>
-          {tab === 'access' ? <AccessTab /> : null}
-          {tab === 'appearance' ? <AppearanceTab /> : null}
-          {tab === 'notifications' ? <NotificationsTab /> : null}
-          {tab === 'accounts' ? (
-            <Page>
-              <ProvidersTab />
-            </Page>
-          ) : null}
-          {tab === 'engines' ? <EnginesTab /> : null}
-          {tab === 'territory' ? (
-            <Page>
-              <TerritorySection />
-            </Page>
-          ) : null}
-          {tab === 'archived' ? <ArchivedTab /> : null}
-          {tab === 'memories' ? <MemoriesTab /> : null}
-          {tab === 'skills' ? <SkillsCatalogTab /> : null}
-          {tab === 'silos' ? <SilosPage /> : null}
-          {tab === 'maintenance' ? (
-            <SessionsMaintenance
-              aside={
-                <>
-                  <MutedFolders />
-                  <TrashedFiles />
-                </>
-              }
-            />
-          ) : null}
-          {tab === 'about' ? <AboutTab /> : null}
+        <div className="shrink-0 border-b border-line px-3 py-2 md:w-48 md:overflow-y-auto md:border-b-0 md:border-r md:px-2 md:py-3 lg:w-56">
+          <nav {...spine} aria-label="Settings sections" className={`flex gap-1 md:flex-col md:gap-0 ${SCROLL_ROW}`}>
+            {groups.map((g) => (
+              <div key={g.label} className="flex shrink-0 gap-1 md:block md:pb-3">
+                <div className="hidden px-3 pb-1 pt-1 font-display text-[15px] text-ink md:block">{g.label}</div>
+                {g.tabs
+                  .map((t) => {
+                    const current = tab === t.id
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        aria-current={current ? 'true' : undefined}
+                        onClick={() => openTab(t.id)}
+                        className={`relative shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-left text-[13px] transition-colors duration-150 md:flex md:w-full md:rounded-md md:py-[5px] ${
+                          current
+                            ? 'bg-panel font-medium text-ink md:bg-transparent md:before:absolute md:before:bottom-1 md:before:left-0 md:before:top-1 md:before:w-0.5 md:before:rounded-full md:before:bg-terracotta'
+                            : 'text-ink-2 hover:text-ink md:hover:bg-canvas/60'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    )
+                  })
+                  .flatMap((button, i) => {
+                    // the open section's parts, nested under it (a column only:
+                    // a phone gets them as their own row, below)
+                    const t = g.tabs[i]!
+                    if (tab !== t.id || parts.length === 0) return [button]
+                    return [
+                      button,
+                      <div key={`${t.id}-parts`} data-testid="settings-parts" className="hidden pb-1 md:block">
+                        {parts.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            aria-current={activePart === p.id ? 'true' : undefined}
+                            onClick={() => openPart(p.id)}
+                            className={`flex w-full rounded-md py-[3px] pl-6 pr-3 text-left text-[12.5px] leading-snug transition-colors duration-150 ${activePart === p.id ? 'font-medium text-ink' : 'text-ink-2 hover:bg-canvas/60 hover:text-ink'}`}
+                          >
+                            {p.title}
+                          </button>
+                        ))}
+                      </div>,
+                    ]
+                  })}
+              </div>
+            ))}
+          </nav>
         </div>
+        <SubnavContext.Provider value={subnav}>
+          <div ref={pane} className={`relative min-h-0 flex-1 ${fullBleed ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}>
+            {/* a phone: the open section's parts as their own row, over the part */}
+            {parts.length > 0 ? (
+              <nav
+                {...partsRow}
+                aria-label="Parts of this section"
+                className={`sticky top-0 z-10 flex gap-1 border-b border-line bg-canvas px-3 py-2 md:hidden ${SCROLL_ROW}`}
+              >
+                {parts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-current={activePart === p.id ? 'true' : undefined}
+                    onClick={() => openPart(p.id)}
+                    className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[12.5px] transition-colors duration-150 ${activePart === p.id ? 'bg-panel font-medium text-ink' : 'text-ink-2 hover:text-ink'}`}
+                  >
+                    {p.title}
+                  </button>
+                ))}
+              </nav>
+            ) : null}
+            {tab === 'access' ? <AccessTab /> : null}
+            {tab === 'people' ? <PeopleTab /> : null}
+            {tab === 'projects' ? <ProjectsTab /> : null}
+            {tab === 'appearance' ? <AppearanceTab /> : null}
+            {tab === 'notifications' ? <NotificationsTab /> : null}
+            {tab === 'accounts' ? (
+              <Page>
+                <ProvidersTab />
+              </Page>
+            ) : null}
+            {tab === 'engines' ? <EnginesTab /> : null}
+            {tab === 'territory' ? (
+              <Page>
+                <TerritorySection />
+              </Page>
+            ) : null}
+            {tab === 'archived' ? <ArchivedTab /> : null}
+            {tab === 'memories' ? <MemoriesTab /> : null}
+            {tab === 'skills' ? <SkillsCatalogTab /> : null}
+            {tab === 'silos' ? <SilosPage /> : null}
+            {tab === 'maintenance' ? (
+              <SessionsMaintenance
+                aside={
+                  <>
+                    <MutedFolders />
+                    <TrashedFiles />
+                  </>
+                }
+              />
+            ) : null}
+            {tab === 'about' ? <AboutTab /> : null}
+          </div>
+        </SubnavContext.Provider>
       </div>
     </div>
   )

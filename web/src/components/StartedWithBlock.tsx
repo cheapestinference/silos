@@ -259,7 +259,7 @@ export function StartedWithBlock({
     <section aria-label="Started with" className="border-b border-line px-3 py-2.5" data-testid="started-with">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="group/s flex w-full items-baseline gap-2 text-left">
         <ChevronRight size={11} aria-hidden="true" className={`shrink-0 self-center text-ink-3 transition-transform ${open ? 'rotate-90' : ''}`} />
-        <span className="text-[11.5px] text-ink-2 group-hover/s:text-terracotta">{weighs ? 'Context size' : 'Started with'}</span>
+        <span className="text-[11.5px] text-ink-2 group-hover/s:text-terracotta-strong">{weighs ? 'Context size' : 'Started with'}</span>
         <span className="ml-auto font-mono text-[11px] tabular-nums text-ink">{fmt(total)} tokens</span>
         {weighs && window !== null
           ? (() => {
@@ -313,7 +313,7 @@ export function StartedWithBlock({
                     {p.label} didn’t start{held(p) ? <span className="text-ink-3"> · {offWords}</span> : null}
                   </span>
                   {canOpen(p) ? (
-                    <button type="button" onClick={() => toTools({ item: p.row! })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                    <button type="button" onClick={() => toTools({ item: p.row! })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                       {held(p) ? 'See it ›' : 'Turn off ›'}
                     </button>
                   ) : null}
@@ -326,7 +326,7 @@ export function StartedWithBlock({
                     <span className="text-ink-3"> · {offWords}</span>
                   </span>
                   {canOpen(p) ? (
-                    <button type="button" onClick={() => toTools({ item: p.row! })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                    <button type="button" onClick={() => toTools({ item: p.row! })} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                       See it ›
                     </button>
                   ) : null}
@@ -346,7 +346,7 @@ export function StartedWithBlock({
                     <button
                       type="button"
                       onClick={() => toTools(openSignIns.length === 1 && openSignIns[0]!.row ? { item: openSignIns[0]!.row } : { filter: 'sign-in' })}
-                      className="min-w-0 flex-1 truncate text-left hover:text-terracotta"
+                      className="min-w-0 flex-1 truncate text-left hover:text-terracotta-strong"
                     >
                       {signInWords(openSignIns)} ›
                     </button>
@@ -359,7 +359,7 @@ export function StartedWithBlock({
                 <li key={`cut-${p.label}`} className="flex items-baseline gap-2 text-[11.5px] text-ink">
                   <span className="min-w-0 flex-1 truncate">{p.label}: start output cut</span>
                   {p.ref ? (
-                    <button type="button" onClick={() => setReading(p)} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta">
+                    <button type="button" onClick={() => setReading(p)} className="shrink-0 text-[11px] text-ink-2 hover:text-terracotta-strong">
                       Show it
                     </button>
                   ) : null}
@@ -416,7 +416,7 @@ export function StartedWithBlock({
                         onClick={() => setReading(p)}
                         className="group/p flex w-full items-baseline gap-2 rounded px-1 py-0.5 pl-3.5 text-left enabled:hover:bg-panel disabled:cursor-default"
                       >
-                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink group-enabled/p:group-hover/p:text-terracotta">
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink group-enabled/p:group-hover/p:text-terracotta-strong">
                           {partLabel(p, ctx.folder)}
                           {p.loginBound && sw.accounts.length ? (
                             <span className="text-ink-3"> · only on {sw.accounts[sw.accounts.length - 1]!.email}</span>
@@ -434,7 +434,7 @@ export function StartedWithBlock({
                               <button
                                 type="button"
                                 onClick={() => useStore.getState().changePage({ kind: 'silo', id: x.id })}
-                                className="text-ink-2 underline-offset-2 hover:text-terracotta hover:underline"
+                                className="text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline"
                               >
                                 {x.name} ›
                               </button>
@@ -462,7 +462,7 @@ export function StartedWithBlock({
               data-testid="tools-now-door"
               className="group/t mt-2.5 flex w-full items-baseline gap-2 border-t border-line/60 pt-2 text-left"
             >
-              <span className="text-[11.5px] text-ink-2 group-hover/t:text-terracotta">
+              <span className="text-[11.5px] text-ink-2 group-hover/t:text-terracotta-strong">
                 {sw.now.mcp.length} MCP {sw.now.mcp.length === 1 ? 'server' : 'servers'} now
               </span>
               <ChevronRight size={11} aria-hidden="true" className="shrink-0 self-center text-ink-3 group-hover/t:text-terracotta" />

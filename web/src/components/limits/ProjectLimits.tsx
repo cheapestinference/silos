@@ -22,7 +22,7 @@ export function ProjectLimits({ folder }: { folder: string }) {
           {placeSummary(handle.read, at)}
         </span>
         {' · '}
-        <button type="button" data-testid="project-limits-open" onClick={() => setOpen(true)} className="text-ink-2 hover:text-terracotta">
+        <button type="button" data-testid="project-limits-open" onClick={() => setOpen(true)} className="text-ink-2 hover:text-terracotta-strong">
           change ›
         </button>
       </p>

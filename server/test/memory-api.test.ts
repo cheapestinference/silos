@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
@@ -169,7 +169,8 @@ describe('GET /api/memory/file', () => {
 describe('PUT /api/memory/file', () => {
   it('writes, makes a backup, and reflects it in the response', async () => {
     const target = join(folder, 'CLAUDE.md')
-    const res = await put('/api/memory/file', { path: target, content: '# updated\n' })
+    const { version } = (await get(`/api/memory/file?path=${encodeURIComponent(target)}`)).json()
+    const res = await put('/api/memory/file', { path: target, content: '# updated\n', version })
     expect(res.statusCode).toBe(200)
     const body = res.json()
     expect(body.ok).toBe(true)
@@ -179,10 +180,61 @@ describe('PUT /api/memory/file', () => {
     expect(read.json().content).toBe('# updated\n')
   })
 
+  it("a file that changed since it was read, or a save naming no version -> 409, the agent's text kept; its version overwrites", async () => {
+    const target = join(folder, 'CLAUDE.md')
+    const { version } = (await get(`/api/memory/file?path=${encodeURIComponent(target)}`)).json()
+    writeFileSync(target, '# agent\n')
+    const refused = await put('/api/memory/file', { path: target, content: '# mine\n', version })
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().code).toBe('file-changed')
+    expect((await put('/api/memory/file', { path: target, content: '# mine\n' })).statusCode).toBe(409)
+    expect((await put('/api/memory/file', { path: target, content: '# mine\n', version: null })).statusCode).toBe(409)
+    expect(readFileSync(target, 'utf8')).toBe('# agent\n')
+    expect((await put('/api/memory/file', { path: target, content: '# mine\n', version: refused.json().version })).statusCode).toBe(200)
+    expect(readFileSync(target, 'utf8')).toBe('# mine\n')
+  })
+
+  it('a file removed since it was read -> 409 saying it is gone; a new file needs no version', async () => {
+    const target = join(folder, 'CLAUDE.md')
+    const { version } = (await get(`/api/memory/file?path=${encodeURIComponent(target)}`)).json()
+    rmSync(target)
+    const refused = await put('/api/memory/file', { path: target, content: 'x', version })
+    expect([refused.statusCode, refused.json().version]).toEqual([409, null])
+    expect(existsSync(target)).toBe(false)
+    expect((await put('/api/memory/file', { path: target, content: 'x' })).statusCode).toBe(200)
+  })
+
   it('a disallowed path -> 400, nothing gets written', async () => {
     const outside = join(base, 'other.md')
     const res = await put('/api/memory/file', { path: outside, content: 'x' })
     expect(res.statusCode).toBe(400)
+    expect(existsSync(outside)).toBe(false)
+  })
+
+  it('a new note: the server names its file from the title, never over another one', async () => {
+    const note = (title: unknown, dir: unknown = memDir) => put('/api/memory/file', { dir, title, content: '---\nname: x\n---\n\nbody\n' })
+    const files: string[] = []
+    for (const title of ['Stripe webhooks', 'Stripe: webhooks', 'Café à Paris', '財務', 'x'.repeat(80)]) {
+      const res = await note(title)
+      expect(res.statusCode, title).toBe(200)
+      expect(existsSync(res.json().path)).toBe(true)
+      files.push(res.json().path)
+    }
+    expect(files).toEqual(['stripe-webhooks', 'stripe-webhooks-2', 'cafe-a-paris', 'note', 'x'.repeat(60)].map((s) => join(memDir, `${s}.md`)))
+    expect(readFileSync(join(memDir, 'MEMORY.md'), 'utf8')).toContain('cafe-a-paris.md')
+  })
+
+  it('a note whose title is mostly symbols is refused on its title; one outside a memory folder is refused, nothing written', async () => {
+    const before = readdirSync(memDir)
+    for (const title of ['C++', '!!!', '  ', undefined]) {
+      const res = await put('/api/memory/file', { dir: memDir, title, content: 'x' })
+      expect([res.statusCode, res.json().field], String(title)).toEqual([400, 'title'])
+    }
+    expect((await put('/api/memory/file', { dir: memDir, title: 'C++', content: 'x' })).json().error).toContain('C++')
+    expect(readdirSync(memDir)).toEqual(before)
+    const outside = join(base, 'elsewhere')
+    expect((await put('/api/memory/file', { dir: outside, title: 'fine', content: 'x' })).statusCode).toBe(400)
+    expect((await put('/api/memory/file', { dir: 'rel', title: 'fine', content: 'x' })).statusCode).toBe(400)
     expect(existsSync(outside)).toBe(false)
   })
 
@@ -220,13 +272,13 @@ describe('memory rows and the write boundary, over the API', () => {
     expect(refused.statusCode).toBe(409)
     expect(refused.json().error).toContain('confirm')
     expect((await get(`/api/memory/file?path=${encodeURIComponent(global)}`)).json().content).toBe('# global\n')
-    expect((await put('/api/memory/file', { path: global, content: '# mine\n', confirmed: true })).statusCode).toBe(200)
+    const { version } = (await get(`/api/memory/file?path=${encodeURIComponent(global)}`)).json()
+    expect((await put('/api/memory/file', { path: global, content: '# mine\n', confirmed: true, version })).statusCode).toBe(200)
     expect((await get(`/api/memory/file?path=${encodeURIComponent(global)}`)).json().content).toBe('# mine\n')
   })
 
   it('a read-only row: 409 saying why; an unknown folder: 400; a name the server does not list: 400', async () => {
     writeFileSync(join(base, 'secret.md'), 's')
-    const { rmSync, symlinkSync } = await import('node:fs')
     rmSync(join(folder, 'CLAUDE.md'))
     symlinkSync(join(base, 'secret.md'), join(folder, 'CLAUDE.md'))
     const ro = await put('/api/memory/file', { path: join(folder, 'CLAUDE.md'), content: 'x', folder })

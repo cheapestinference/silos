@@ -15,6 +15,7 @@ import {
   ExpandIcon,
   FilterIcon,
   MessageIcon,
+  NeedsYouIcon,
   NewIcon,
   PinIcon,
   PlatformSettingsIcon,
@@ -257,7 +258,7 @@ function AgentMenu({ agent, isMaster }: { agent: AgentView; isMaster: boolean })
                 role="menuitem"
                 type="button"
                 onClick={() => onClickArchive(close)}
-                className={`block w-full px-3 py-1.5 text-left text-xs hover:bg-canvas ${confirmArchive ? 'text-terracotta' : 'text-ink'}`}
+                className={`block w-full px-3 py-1.5 text-left text-xs hover:bg-canvas ${confirmArchive ? 'text-terracotta-strong' : 'text-ink'}`}
               >
                 {confirmArchive ? 'sure? archive' : 'Archive'}
               </button>
@@ -473,7 +474,7 @@ function DeleteWithProcesses({
         aria-busy={pending !== null || undefined}
         disabled={pending !== null}
         onClick={onDelete}
-        className="mt-2 rounded-md border border-terracotta/50 px-2 py-0.5 text-xs text-terracotta hover:border-terracotta hover:bg-terracotta-soft disabled:cursor-default disabled:border-terracotta/30 disabled:bg-terracotta-soft disabled:hover:border-terracotta/30"
+        className="mt-2 rounded-md border border-terracotta/50 px-2 py-0.5 text-xs text-terracotta-strong hover:border-terracotta hover:bg-terracotta-soft disabled:cursor-default disabled:border-terracotta/30 disabled:bg-terracotta-soft disabled:hover:border-terracotta/30"
       >
         {pending !== null ? <span className="motion-safe:animate-pulse">{pending}</span> : alsoStop && stoppable.length > 0 ? 'Delete and stop' : 'Delete'}
       </button>
@@ -495,7 +496,8 @@ export function SessionRow({
   session: SessionView
   active: boolean
   nowTick: number
-  onOpen: () => void
+  /** `keyboard`: opened with Enter or Space on its title, not a pointer */
+  onOpen: (keyboard: boolean) => void
   // one extra indent level, same actions (rename/trash intact).
   indent?: boolean
   // the name of the automation that keeps this conversation (thread.mode
@@ -696,8 +698,9 @@ export function SessionRow({
         // click that bubbles here, so there's exactly one handler. The
         // parts that must NOT open it stop the event themselves: the ⋯
         // menu (RowMenu), the chain affix, and the rename input (guarded).
-        onClick={() => {
-          if (!renaming) onOpen()
+        onClick={(e) => {
+          // a key's click carries no press count (detail 0)
+          if (!renaming) onOpen(e.detail === 0)
         }}
         className={`group -ml-px flex cursor-pointer items-center gap-1 border-l-2 py-[3px] ${indent ? 'pl-5' : 'pl-3'} pr-2 transition-colors duration-[120ms] ${
           active ? 'border-terracotta' : 'border-transparent hover:bg-canvas/40'
@@ -874,7 +877,7 @@ export function SessionRow({
                     e.stopPropagation()
                     onClickDelete(close)
                   }}
-                  className={`block w-full px-3 py-1.5 text-left text-xs hover:bg-canvas disabled:cursor-default disabled:hover:bg-transparent ${confirmDelete ? 'text-terracotta' : 'text-ink'}`}
+                  className={`block w-full px-3 py-1.5 text-left text-xs hover:bg-canvas disabled:cursor-default disabled:hover:bg-transparent ${confirmDelete ? 'text-terracotta-strong' : 'text-ink'}`}
                 >
                   {pendingWords !== null ? <span className="motion-safe:animate-pulse">{pendingWords}</span> : confirmDelete ? 'sure? delete' : 'Delete'}
                 </button>
@@ -1105,9 +1108,9 @@ function ExpandedSessions({
   // below), so closing here hides nothing there.
   // a row follows its thread to wherever the conversation is now
   // (store.openSession).
-  function openThread(folder: string, id: string): void {
+  function openThread(folder: string, id: string, keyboard = false): void {
     setOpenInRail(false)
-    void openSession(folder, id)
+    void openSession(folder, id, keyboard ? { focus: true } : undefined)
   }
 
   // a base class (always) + the md:hidden/lg:block pair ONLY when closed
@@ -1209,7 +1212,7 @@ function ExpandedSessions({
               session={c.head}
               active={selected !== null && [c.head, ...c.earlier].some((s) => s.folder === selected.folder && s.id === selected.id)}
               nowTick={nowTick}
-              onOpen={() => openThread(c.head.folder, c.head.id)}
+              onOpen={(keyboard) => openThread(c.head.folder, c.head.id, keyboard)}
               drag={chainDragFor(c.head)}
               onRelease={fixed.has(c) ? () => releaseConversation(agent.id, c) : undefined}
               keptBy={keptBy.get(c.head.id)}
@@ -1507,7 +1510,7 @@ function ProjectsBag({
                 onClick={() => onRemove(key)}
                 onDragStart={onDragStartFromBag(key)}
                 onDragEnd={onDragEnd}
-                className={`cursor-pointer rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta ${dragging === key ? 'opacity-40' : ''}`}
+                className={`cursor-pointer rounded-full border border-line px-2 py-0.5 text-[11px] text-ink-2 hover:border-terracotta hover:text-terracotta-strong ${dragging === key ? 'opacity-40' : ''}`}
               >
                 {name}
               </button>
@@ -1674,7 +1677,7 @@ function AccountFooter({ onSettings }: { onSettings: () => void }) {
         {google?.photo ? (
           <img src={google.photo} alt="" referrerPolicy="no-referrer" className="h-6 w-6 shrink-0 rounded-full" />
         ) : initial ? (
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-[11px] text-terracotta">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-terracotta-soft font-display text-[11px] text-terracotta-strong">
             {initial}
           </span>
         ) : null}
@@ -1688,7 +1691,7 @@ function AccountFooter({ onSettings }: { onSettings: () => void }) {
           ) : (
             <>
               {account.email ?? 'Signed in'}
-              {account.plan ? <span className="text-ink-2/70"> · {account.plan}</span> : null}
+              {account.plan ? <span className="text-ink-3"> · {account.plan}</span> : null}
             </>
           )}
         </span>
@@ -1797,6 +1800,18 @@ function MenuGlobal() {
   const autoSignal = automationsSignal(automations, automationsPending).state
   const items = [
     {
+      // the Console's start page (/console): the pulse and Needs you. First,
+      // and the one door that says its name — it is where the Console begins
+      id: 'needs-you' as const,
+      Icon: NeedsYouIcon,
+      active: page?.kind === 'console',
+      badge: 0,
+      signal: null as AutomationsState,
+      ariaLabel: 'Needs you',
+      named: true,
+      onClick: () => changePage({ kind: 'console' }),
+    },
+    {
       // Tasks, ONLY on the narrow icon column (md): the «Conversations |
       // Tasks» switch has no room for its words there, so its door takes
       // this shape — an icon that opens the page. At full width it is not
@@ -1862,11 +1877,12 @@ function MenuGlobal() {
           aria-current={active ? 'true' : undefined}
           onClick={onClick}
           data-testid={`rail-${id}`}
-          className={`relative ${'narrowOnly' in rest ? 'hidden md:max-lg:flex' : 'flex'} h-8 w-8 items-center justify-center rounded-md transition-colors ${
-            active ? 'bg-terracotta-soft text-terracotta' : 'text-ink-2 hover:bg-canvas/60 hover:text-ink'
+          className={`relative ${'narrowOnly' in rest ? 'hidden md:max-lg:flex' : 'flex'} h-8 items-center justify-center rounded-md transition-colors ${'named' in rest ? 'gap-1.5 px-2 text-[13px] md:max-lg:w-8 md:max-lg:px-0 mr-auto md:max-lg:mr-0' : 'w-8'} ${
+            active ? 'bg-terracotta-soft text-terracotta-strong' : 'text-ink-2 hover:bg-canvas/60 hover:text-ink'
           }`}
         >
           <Icon size={15} />
+          {'named' in rest ? <span className="md:max-lg:hidden">Needs you</span> : null}
           {/* the two-state dot (SessionDot's vocabulary) on a global door:
               solid when one needs the owner, blinking while one runs. */}
           {signal ? (
@@ -1880,7 +1896,7 @@ function MenuGlobal() {
           {badge > 0 ? (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-terracotta px-1 text-[9px] font-medium leading-none text-on-terracotta"
+              className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-terracotta-strong px-1 text-[9px] font-medium leading-none text-on-terracotta"
             >
               {badge > 9 ? '9+' : badge}
             </span>
@@ -1891,6 +1907,8 @@ function MenuGlobal() {
   )
 }
 
+// the Console's column, beside the apps rail (AppRail.tsx) on every page but
+// Home and an app's frame (lib/rail.ts hasSidebar)
 export function Sidebar() {
   const agents = useStore((s) => s.agents)
   // nothing in the install yet: the list's door (the same rule as Welcome)

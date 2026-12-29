@@ -181,7 +181,7 @@ export function ConductUnits({
                 <div key={p.point}>
                   <p className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 text-[12px] text-ink-2">
                     <span>{p.says.charAt(0).toUpperCase() + p.says.slice(1)}</span>
-                    <span className={p.chars > p.cap ? 'text-terracotta' : 'text-ink-3'}>
+                    <span className={p.chars > p.cap ? 'text-terracotta-strong' : 'text-ink-3'}>
                       {p.chars} of {p.cap} characters{showBefore && p.before != null && p.before !== p.text ? `, was ${p.before.length}` : ''}
                     </span>
                   </p>
@@ -235,7 +235,7 @@ export function ConductUnits({
                 type="button"
                 disabled={busy}
                 onClick={() => (u.first ? onFirst(u.others[0]!.silo, u.slot) : onFirst(null, u.slot))}
-                className="mt-2.5 text-[12.5px] text-ink-2 underline-offset-2 hover:text-terracotta hover:underline disabled:opacity-50"
+                className="mt-2.5 text-[12.5px] text-ink-2 underline-offset-2 hover:text-terracotta-strong hover:underline disabled:opacity-50"
                 data-testid="silo-conduct-switch"
               >
                 {u.first ? `Use ${u.others[0]!.name}’s instead` : 'Use these instead'}

@@ -12,13 +12,30 @@
 //   - an inline-view cap (~2 MB for text/markdown → download only beyond that),
 //   - NEVER dumping a file's bytes to logs (the caller streams, never logs),
 //   - writes with the SAME discipline as memory-service: backup BEFORE
-//     overwriting (never overwrites an existing backup) + atomic
-//     tmp+rename, so the original is never left half-written. Writing is
+//     overwriting (never overwrites an existing backup) + atomic replace
+//     (replace-file.ts: permissions kept, never half-written), refused when
+//     the file changed since it was opened (file-version.ts). Writing is
 //     limited to text/markdown: that's anti-corruption hygiene (a text PUT
 //     over a PDF would destroy it), not an access barrier.
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, copyFileSync, realpathSync } from 'node:fs'
-import { createHash, randomBytes } from 'node:crypto'
+import {
+  closeSync,
+  constants,
+  createReadStream,
+  existsSync,
+  fstatSync,
+  openSync,
+  readSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  copyFileSync,
+  realpathSync,
+} from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { assertUnchanged, versionOf, type BaseVersion } from './file-version.js'
+import { replaceFile } from './replace-file.js'
 
 // Inline-view cap for text/markdown (RENDERED/EDITED in the browser): above
 // this, the viewer offers download only. Images and PDFs are always served
@@ -65,10 +82,9 @@ const IMAGE_MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 }
 
-// Recognized text/code extensions — a highlighted view (read-only, except
-// markdown which is also editable). A pragmatic, non-exhaustive list:
-// whatever doesn't fall here or in image/pdf/markdown is treated as binary
-// (download only).
+// Recognized text/code extensions — a highlighted view, editable. Not
+// exhaustive, and it need not be: a name nothing here knows is decided by
+// what the file holds (looksText).
 const TEXT_EXT = new Set([
   '.txt',
   '.text',
@@ -144,24 +160,92 @@ const TEXT_EXT = new Set([
   '.gql',
   '.proto',
   '.dockerfile',
-  '.gitignore',
-  '.gitattributes',
-  '.editorconfig',
   '.vue',
   '.svelte',
   '.astro',
 ])
 
-// Extension → kind + mime. .svg falls under image (viewed as an image); it
-// is never declared as executable text for serving.
-export function classifyFile(rawExt: string): { kind: FileKind; mime: string } {
-  const ext = rawExt.toLowerCase()
+// Files known by their whole name: the ones with no extension (a dotfile has
+// none — extname('.env') is '').
+const TEXT_NAMES = new Set([
+  '.env',
+  '.gitignore',
+  '.gitattributes',
+  '.gitmodules',
+  '.editorconfig',
+  '.dockerignore',
+  '.npmrc',
+  '.nvmrc',
+  'makefile',
+  'dockerfile',
+  'license',
+  'readme',
+  'changelog',
+  'procfile',
+  'gemfile',
+  'rakefile',
+  'justfile',
+])
+
+const TEXT = { kind: 'text', mime: 'text/plain; charset=utf-8' } as const
+const BINARY = { kind: 'binary', mime: 'application/octet-stream' } as const
+
+// How much of an unknown file is read to tell text from binary.
+export const SNIFF_BYTES = 8 * 1024
+
+// Text = valid UTF-8 without NULs. `cut`: the bytes are only the start of
+// the file, so a character split at the end is no fault.
+function looksText(bytes: Buffer, cut: boolean): boolean {
+  if (bytes.includes(0)) return false
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: cut })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// File name → kind + mime, by its extension or its whole name; a name that
+// says nothing is decided by its bytes, read only then (null = unreadable,
+// or no bytes to ask: binary). .svg falls under image (viewed as an image);
+// it is never declared as executable text for serving.
+export function classifyFile(name: string, bytes: () => Buffer | { head: Buffer; cut: boolean } | null = () => null): { kind: FileKind; mime: string } {
+  const ext = extname(name).toLowerCase()
   if (MARKDOWN_EXT.has(ext)) return { kind: 'markdown', mime: 'text/plain; charset=utf-8' }
   if (ext === '.pdf') return { kind: 'pdf', mime: 'application/pdf' }
   if (IMAGE_MIME[ext]) return { kind: 'image', mime: IMAGE_MIME[ext]! }
-  if (TEXT_EXT.has(ext)) return { kind: 'text', mime: 'text/plain; charset=utf-8' }
-  return { kind: 'binary', mime: 'application/octet-stream' }
+  if (TEXT_EXT.has(ext) || (ext === '' && TEXT_NAMES.has(name.toLowerCase()))) return TEXT
+  const read = bytes()
+  if (read === null) return BINARY
+  const { head, cut } = Buffer.isBuffer(read) ? { head: read, cut: false } : read
+  return looksText(head, cut) ? TEXT : BINARY
 }
+
+// The first SNIFF_BYTES of a file on disk; null when it can't be read. The
+// bytes stay here: nothing keeps, answers or logs them.
+function headOf(path: string): { head: Buffer; cut: boolean } | null {
+  let fd: number
+  // non-blocking: a pipe swapped in at the name never hangs the server
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  } catch {
+    return null
+  }
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile()) return null
+    const buf = Buffer.alloc(SNIFF_BYTES)
+    const n = readSync(fd, buf, 0, SNIFF_BYTES, 0)
+    return { head: buf.subarray(0, n), cut: st.size > n }
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// The kind of a file on disk.
+export const fileKindAt = (path: string): { kind: FileKind; mime: string } => classifyFile(basename(path), () => headOf(path))
 
 // An entry in a directory listing for the explorer.
 export interface DirEntry {
@@ -232,12 +316,13 @@ export class FileService {
     return real
   }
 
-  // Metadata for the viewer to decide how to render (never reads the bytes).
+  // Metadata for the viewer to decide how to render (at most the first
+  // bytes are read, and only when the name does not say what the file is).
   meta(rawPath: string): FileMeta {
     const real = this.resolveFile(rawPath)
     const st = statSync(real)
     const ext = extname(real).toLowerCase()
-    const { kind, mime } = classifyFile(ext)
+    const { kind, mime } = fileKindAt(real)
     const isText = kind === 'markdown' || kind === 'text'
     const tooLarge = isText && st.size > INLINE_CAP
     return {
@@ -269,22 +354,28 @@ export class FileService {
   // tmp+rename. Text/markdown only (anti-corruption hygiene). The file
   // must already exist (the viewer opened it) — new files aren't created
   // through here.
-  write(rawPath: string, content: string): { backup: string | null } {
+  // `base`: the version the content was edited from (file-version.ts) — a
+  // file that moved since is refused with FileChangedError; absent = the
+  // caller does not edit what it read (the route always says).
+  write(rawPath: string, content: string, base?: BaseVersion): { backup: string | null; version: string } {
     if (typeof content !== 'string') throw new FileError('content required', 400)
     const real = this.resolveFile(rawPath)
-    const ext = extname(real).toLowerCase()
-    const { kind } = classifyFile(ext)
+    // here a name that says nothing is judged by ALL its bytes: text at the
+    // top and binary further down would not survive a text save
+    const { kind } = classifyFile(basename(real), () => (statSync(real).size > INLINE_CAP ? null : readFileSync(real)))
     if (kind !== 'markdown' && kind !== 'text') {
       throw new FileError('only text or markdown files can be saved', 400)
     }
     if (Buffer.byteLength(content, 'utf8') > INLINE_CAP) {
       throw new FileError('content exceeds the save cap', 413)
     }
+    const check = (): void => {
+      if (base !== undefined) assertUnchanged(real, base, content)
+    }
+    check()
     const backup = this.backupBeforeWrite(real)
-    const tmp = join(dirname(real), `.${basename(real)}.tmp-${randomBytes(4).toString('hex')}`)
-    writeFileSync(tmp, content, 'utf8')
-    renameSync(tmp, real) // atomic: the original is never left half-written
-    return { backup }
+    replaceFile(real, content, { beforeRename: check })
+    return { backup, version: versionOf(content) }
   }
 
   // Backup BEFORE overwriting — never overwrites an existing backup
@@ -304,6 +395,15 @@ export class FileService {
     }
     copyFileSync(real, dest)
     return dest
+  }
+
+  // What an editor opens: the text's bytes and the version of those very
+  // bytes. Same cap as openForServe's inline view.
+  readForEdit(rawPath: string): { meta: FileMeta; data: Buffer; version: string } {
+    const meta = this.meta(rawPath)
+    if (meta.tooLarge) throw new FileError('file too large for inline view — use download', 413)
+    const data = readFileSync(meta.path)
+    return { meta, data, version: versionOf(data) }
   }
 
   // Direct read into a string (tests/internal use only — the real path is

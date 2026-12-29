@@ -90,6 +90,27 @@ describe('cost line — plan-priced', () => {
     expect(screen.queryByText(/API price/)).not.toBeInTheDocument()
   })
 
+  it("shows what a plan's tokens would cost once the server priced them", () => {
+    useStore.setState({
+      detail: {
+        meta,
+        turns: [],
+        total: 0,
+        context: context({
+          totalUsd: 5.87,
+          unknownModels: false,
+          planPriced: true,
+          byModel: [
+            { model: 'silos-x/kimi-k3.1-pro', usd: 5.87, inputTokens: 400_000, outputTokens: 17_000, cacheReadTokens: 24_000_000, cacheCreationTokens: 0 },
+          ],
+        }),
+      },
+    })
+    render(<ContextColumn />)
+    expect(screen.getByText(/API price/)).toHaveTextContent('24.4M in · 17k out · ~$5.87 · API price')
+    expect(screen.queryByText(/plan-priced/)).not.toBeInTheDocument()
+  })
+
   it('the runs-on line names the OpenCode model and provider', () => {
     useStore.setState({
       detail: { meta, turns: [], total: 0, context: context({ totalUsd: 0, unknownModels: false, planPriced: true, byModel: [] }) },

@@ -2,17 +2,23 @@
 // is, a DOCUMENT the agent put in front of you, not one more tool chip. The
 // sheet carries the plan's markdown (folded past ~12 lines) and, as its
 // signature line, what happened to it: approved by you, still waiting on
-// you (answered in the console — the CLI's own dialog), or not approved
+// you (answered in the console — the CLI's own dialog — so the line is the
+// door to it, at every width), or not approved
 // (the CLI's answer quoted, never a guessed word: no rejection sample exists).
 // The column's PlanModeBlock jumps to the LAST sheet ([data-plan-block]).
 // Named «Plan mode · Claude's plan» wherever it shows: it is
 // Claude Code's proposal before acting, never a Silos plan (plans/).
 export const PLAN_MODE_WORDS = "Plan mode · Claude's plan"
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { Check, Hourglass, X } from 'lucide-react'
 import type { PlanProposal as Plan, SessionContext } from '../lib/types'
 import { Markdown } from './Turn'
 import { relTime } from '../lib/rel-time'
+
+// Opens this conversation's console, where the plan is answered. Chat.tsx
+// provides it; null where there is none to open (a run's transcript, a
+// subagent's) — then the sheet states the wait and offers no door.
+export const OpenConsole = createContext<(() => void) | null>(null)
 
 const FOLD_LINES = 12
 
@@ -37,7 +43,7 @@ export function PlanSheet({ plan, ts, answer }: { plan: Plan; ts: string | null;
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="mx-4 mt-1 text-sm text-ink-2 underline decoration-dotted underline-offset-2 hover:text-terracotta focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
+          className="mx-4 mt-1 text-sm text-ink-2 underline decoration-dotted underline-offset-2 hover:text-terracotta-strong focus-visible:outline focus-visible:outline-1 focus-visible:outline-terracotta"
         >
           {open ? 'Fold the plan' : 'Show the whole plan'}
         </button>
@@ -55,6 +61,7 @@ export function PlanSheet({ plan, ts, answer }: { plan: Plan; ts: string | null;
 }
 
 function PlanVerdict({ plan, answer }: { plan: Plan; answer: string | null }) {
+  const openConsole = useContext(OpenConsole)
   if (plan.state === 'approved')
     return (
       <span className="inline-flex items-center gap-1.5 text-ink">
@@ -63,9 +70,20 @@ function PlanVerdict({ plan, answer }: { plan: Plan; answer: string | null }) {
     )
   if (plan.state === 'proposed')
     return (
-      <span className="inline-flex items-center gap-1.5 text-terracotta">
-        <Hourglass size={14} aria-hidden="true" /> Waiting for your approval — answer it in the console
-      </span>
+      <>
+        <span className="inline-flex items-center gap-1.5 text-terracotta-strong">
+          <Hourglass size={14} aria-hidden="true" /> Waiting for your approval
+        </span>
+        {openConsole ? (
+          <button
+            type="button"
+            onClick={openConsole}
+            className="rounded-lg border border-terracotta/40 bg-terracotta-soft px-2.5 py-1 text-[13px] font-medium text-terracotta-strong hover:border-terracotta focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+          >
+            Answer it in the console ›
+          </button>
+        ) : null}
+      </>
     )
   // not approved: the CLI's own words (first line), whatever they say
   const said = (answer ?? '')
@@ -107,7 +125,7 @@ export function PlanModeRow({ planMode }: { planMode: NonNullable<SessionContext
       ) : (
         <span className="min-w-0 flex-1 truncate text-sm text-ink">{PLAN_MODE_WORDS}</span>
       )}
-      <span className={`shrink-0 text-xs ${planMode.state === 'proposed' ? 'text-terracotta' : 'text-ink-2'}`}>{word}</span>
+      <span className={`shrink-0 text-xs ${planMode.state === 'proposed' ? 'text-terracotta-strong' : 'text-ink-2'}`}>{word}</span>
     </button>
   )
 }

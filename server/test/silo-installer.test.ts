@@ -2,6 +2,7 @@
 // always land pending, the dialog's consequences are derived, approval binds
 // producers and (opt-in) creates the sync automation, uninstall destroys
 // nothing — and every step is an event.
+import { approveSeen } from './approve-seen.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +13,7 @@ import { SiloKernel } from '../src/silos/kernel.js'
 import { TransitionJournal } from '../src/silos/journal.js'
 import { OverlayStore } from '../src/silos/overlay.js'
 import { SiloOperatorStore } from '../src/silos/operator.js'
-import { SiloInstaller, cronForCadence, loosening, syncPrompt } from '../src/silos/installer.js'
+import { SiloInstaller, cronForCadence, loosening, submissionDigest, syncPrompt } from '../src/silos/installer.js'
 import { HOUSE_DIMENSIONS } from '../src/silos/native.js'
 import { SiloActions, SiloAcks, SiloEvents, SiloProposals } from '../src/silos/actions.js'
 import type { Automation } from '../src/automations-types.js'
@@ -120,6 +121,23 @@ describe('operator.json is hand-editable — a minimal entry never breaks a cons
     expect(op.get('broken')).toBeNull() // an unknown decision word is not a decision
     expect(op.get('none')).toBeNull()
   })
+
+  it("an app instance's upgrade switch is kept in the operator's store across a restart; manual is the absence; a hand-written unknown word is dropped", () => {
+    const root = join(base, 'data-switch', 'silos')
+    mkdirSync(root, { recursive: true })
+    writeFileSync(
+      join(root, 'operator.json'),
+      JSON.stringify({ silos: { roam: { decision: 'approved', upgrades: { 'roam~roam~this-machine': 'auto', 'roam~roam~railway': 'sideways' } } } }),
+    )
+    const op = new SiloOperatorStore(root)
+    expect(op.instanceSwitch('roam', 'roam~roam~this-machine')).toBe('auto')
+    expect(op.instanceSwitch('roam', 'roam~roam~railway')).toBeNull()
+    expect(op.setInstanceSwitch('roam', 'roam~roam~railway', 'pinned')).toBe(true)
+    expect(op.setInstanceSwitch('roam', 'roam~roam~this-machine', 'manual')).toBe(true)
+    expect(op.setInstanceSwitch('absent-silo', 'x', 'auto')).toBe(false)
+    const again = new SiloOperatorStore(root)
+    expect(again.get('roam')!.upgrades).toEqual({ 'roam~roam~railway': 'pinned' })
+  })
 })
 
 describe('submit — always pending, never in the registry until approved', () => {
@@ -166,7 +184,7 @@ describe("the courtesy note to an agent submitter never fails the owner's decisi
     put('agent-state/finance/silos/invoices/a1.json', invoice('a1'))
     const { installer, operator } = setup({ inboxRefuses: true })
     expect(installer.submit({ draft: { id: 'invoices' } }, 'finance').code).toBe(201)
-    const ok = installer.approve('invoices', { producers: ['finance'] })
+    const ok = approveSeen(installer, 'invoices', { producers: ['finance'] })
     expect(ok.code).toBeLessThan(300)
     expect(operator.get('invoices')?.decision).toBe('approved')
   })
@@ -269,7 +287,7 @@ describe('a pending submission is a Needs you row', () => {
     expect(installer.needsYou()).toEqual([])
 
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     const next = ref('invoices')
     next.metadata.version = '0.2.0'
     installer.submit({ manifest: next }, 'owner')
@@ -279,10 +297,36 @@ describe('a pending submission is a Needs you row', () => {
       submission: { kind: 'update', from: '0.1.0', to: '0.2.0' },
     })
     expect(u).not.toHaveProperty('agentId') // the owner's own submission belongs to no agent
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     installer.uninstall('invoices')
     installer.submit({ manifest: ref('invoices') }, 'owner')
     expect(installer.needsYou()[0]).toMatchObject({ text: '0.1.0 waits for your approval to reinstall — submitted by you', submission: { kind: 'reinstall' } })
+  })
+
+  it('a silo installed from the catalog is offered the newer version Silos ships — never applied, once, and never to a fork, an up-to-date or an uninstalled one', () => {
+    const { installer } = setup()
+    installer.submit({ manifest: ref('invoices') }, 'owner')
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
+    const shipped = (version: string) => {
+      const m = ref('invoices')
+      m.metadata.version = version
+      return [{ id: 'invoices', name: 'Invoices', manifest: m }]
+    }
+    // equal or older than the installed one: nothing
+    expect(installer.offerOptionalUpdates(shipped('0.1.0'))).toEqual([])
+    expect(installer.offerOptionalUpdates(shipped('0.0.9'))).toEqual([])
+    // newer: a pending update that waits for the owner; the registered version stays
+    expect(installer.offerOptionalUpdates(shipped('0.2.0'))).toMatchObject([{ id: 'invoices', outcome: 'offered' }])
+    expect(installer.needsYou()[0]).toMatchObject({ submission: { kind: 'update', from: '0.1.0', to: '0.2.0' } })
+    // offered once: a second boot adds nothing
+    expect(installer.offerOptionalUpdates(shipped('0.2.0'))).toEqual([])
+    // declined: not offered again
+    installer.reject('invoices', null)
+    expect(installer.offerOptionalUpdates(shipped('0.2.0'))).toEqual([])
+    expect(installer.needsYou()).toEqual([])
+    // uninstalled: stays out
+    installer.uninstall('invoices')
+    expect(installer.offerOptionalUpdates(shipped('0.3.0'))).toEqual([])
   })
 })
 
@@ -292,13 +336,18 @@ describe('approve', () => {
     let on = false
     const { installer, registry, operator, autos, events, sent, root } = setup({ bearer: () => on })
     installer.submit({ draft: { id: 'invoices' } }, 'finance')
-    expect(installer.approve('invoices', { producers: ['finance'] })).toMatchObject({
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] })).toMatchObject({
       code: 409,
       body: { error: "requires finance's token — finance is archived, so it holds none" },
     })
-    expect(installer.approve('invoices', { producers: ['nobody'] })).toMatchObject({ code: 400, body: { error: 'not agents: nobody' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['nobody'] })).toMatchObject({ code: 400, body: { error: 'not agents: nobody' } })
     on = true
-    const r = installer.approve('invoices', { producers: ['finance'], slotsOff: ['agent-section'], automation: true })
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'], automation: { cron: '*/90 * * * *' } })).toEqual({
+      code: 400,
+      body: { error: 'invalid cron' },
+    })
+    expect([autos.size, installer.getSubmission('invoices') !== null]).toEqual([0, true])
+    const r = approveSeen(installer, 'invoices', { producers: ['finance'], slotsOff: ['agent-section'], automation: true })
     expect(r.code).toBe(200)
     expect(r.body).toMatchObject({
       kind: 'installed',
@@ -335,13 +384,13 @@ describe('approve', () => {
     installer.submit({ manifest: ref('invoices') }, 'owner')
     // the role names finance, archived: nothing proposed, so approval asks for a binding
     expect((installer.consequences('invoices') as Json).derived.proposedProducers).toEqual([])
-    expect(installer.approve('invoices', { producers: ['finance'] })).toMatchObject({
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'] })).toMatchObject({
       code: 400,
       body: { error: 'archived — an archived agent works no rows: finance' },
     })
     // nobody named: a role is never an agent id — the sync has nobody to run it
-    expect(installer.approve('invoices', {})).toMatchObject({ code: 400, body: { error: 'bind the producer role finance to at least one agent' } })
-    expect(installer.approve('invoices', { producers: ['writer'] }).code).toBe(200)
+    expect(approveSeen(installer, 'invoices', {})).toMatchObject({ code: 400, body: { error: 'bind the producer role finance to at least one agent' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['writer'] }).code).toBe(200)
     expect(installer.operatorPatch('invoices', { producers: ['finance'] })).toMatchObject({
       code: 400,
       body: { error: 'archived — an archived agent works no rows: finance' },
@@ -354,7 +403,7 @@ describe('approve', () => {
     const { installer, operator } = setup({ bearer: () => true })
     installer.submit({ manifest: ref('invoices') }, 'owner', { producers: ['writer', 'nobody'] })
     expect((installer.consequences('invoices') as Json).derived.proposedProducers).toEqual(['writer'])
-    expect(installer.approve('invoices', {}).code).toBe(200)
+    expect(approveSeen(installer, 'invoices', {}).code).toBe(200)
     expect(operator.producersOf('invoices')).toEqual(['writer'])
     put('agent-state/writer/silo-drafts/documents.json', ref('documents'))
     installer.submit({ draft: { id: 'documents' } }, 'writer', { producers: ['finance'] })
@@ -364,7 +413,7 @@ describe('approve', () => {
   it('an update: the diff with its loosenings; approval updates, never duplicates the automation', () => {
     const { installer, autos } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'], automation: true })
+    approveSeen(installer, 'invoices', { producers: ['finance'], automation: true })
     const next = ref('invoices')
     next.metadata.version = '0.2.0'
     next.spec.surfaces.rail = { label: 'Invoices', view: 'invoices' }
@@ -377,8 +426,17 @@ describe('approve', () => {
       lines: ['every record on disk still reads'],
       loosening: ['set-field may now write description', 'asks for a new slot: rail'],
       off: false,
+      summary: {
+        widens: true,
+        lines: [
+          { effect: 'widens', says: 'Set-field may now write description.' },
+          { effect: 'widens', says: 'Asks for a new slot: rail.' },
+        ],
+      },
     })
-    expect(installer.approve('invoices', { producers: ['finance'], automation: true })).toMatchObject({ code: 200, body: { kind: 'updated' } })
+    // the approval names the pair it was read from, not the submission alone
+    expect(c.digest).not.toBe(submissionDigest(installer.getSubmission('invoices')!))
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'], automation: true })).toMatchObject({ code: 200, body: { kind: 'updated' } })
     expect(autos.size).toBe(1)
   })
 })
@@ -400,7 +458,7 @@ describe('reject, uninstall, reinstall', () => {
     const s = setup()
     const installer = new SiloInstaller({ ...(s.installer as any).o, now: () => now })
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'], automation: true })
+    approveSeen(installer, 'invoices', { producers: ['finance'], automation: true })
     s.kernel.refresh()
     s.actions.setField('invoices', 'agent:finance/a1', 'state', 'paid')
     const r = installer.uninstall('invoices')
@@ -440,7 +498,7 @@ describe('reject, uninstall, reinstall', () => {
   it('reinstall: the owner may; a bearer only if it is a bound producer', () => {
     const { installer, actions } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     installer.uninstall('invoices')
     expect(installer.submit({ manifest: ref('invoices') }, 'writer')).toMatchObject({
       code: 403,
@@ -449,7 +507,7 @@ describe('reject, uninstall, reinstall', () => {
     expect(installer.submit({ manifest: ref('invoices') }, 'finance').code).toBe(201)
     expect(installer.submit({ manifest: ref('invoices') }, 'owner').code).toBe(201)
     expect((installer.consequences('invoices') as Json).kind).toBe('reinstall')
-    expect(installer.approve('invoices', { producers: ['finance', 'writer'] })).toMatchObject({ code: 200, body: { kind: 'reinstalled' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['finance', 'writer'] })).toMatchObject({ code: 200, body: { kind: 'reinstalled' } })
     // the binding replaces role = id: writer now writes as a producer
     expect(actions.agentWrite('invoices', 'writer', 'd1', invoice('d1')).ok).toBe(true)
   })
@@ -498,7 +556,7 @@ describe("resubmit — the owner's door back", () => {
     const s = setup()
     const installer = new SiloInstaller({ ...(s.installer as any).o, now: () => now })
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'], automation: true })
+    approveSeen(installer, 'invoices', { producers: ['finance'], automation: true })
     installer.uninstall('invoices')
     // an OLDER kept copy with another version, and a copy of another id that
     // shares the prefix: neither is the one submitted
@@ -536,7 +594,7 @@ describe("resubmit — the owner's door back", () => {
     })
     expect(installer.uninstalled()[0]!.submission).toMatchObject({ submittedBy: 'owner', version: '0.1.0' })
 
-    expect(installer.approve('invoices', { producers: ['finance'], automation: true })).toMatchObject({ code: 200, body: { kind: 'reinstalled' } })
+    expect(approveSeen(installer, 'invoices', { producers: ['finance'], automation: true })).toMatchObject({ code: 200, body: { kind: 'reinstalled' } })
     expect(s.registry.get('invoices')!.status.state).toBe('active')
     expect(installer.uninstalled()).toEqual([])
     expect([...s.autos.values()]).toHaveLength(1) // the paused automation is resumed, never duplicated
@@ -546,7 +604,7 @@ describe("resubmit — the owner's door back", () => {
   it('a pending submission is answered, never stacked', () => {
     const { installer } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     installer.uninstall('invoices')
     expect(installer.resubmit('invoices').code).toBe(201)
     const again = installer.resubmit('invoices')
@@ -570,7 +628,7 @@ describe("resubmit — the owner's door back", () => {
     })
     const c = s.installer.consequences('documents') as Json
     expect(c).toMatchObject({ kind: 'install', version: { from: null, to: '0.1.0' }, derived: { update: null } })
-    expect(s.installer.approve('documents', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'installed' } })
+    expect(approveSeen(s.installer, 'documents', { producers: ['finance'] })).toMatchObject({ code: 200, body: { kind: 'installed' } })
     expect(s.registry.get('documents')!.status.state).toBe('active')
   })
 
@@ -592,7 +650,7 @@ describe("resubmit — the owner's door back", () => {
     })
     expect(s.installer.resubmit('../x').code).toBe(404)
     s.installer.submit({ manifest: ref('invoices') }, 'owner')
-    s.installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(s.installer, 'invoices', { producers: ['finance'] })
     expect(s.installer.resubmit('invoices')).toMatchObject({ code: 409, body: { error: 'invoices is active — there is nothing to submit' } })
     s.installer.uninstall('invoices')
     rmSync(join(s.root, 'uninstalled'), { recursive: true })
@@ -608,7 +666,7 @@ describe("the operator's switches", () => {
   it('slots off, off/on, producers — each an event, read back by the registry', () => {
     const { installer, registry, events } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     expect(installer.operatorPatch('invoices', { slotsOff: ['pulse'] })).toMatchObject({
       code: 200,
       body: { silo: { slots: { granted: ['needs-you', 'agent-section'], off: ['pulse'] } } },
@@ -628,7 +686,7 @@ describe("the operator's switches", () => {
   it('audienceOff — the per-entry veto on a routed audience, an event like the rest', () => {
     const { installer, operator, events } = setup()
     installer.submit({ manifest: ref('invoices') }, 'owner')
-    installer.approve('invoices', { producers: ['finance'] })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
     expect(installer.operatorPatch('invoices', { audienceOff: [0, 0, 2] }).code).toBe(200)
     expect(operator.audienceOff('invoices')).toEqual([0, 2])
     expect(events.list('invoices').slice(-1)[0]!.text).toBe('audience back to you on entries: 0, 2')
@@ -672,7 +730,7 @@ describe('approval says what agents will be told, and asks on a clash (spec.cond
   it('the dialog shows who reads it, the full text, what it replaces and the size; a clash without a pick is a 409', () => {
     const { installer } = setup()
     expect(installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner').code).toBe(201)
-    expect(installer.approve('calm', { producers: ['finance', 'writer'] }).code).toBe(200)
+    expect(approveSeen(installer, 'calm', { producers: ['finance', 'writer'] }).code).toBe(200)
     expect(installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner').code).toBe(201)
     const c = installer.consequences('careful', { producers: ['finance'] }) as Json
     expect(c.derived.conduct).toEqual([
@@ -688,36 +746,36 @@ describe('approval says what agents will be told, and asks on a clash (spec.cond
         missing: [expect.objectContaining({ word: 'asked' }), expect.objectContaining({ word: 'evidence' })],
       }),
     ])
-    const r = installer.approve('careful', { producers: ['finance'] })
+    const r = approveSeen(installer, 'careful', { producers: ['finance'] })
     expect(r.code).toBe(409)
     expect((r.body as Json).clash).toEqual([expect.objectContaining({ slot: 'task-turn', with: ['Calm'] })])
-    expect(installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'later' } }).code).toBe(400)
+    expect(approveSeen(installer, 'careful', { producers: ['finance'], conduct: { 'task-turn': 'later' } }).code).toBe(400)
     // nothing landed: Calm is still what both read
     expect(wakeOf(installer, 'finance')).toBe('Stay calm.')
   })
   it("«keep» leaves the words in force; «use these» changes only that silo's agents", () => {
     const kept = setup()
     kept.installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
-    kept.installer.approve('calm', { producers: ['finance', 'writer'] })
+    approveSeen(kept.installer, 'calm', { producers: ['finance', 'writer'] })
     kept.installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
-    expect(kept.installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'keep' } }).code).toBe(200)
+    expect(approveSeen(kept.installer, 'careful', { producers: ['finance'], conduct: { 'task-turn': 'keep' } }).code).toBe(200)
     expect(wakeOf(kept.installer, 'finance')).toBe('Stay calm.')
     rmSync(base, { recursive: true, force: true })
     base = mkdtempSync(join(tmpdir(), 'silo-installer-'))
     const used = setup()
     used.installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
-    used.installer.approve('calm', { producers: ['finance', 'writer'] })
+    approveSeen(used.installer, 'calm', { producers: ['finance', 'writer'] })
     used.installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
-    expect(used.installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } }).code).toBe(200)
+    expect(approveSeen(used.installer, 'careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } }).code).toBe(200)
     expect(wakeOf(used.installer, 'finance')).toBe('Decide carefully.')
     expect(wakeOf(used.installer, 'writer')).toBe('Stay calm.')
   })
   it('an update lists each changed text and keeps its place without asking again', () => {
     const { installer } = setup()
     installer.submit({ manifest: unit('calm', 'Stay calm.') }, 'owner')
-    installer.approve('calm', { producers: ['finance'] })
+    approveSeen(installer, 'calm', { producers: ['finance'] })
     installer.submit({ manifest: unit('careful', 'Decide carefully.') }, 'owner')
-    installer.approve('careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } })
+    approveSeen(installer, 'careful', { producers: ['finance'], conduct: { 'task-turn': 'use' } })
     expect(installer.submit({ manifest: unit('careful', 'Decide very carefully.', '0.2.0') }, 'owner').code).toBe(201)
     const c = installer.consequences('careful') as Json
     expect(c.derived.update.lines).toContain('task-turn · wake: changes what agents are told (17 → 22 characters)')
@@ -726,7 +784,66 @@ describe('approval says what agents will be told, and asks on a clash (spec.cond
       points: [expect.objectContaining({ before: 'Decide carefully.' }), expect.objectContaining({ before: 'Leave it, careful.' })],
     })
     expect(c.derived.conduct[0].clash).toBeUndefined()
-    expect(installer.approve('careful', { producers: ['finance'] }).code).toBe(200)
+    expect(approveSeen(installer, 'careful', { producers: ['finance'] }).code).toBe(200)
     expect(wakeOf(installer, 'finance')).toBe('Decide very carefully.')
+  })
+})
+
+describe('an approval names the content the owner was shown', () => {
+  const version = (v: string, over: (m: Json) => void = () => {}): Json => {
+    const m = ref('invoices')
+    m.metadata.version = v
+    over(m)
+    return m
+  }
+  const digest = (i: SiloInstaller): string => (i.consequences('invoices') as Json).digest as string
+
+  it('a swapped submission is refused, without a digest too; what was read is what lands', () => {
+    const { installer, registry } = setup()
+    installer.submit({ manifest: version('0.1.0') }, 'owner')
+    const seen = digest(installer)
+    expect(installer.approve('invoices', { producers: ['finance'] })).toMatchObject({ code: 409 })
+    // the owner submits something else in another tab while the first is on screen
+    installer.submit({ manifest: version('0.2.0') }, 'owner')
+    expect(installer.approve('invoices', { digest: seen, producers: ['finance'] })).toMatchObject({ code: 409, body: { changed: true } })
+    expect(registry.get('invoices')).toBeNull()
+    expect(installer.approve('invoices', { digest: digest(installer), producers: ['finance'] })).toMatchObject({ code: 200 })
+    expect(registry.get('invoices')!.status.manifest.version).toBe('0.2.0')
+  })
+
+  it("only what Silos ships is said as an installed silo's new version — never a producer's", () => {
+    const { installer } = setup()
+    installer.submit({ manifest: version('0.1.0') }, 'owner')
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
+    installer.submit({ manifest: version('0.3.0') }, 'finance')
+    expect([...installer.shippedUpdates()]).toEqual([])
+    installer.reject('invoices', null)
+    installer.offerOptionalUpdates([{ id: 'invoices', name: 'Invoices', manifest: version('0.4.0') }])
+    expect([...installer.shippedUpdates()]).toEqual([['invoices', { from: '0.1.0', version: '0.4.0' }]])
+  })
+
+  it("no author writes over another's pending submission: not an agent over the owner's or another agent's, not Silos over either; the owner over an agent's is said", () => {
+    const { installer, events, sent } = setup()
+    installer.submit({ manifest: version('0.1.0') }, 'owner')
+    expect(installer.submit({ manifest: version('0.9.0') }, 'finance')).toMatchObject({ code: 409 })
+    expect(installer.pendingOf('invoices')).toMatchObject({ submittedBy: 'owner', version: '0.1.0' })
+    installer.reject('invoices', null)
+    installer.submit({ manifest: version('0.1.0') }, 'finance')
+    expect(installer.submit({ manifest: version('0.9.0') }, 'writer')).toMatchObject({ code: 409 })
+    expect(installer.submit({ manifest: version('0.1.1') }, 'finance')).toMatchObject({ code: 201 })
+    installer.submit({ manifest: version('0.2.0') }, 'owner')
+    expect(
+      events
+        .list('invoices')
+        .map((e) => e.text)
+        .join('\n'),
+    ).toContain('in place of the one finance submitted')
+    expect(sent.at(-1)).toMatchObject({ to: 'finance' })
+    approveSeen(installer, 'invoices', { producers: ['finance'] })
+    // a bound producer's update waits: a newer shipped one does not replace it
+    installer.submit({ manifest: version('0.3.0') }, 'finance')
+    const before = digest(installer)
+    expect(installer.offerOptionalUpdates([{ id: 'invoices', name: 'Invoices', manifest: version('0.4.0') }])).toEqual([])
+    expect(digest(installer)).toBe(before)
   })
 })

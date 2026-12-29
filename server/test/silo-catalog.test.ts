@@ -28,8 +28,8 @@ describe('availableSilos', () => {
     put('a.silo.json', manifest('alfa'))
     put('notes.md', 'not a manifest')
     expect(availableSilos({ dir: base, heldIds: () => new Set() })).toEqual([
-      { id: 'alfa', name: 'ALFA', description: 'the alfa silo', version: '0.1.0', producerRole: null },
-      { id: 'beta', name: 'BETA', description: 'the beta silo', version: '0.1.0', producerRole: null },
+      { id: 'alfa', name: 'ALFA', description: 'the alfa silo', version: '0.1.0', producerRole: null, app: false },
+      { id: 'beta', name: 'BETA', description: 'the beta silo', version: '0.1.0', producerRole: null, app: false },
     ])
   })
   it('a held id is not offered — installed, pending, uninstalled or reserved all count', () => {
@@ -47,15 +47,44 @@ describe('availableSilos', () => {
   it('no dir = nothing (a deploy without docs/standard — older images)', () => {
     expect(availableSilos({ dir: join(base, 'missing'), heldIds: () => new Set() })).toEqual([])
   })
-  it('the shipped lineup: Plans, Task mode and System are recommended (installed at boot, never offered); Support, Hierarchy, Executions and Heather are optional', () => {
+  it('the shipped lineup: Plans, Task mode and System are recommended (installed at boot, never offered); Support, Hierarchy, Executions, Heather, Roam and Orca are optional', () => {
     const ids = availableSilos({ dir: REFERENCE_DIR, heldIds: () => new Set() }).map((x) => x.id)
-    expect(ids).toEqual(['executions', 'heather', 'hierarchy', 'support'])
+    expect(ids).toEqual(['executions', 'heather', 'hierarchy', 'orca', 'roam', 'support'])
     const lineup = shippedLineup()
     expect(['plans', 'task-mode', 'system'].map(lineup)).toEqual(['recommended', 'recommended', 'recommended'])
-    expect(['support', 'hierarchy', 'executions', 'heather'].map(lineup)).toEqual(['optional', 'optional', 'optional', 'optional'])
+    expect(['support', 'hierarchy', 'executions', 'heather', 'roam', 'orca'].map(lineup)).toEqual([
+      'optional',
+      'optional',
+      'optional',
+      'optional',
+      'optional',
+      'optional',
+    ])
     // a silo of the owner's own, and an engine dimension, are neither
     expect(lineup('invoices')).toBeNull()
     expect(lineup('skills')).toBeNull()
+  })
+  it('one the distribution does not offer yet is marked, and its manifest is still there to submit by id', () => {
+    put('a.silo.json', manifest('alfa'))
+    put('b.silo.json', manifest('beta'))
+    put('catalog.json', { notOffered: { beta: 'alpha' } })
+    const deps = { dir: base, heldIds: () => new Set<string>() }
+    expect(availableSilos(deps).map((x) => [x.id, x.unlisted === true])).toEqual([
+      ['alfa', false],
+      ['beta', true],
+    ])
+    expect(availableManifest(deps, 'beta')).not.toBeNull()
+    // what ships: Roam, while it is alpha — and it stays a shipped silo, updated like any
+    expect(
+      availableSilos({ dir: REFERENCE_DIR, heldIds: () => new Set() })
+        .filter((x) => x.unlisted)
+        .map((x) => x.id),
+    ).toEqual(['roam'])
+    expect(shippedLineup()('roam')).toBe('optional')
+  })
+  it('each offer says whether it is an app: one that opens inside Silos', () => {
+    const offers = availableSilos({ dir: REFERENCE_DIR, heldIds: () => new Set() })
+    expect(offers.filter((x) => x.app).map((x) => x.id)).toEqual(['orca', 'roam'])
   })
   it('each offer says who produces it — the first run offers only what needs no agent', () => {
     const role = (id: string) => availableSilos({ dir: REFERENCE_DIR, heldIds: () => new Set() }).find((x) => x.id === id)?.producerRole

@@ -15,10 +15,12 @@
 // to its root), atomic write; the ignore line only when the create asks and
 // the engine offers it (`<folder>/.git` a directory). Owner only (the route's
 // guard: agent-authz never lets a bearer write here).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, copyFileSync, realpathSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, copyFileSync, realpathSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { assertUnchanged, versionOf, type BaseVersion } from './file-version.js'
+import { assertFolderThere } from './contained-dir.js'
+import { replaceFile } from './replace-file.js'
 import { mungePath, type AgentRegistry } from './agent-registry.js'
 import { territoriesOf } from './territory.js'
 import { folderInstructions, mergedRows, type EngineInstructionRow, type EngineInstructions, type FolderInstructionsDeps } from './folder-instructions.js'
@@ -105,6 +107,9 @@ export interface MemoryWriteOpts {
   confirmed?: boolean
   /** a create of the private file: add the engine's ignore line too */
   ignoreLine?: boolean
+  /** the version the content was edited from (file-version.ts): a file that
+   *  is another one now is refused; absent = not checked (the route always says) */
+  base?: BaseVersion
 }
 
 export interface MemoryServiceOpts {
@@ -434,6 +439,11 @@ export class MemoryService {
    *  `folder` (absent: every folder the path may belong to, and the
    *  machine's logins). Anything else is refused. */
   async read(rawPath: string, folder?: string): Promise<string> {
+    return (await this.readForEdit(rawPath, folder)).content
+  }
+
+  /** The text and the version of the very bytes it was read from. */
+  async readForEdit(rawPath: string, folder?: string): Promise<{ content: string; version: string }> {
     if (typeof rawPath !== 'string' || rawPath.trim() === '') throw new MemoryRefusal('memory path not allowed', 400)
     const real = this.resolveExistingOrSuffix(resolve(rawPath))
     if (!this.classify(real)) {
@@ -441,22 +451,29 @@ export class MemoryService {
       if (!found?.row || found.row.linkOut) throw new MemoryRefusal('memory path not allowed', 400)
     }
     if (!existsSync(real)) throw new Error('file not found')
-    return readFileSync(real, 'utf8')
+    const bytes = readFileSync(real)
+    return { content: bytes.toString('utf8'), version: versionOf(bytes) }
   }
 
-  async write(rawPath: string, content: string, opts: MemoryWriteOpts = {}): Promise<{ backup: string | null; ignored?: boolean }> {
+  async write(rawPath: string, content: string, opts: MemoryWriteOpts = {}): Promise<{ backup: string | null; version: string; ignored?: boolean }> {
     if (typeof rawPath !== 'string' || rawPath.trim() === '') throw new MemoryRefusal('memory path not allowed', 400)
     const real = this.resolveExistingOrSuffix(resolve(rawPath))
     const judged = await this.judgeWrite(real, opts, resolve(rawPath))
     const kind = judged.kind
 
+    // judged first: a refused path never tells what its file holds
+    const base = opts.base
+    const check = (): void => {
+      if (base !== undefined) assertUnchanged(real, base, content)
+    }
+    check()
     const isNew = !existsSync(real)
     let backup: string | null = null
     if (!isNew) {
       backup = this.backupBeforeWrite(real, kind)
     }
 
-    this.atomicWrite(real, content)
+    this.atomicWrite(real, content, kind, check)
     // "needs indexing" = MEMORY.md does not link it yet (appendIndexLine's
     // guard), NOT "the note is new": the note lands before the index, so a
     // failed index write followed by a retry (the note now exists) must
@@ -467,7 +484,7 @@ export class MemoryService {
     // the ignore line: only on a create that asks, only where the engine offers it
     let ignored: boolean | undefined
     if (isNew && opts.ignoreLine === true) ignored = judged.ignoreLine ? this.addIgnoreLine(judged.ignoreLine) : false
-    return { backup, ...(ignored !== undefined ? { ignored } : {}) }
+    return { backup, version: versionOf(content), ...(ignored !== undefined ? { ignored } : {}) }
   }
 
   /** The folders a path may belong to: the one asked (it must be an agent's
@@ -531,6 +548,14 @@ export class MemoryService {
       throw new MemoryRefusal('confirm: this file reaches every project on this machine — send confirmed: true', 409)
     const kind = this.rootOf(real, entry.origin, found.folder)
     if (!kind) throw new MemoryRefusal('memory path not allowed', 400)
+    // a project's file never brings back a project folder that is gone
+    if (kind.type === 'project' && found.folder !== null) {
+      try {
+        assertFolderThere(found.folder)
+      } catch (err) {
+        throw new MemoryRefusal((err as Error).message, 409)
+      }
+    }
     return { kind, ...(found.place?.ignoreLine ? { ignoreLine: found.place.ignoreLine } : {}) }
   }
 
@@ -570,11 +595,11 @@ export class MemoryService {
     }
   }
 
-  private atomicWrite(real: string, content: string): void {
+  // An existing file keeps its permissions; a new one is the owner's alone,
+  // but for a project's — the repository's file, as any tool would create it.
+  private atomicWrite(real: string, content: string, kind: Kind, beforeRename?: () => void): void {
     mkdirSync(dirname(real), { recursive: true })
-    const tmp = join(dirname(real), `.${basename(real)}.tmp-${randomBytes(4).toString('hex')}`)
-    writeFileSync(tmp, content, 'utf8')
-    renameSync(tmp, real) // atomic: the original is never left half-written
+    replaceFile(real, content, { newMode: kind.type === 'project' ? 0o666 : 0o600, ...(beforeRename ? { beforeRename } : {}) })
   }
 
   // An auto-memory note not yet linked gets its line in the sibling MEMORY.md index
@@ -594,7 +619,7 @@ export class MemoryService {
       this.backupBeforeWrite(idx, kind)
     }
     const glue = current === '' || current.endsWith('\n') ? '' : '\n'
-    this.atomicWrite(idx, `${current}${glue}${line}\n`)
+    this.atomicWrite(idx, `${current}${glue}${line}\n`, kind)
   }
 
   // Backup BEFORE writing — a read-only invariant over foreign data. Never

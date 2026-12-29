@@ -73,6 +73,12 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   // how much an agent may do without the owner, by place (limits-store.ts):
   // only the owner sets it, through the server — an agent that edited it
   // could give itself time or drop its caps
+  // who else may sign in (people-store.ts): the owner's click, through the
+  // server — an edit that adds an email would be access to this machine
+  'people.json': restore('the people the owner added: their emails may sign in — authority'),
+  // who claimed this Silos (owner-store.ts): written once, by the claim —
+  // an edit that swaps the email would hand the instance over
+  'owner.json': restore('the email that claimed this Silos: it may sign in and manage people — authority'),
   'limits.json': restore('the unattended limits by place: wall caps, day caps, shell minutes — authority'),
   'loads-scopes.json': restore("the launch places' entries: what an agent's or a conversation's starts load beside the fence"),
   'asks-replies': restore("the owner's answers to an engine's permission asks: who writes here approves its own asks (G1-r7)", {
@@ -147,6 +153,8 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   ),
   'boot.log': outside("the container's boot hooks' log (deploy/docker-entrypoint.sh) — a record, no authority"),
   // ---- not named by the spec: declared by the writer rule, reported ----
+  'added-engines': unnamed('the conversations of the engines the operator added, kept by Silos'),
+  'added-engines.json': unnamed('the engines the operator added, each an entry with its command'),
   'automation-templates': unnamed("the owner's imported automation templates"),
   cache: unnamed('derived caches (session index…), rebuilt from sources'),
   'claude-accounts': unnamed("extra Claude Code accounts' config dirs — the ENGINE writes them (accounts.ts)"),
@@ -155,6 +163,7 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   'console-env': unnamed('per-console env files, sourced and removed by the launcher'),
   'console-rotations': unnamed('console rotation/context-news markers written by a hook in the console'),
   consoles: unnamed('console bookkeeping'),
+  'turn-changes': unnamed('shadow git repositories holding the snapshots of what each turn changed (turn-changes.ts), derived and dropped after 30 days'),
   'contested-sessions.json': unnamed("an engine reader's contested sessions"),
   'conversation-prefs.json': unnamed('per-conversation prefs (account, model) the owner picks'),
   digests: unnamed('the daily digests'),
@@ -186,6 +195,9 @@ export const DATA_DIR_REGIMES: Readonly<Record<string, RegimeDecl>> = {
   'visits.json': unnamed("the owner's last Home visit (home-since.ts): where Since counts from — no authority hangs on it"),
   'titler.json': unnamed("the titler's state"),
   'ui.json': unnamed('UI prefs'),
+  apps: unnamed("app instances (apps/instances.ts): their records, releases, the runtimes Silos fetched and npm's cache — Silos' own"),
+  'self-update.json': unnamed("Silos' own upgrade switch and its last automatic update (self-update.ts)"),
+  'engine-switches.json': unnamed("the owner's upgrade switch per engine (harness.ts): manual vs pinned, which an engine's own setting may not tell apart"),
   'server.lock': unnamed('the instance lock (instance-lock.ts)'),
   backups: unnamed('backups'),
   'silos-id.json': unnamed(

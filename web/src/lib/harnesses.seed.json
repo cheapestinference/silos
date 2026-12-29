@@ -20,6 +20,7 @@
         "anthropic-compatible"
       ],
       "modeSwitch": true,
+      "console": true,
       "ui": {
         "contextPercent": true,
         "models": "catalog",
@@ -61,6 +62,7 @@
         "harness-native"
       ],
       "modeSwitch": true,
+      "console": true,
       "ui": {
         "contextPercent": false,
         "models": "provider-model",

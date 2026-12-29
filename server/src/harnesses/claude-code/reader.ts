@@ -7,7 +7,8 @@
 // a file found gone or muted inside refresh() ('removed').
 
 import { openSync, readSync, closeSync, readFileSync, existsSync, statSync } from 'node:fs'
-import { readdir, stat, writeFile, rename } from 'node:fs/promises'
+import { replaceOwnFileAsync } from '../../replace-file.js'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TranscriptAccumulator, conversationalMessage, type AccumulatorState } from './parser.js'
 import { sliceLines, sliceWholeFile, releaseLoop, SLICE_BYTES } from '../../jsonl-lines.js'
@@ -145,7 +146,7 @@ const SUBAGENT_DIR_DEPTH = 3
 // starts a new conversation; old caches never saw the hook record).
 // 26 → 27 — SessionContext gained `fenceRefusals` (tool results the
 // territory fence refused).
-const CACHE_VERSION = 53 // 53 (t62): context.served — the skills MCP servers served at the latest start (skill-names.ts), and each entry's servedEver // 52 (t61): a message absorbed mid-turn (queued_command attachment) is a turn again — the owner's an interjection, a peer's the third voice; cached turnCount/lastRole/turnOpen re-read // 51: resumedFrom read from Claude Code's derived-from record (via fork) — every transcript re-read so a console's --resume twin joins its thread // 50: context.background — awaited background commands with their labels (the column’s «In the background») // 49: context.start is the NEWEST start's notice (a later start without a failure clears it) // 48: context.start — the start notice (failed servers, sign-ins; a console's authenticate pair kept as ids) // 47: outbound inter-agent messages are kind 'message' // 46: parking tools (Monitor, wakeup, workflow) are not a tool in flight; shells (background commands awaited) // 45: context.pending carries its AskUserQuestion's toolUseId (an answer after a restart closes it) // 44: SessionMeta.console (entrypoint cli — «Open» goes to a console only when the agent has one, §9.2) // 43: 43: the flat .superpowers/sdd/progress.md is no SDD ledger (only <plan>/progress.md) // 42: commands (programs launched) removed — the Uses matrix maps visibility, not activity; envRefs stay // 41: a reply to a session wait closes it by from= too, not only from-name // 40: outbound (SendMessage waits + inter-agent messages sent — proof of life) // 39: planMode + ExitPlanMode plans (c6) // bump = every session's context is re-fed from disk on the next start (27: fenceRefusals — tool calls the territory fence refused) // 28: SessionMeta.harness // 29: OpenCode errored turns close + flags.model // 30: ledger mentions (.superpowers/sdd/**/progress.md) in context.files // 31: SessionMeta.requestedModel (OpenCode) // 32: context/<scope>/** and agent-state mentions in context.files // 33: content activity = allow-list of real records (resume bookkeeping never counts) // 34: allow-list tightened // 35: pending carries every AskUserQuestion question (more, multiSelect) // 36: flags.accountEmail (session_context — the login it last ran on) // 37: commands + envRefs (Bash programs, env var names — Map › Uses) // 38: commands skip heredoc bodies and quoted code
+const CACHE_VERSION = 54 // 54: price rows for opus-5-6, sonnet-5-6 and the 4.5-and-older models — costs re-read // 53 (t62): context.served — the skills MCP servers served at the latest start (skill-names.ts), and each entry's servedEver // 52 (t61): a message absorbed mid-turn (queued_command attachment) is a turn again — the owner's an interjection, a peer's the third voice; cached turnCount/lastRole/turnOpen re-read // 51: resumedFrom read from Claude Code's derived-from record (via fork) — every transcript re-read so a console's --resume twin joins its thread // 50: context.background — awaited background commands with their labels (the column’s «In the background») // 49: context.start is the NEWEST start's notice (a later start without a failure clears it) // 48: context.start — the start notice (failed servers, sign-ins; a console's authenticate pair kept as ids) // 47: outbound inter-agent messages are kind 'message' // 46: parking tools (Monitor, wakeup, workflow) are not a tool in flight; shells (background commands awaited) // 45: context.pending carries its AskUserQuestion's toolUseId (an answer after a restart closes it) // 44: SessionMeta.console (entrypoint cli — «Open» goes to a console only when the agent has one, §9.2) // 43: 43: the flat .superpowers/sdd/progress.md is no SDD ledger (only <plan>/progress.md) // 42: commands (programs launched) removed — the Uses matrix maps visibility, not activity; envRefs stay // 41: a reply to a session wait closes it by from= too, not only from-name // 40: outbound (SendMessage waits + inter-agent messages sent — proof of life) // 39: planMode + ExitPlanMode plans (c6) // bump = every session's context is re-fed from disk on the next start (27: fenceRefusals — tool calls the territory fence refused) // 28: SessionMeta.harness // 29: OpenCode errored turns close + flags.model // 30: ledger mentions (.superpowers/sdd/**/progress.md) in context.files // 31: SessionMeta.requestedModel (OpenCode) // 32: context/<scope>/** and agent-state mentions in context.files // 33: content activity = allow-list of real records (resume bookkeeping never counts) // 34: allow-list tightened // 35: pending carries every AskUserQuestion question (more, multiSelect) // 36: flags.accountEmail (session_context — the login it last ran on) // 37: commands + envRefs (Bash programs, env var names — Map › Uses) // 38: commands skip heredoc bodies and quoted code
 
 // How often open-turn sessions get their subagents dir stat'ed (see
 // pollSubagentActivity) — well inside the client's LIVE_MS (120 s).
@@ -820,6 +821,7 @@ export class ClaudeReader implements FileBackedReader {
     if (s.acc.queue.length > 0) meta.queue = s.acc.queue
     if (s.acc.lastRole !== null) meta.lastRole = s.acc.lastRole // unread state input
     if (s.acc.lastRole !== null) meta.turnOpen = s.acc.turnOpen // the dot's blink input (see parser.ts)
+    if (s.acc.turnEndedAt !== null) meta.turnEndedAt = s.acc.turnEndedAt
     if (s.acc.turnOpen && s.acc.toolSince !== null) meta.toolSince = s.acc.toolSince
     if (s.acc.shellSince !== null) meta.shellSince = s.acc.shellSince // a background command it awaits (work-live.ts)
     if (s.birthtime > 0) meta.startedAt = s.birthtime // same rule as DiskSubagent.startedAt
@@ -875,9 +877,7 @@ export class ClaudeReader implements FileBackedReader {
       }
       parts.push(`${JSON.stringify(key)}:${s.cacheEntry}`)
     }
-    const tmp = this.cachePath + '.tmp'
-    await writeFile(tmp, `{"version":${CACHE_VERSION},"files":{${parts.join(',')}}}`)
-    await rename(tmp, this.cachePath)
+    await replaceOwnFileAsync(this.cachePath, `{"version":${CACHE_VERSION},"files":{${parts.join(',')}}}`)
   }
 }
 

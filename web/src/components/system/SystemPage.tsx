@@ -12,7 +12,7 @@
 // Real data only: a short history draws the days there are and says so in
 // one quiet sentence; nothing measured is words, never a fake chart; a read
 // that failed draws nothing of its own (ThisWeek's rule) — the doors stay.
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useStore } from '../../store'
 import { api } from '../../lib/api'
 import { systemListOf } from '../../lib/system-house'
@@ -21,6 +21,7 @@ import { PageHeader } from '../PageHeader'
 import { SystemTabs } from '../SystemTabs'
 import { SiloDoor, useSiloMissing } from '../silo/SiloDoor'
 import { DayCountBars, DiskChart, DiskLegend, FleetChart, FleetLegend, MemoryChart } from './charts'
+import { agentNameIn } from '../../lib/agent-name'
 
 const POLL_MS = 60_000
 const HOUR = 3600_000
@@ -65,8 +66,7 @@ export function SystemPage() {
   const system = usePolled(readSystem)
   const vitals = usePolled(readVitals)
   const nowMs = Date.now()
-  const names = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents])
-  const nameOf = (id: string): string => names.get(id) ?? id
+  const nameOf = (id: string): string => agentNameIn(agents, id)
   const worktrees = systemListOf(silos, 'worktree')
   const noLists = useSiloMissing('system')
   const sys = system.data
@@ -77,7 +77,7 @@ export function SystemPage() {
         testId="system-header"
         title="System"
         tabs={<SystemTabs />}
-        facts={<span className="min-w-0 truncate">What this machine holds and runs, counted in Silos’ terms</span>}
+        facts={<span className="min-w-0 max-md:whitespace-normal md:truncate">What this machine holds and runs, counted in Silos’ terms</span>}
       />
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[880px] px-4 pb-16 pt-6 sm:px-6">
@@ -127,7 +127,7 @@ export function SystemPage() {
                 type="button"
                 data-testid="system-worktrees"
                 onClick={() => changePage(worktrees)}
-                className="rounded-sm text-ink-2 hover:text-terracotta focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
+                className="rounded-sm text-ink-2 hover:text-terracotta-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
               >
                 Worktrees ›
               </button>
@@ -164,7 +164,8 @@ function Block({ title, detail, testId, children, note }: { title: string; detai
   )
 }
 
-const Words = ({ children }: { children: ReactNode }) => <p className="py-6 font-display text-[17px] leading-snug text-ink-2">{children}</p>
+// an empty block's line: quieter than the block's title, never louder
+const Words = ({ children }: { children: ReactNode }) => <p className="py-4 text-[13px] leading-relaxed text-ink-2">{children}</p>
 
 function Pending({ failed }: { failed: boolean }) {
   return failed ? null : <p className="text-[13px] text-ink-3">…</p>
@@ -176,7 +177,7 @@ function DiskBlock({ sys }: { sys: SystemReport }) {
   return (
     <Block title="Disk · last 30 days" detail={detail} testId="system-disk" note={shortHistoryWords(days.length, 30, days[0]?.date ?? null, 'days')}>
       {days.length === 0 ? (
-        <Words>No sample of the disk yet — the first one lands within the hour.</Words>
+        <Words>No history yet — the first sample lands within the hour.</Words>
       ) : (
         <>
           <DiskChart disk={sys.disk} />

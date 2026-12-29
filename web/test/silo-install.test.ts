@@ -108,6 +108,9 @@ describe("why Approve is not possible yet — the server's refusals, read ahead"
       ),
     ).toEqual(['bind the producer role finance to at least one agent'])
     expect(approveBlockers(derived({ producerRole: 'any-agent' }), [])).toEqual([])
+    // bound through the kernel — Task mode's protocol, an apps silo's keepers: zero agents is an answer
+    expect(approveBlockers(derived({ producerRole: 'keeper', bindsTo: 'keepers' }), [])).toEqual([])
+    expect(approveBlockers(derived({ producerRole: 'worker', bindsTo: 'protocol' }), [])).toEqual([])
     expect(
       approveBlockers(
         derived({ requirements: [{ what: "requires finance's token — finance is archived, so it holds none", agentId: 'finance', met: false }] }),

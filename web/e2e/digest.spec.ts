@@ -50,7 +50,7 @@ test.describe('phone', () => {
   test('the band reads at 400 px, no sideways scroll', async ({ page }) => {
     // measured at rest: the sheet slides in from the right (sheet-in)
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto(`${srv.url}/?token=${srv.token}`)
+    await page.goto(`${srv.url}/console?token=${srv.token}`)
     const band = await openDigest(page)
     await expect(band).toBeVisible()
     const box = await band.boundingBox()
@@ -72,7 +72,7 @@ test.describe('dark', () => {
   test.use({ viewport: { width: 1180, height: 760 }, colorScheme: 'dark' })
 
   test('the band in the dark theme', async ({ page }) => {
-    await page.goto(`${srv.url}/?token=${srv.token}`)
+    await page.goto(`${srv.url}/console?token=${srv.token}`)
     await expect(await openDigest(page)).toBeVisible()
     await shot(page, 'home-digest-band-dark.png')
     await page.goto(`${srv.url}/settings/notifications?token=${srv.token}`)
@@ -85,7 +85,7 @@ test.describe('desk', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
   test('Home: one summed band under the pulse — what waited, what happened, what is coming', async ({ page }) => {
-    await page.goto(`${srv.url}/?token=${srv.token}`)
+    await page.goto(`${srv.url}/console?token=${srv.token}`)
     const band = await openDigest(page)
     await expect(band).toBeVisible()
     await expect(band.getByRole('heading')).toHaveText(/^Since \S+ 08:00$/)
@@ -115,7 +115,7 @@ test.describe('desk', () => {
   })
 
   test('Seen: the band leaves and stays gone after a reload', async ({ page }) => {
-    await page.goto(`${srv.url}/?token=${srv.token}`)
+    await page.goto(`${srv.url}/console?token=${srv.token}`)
     const band = await openDigest(page)
     await expect(band).toBeVisible()
     await band.getByRole('button', { name: 'Seen' }).click()

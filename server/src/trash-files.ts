@@ -9,8 +9,8 @@
 // empty directory Silos makes at the original name while it puts a
 // directory back. All as decimal strings (read with `bigint: true`).
 //
-// A `moved` row whose container is gone (the purge removed it) is dropped at
-// the next read; a restored row is dropped at once. The list the owner sees
+// A `moved` row whose container is gone (the purge took it out of its place
+// before removing anything of it) is dropped at the next read; a restored row is dropped at once. The list the owner sees
 // is exactly the `moved` rows whose container exists. `moving` and
 // `restoring` rows belong to a move or a restore in flight, or to the boot's
 // reconciliation (trash-door.ts) — never dropped by a read.

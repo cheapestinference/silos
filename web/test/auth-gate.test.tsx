@@ -8,7 +8,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AuthGate } from '../src/components/AuthGate'
 import { LoginView } from '../src/components/LoginView'
-import { getGoogleIdentity, setGoogleIdentity, signOutEverywhere } from '../src/lib/auth'
+import { getGoogleIdentity, leaveIfSignedOut, setGoogleIdentity, signOutEverywhere } from '../src/lib/auth'
 import { getToken, storeToken } from '../src/lib/api'
 
 const CONFIG_ON = { enabled: true, mode: 'silos-id' }
@@ -218,6 +218,29 @@ describe('signOutEverywhere', () => {
     expect((logoutCall?.[1]?.headers as Record<string, string>)['x-token']).toBe('session-token')
     expect(getToken()).toBe('')
     expect(getGoogleIdentity()).toBeNull()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('leaveIfSignedOut (a websocket handshake that never opened)', () => {
+  it('leaves only on a clear «not the owner»: never while the credential holds or the server is silent', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    storeToken('session-token')
+    mockFetch({ '/api/auth/me': { status: 200, body: { who: 'owner' } } })
+    await leaveIfSignedOut()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('down')
+      }),
+    )
+    await leaveIfSignedOut()
+    mockFetch({ '/api/auth/me': { status: 502, body: {} } })
+    await leaveIfSignedOut()
+    expect(reload).not.toHaveBeenCalled()
+    mockFetch({ '/api/auth/me': { status: 200, body: { who: 'unknown' } } })
+    await leaveIfSignedOut()
     expect(reload).toHaveBeenCalledOnce()
   })
 })

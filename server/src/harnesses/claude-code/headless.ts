@@ -10,9 +10,8 @@ import type { Agent } from '../../types.js'
 import { envForProvider, shellTimeoutEnv } from './env.js'
 import { ensureRolePluginManifest, rolePluginFor } from '../../role-plugin.js'
 import { agentAutoMemoryDir } from '../../memory-service.js'
-import { gatewayModelFor } from '../../provider-models.js'
 import type { ChatTurnHooks, HeadlessEngine } from '../contract.js'
-import { resolveCascade, validateTurnOverrides } from '../../cockpit.js'
+import { readsConversationPrefs, resolveCascade, validateTurnOverrides } from '../../cockpit.js'
 import { BRIEFED_ENV, briefingText, silosBriefing, withBriefingAfter } from '../briefing.js'
 import { activeSkillNames, preludeSkillNames } from '../../skill-states.js'
 import { outputStyleSettings } from './output-styles.js'
@@ -118,8 +117,9 @@ export class ClaudeHeadless {
   // agent/cwd are already resolved (not found by ChatService.send; archived
   // and master without a folder by claudeEngine below).
   async *send(agent: Agent, cwd: string, input: ChatSendInput): AsyncGenerator<ChatEvent> {
-    // A new session has no id yet (the SDK assigns it at init), so it
-    // can't collide with anything — the guard is only needed on resume.
+    // A conversation born in this turn (a new one, a fork) gets its id below
+    // and is held with the source from there; only a resume can collide.
+    let bornLock: string | null = null
     const lockId = input.resume?.sessionId
     if (lockId !== undefined) {
       if (this.activeSessions.has(lockId)) throw new Error('a turn is already in progress for this session')
@@ -144,42 +144,35 @@ export class ClaudeHeadless {
       // session's prefs: turn 1 reads them from the source key and
       // chat-init copies that entry to the new branch's key (see toEvent)
       // — inheritance is real for turns 2+ too.
-      // An UNATTENDED run ignores the conversation level — its turns stay
+      // A run or a wake ignores the conversation level — its turns stay
       // byte-identical even if the owner set plan/model on the thread from
       // the UI (a silently degraded automation would be worse than the
-      // override). The key is the EXPLICIT `unattended` flag (the resident
-      // always passes it), never the presence of `isolation`: with
+      // override); the owner's own turn resent at its reset reads it. The key
+      // is readsConversationPrefs (the EXPLICIT `unattended` flag and the
+      // turn's class), never the presence of `isolation`: with
       // inheritHooks:true isolation travels as undefined, and using it as
       // a proxy let the thread's prefs slip through.
-      const conv = !input.unattended && input.resume && this.deps.convPrefs ? this.deps.convPrefs.get(mungePath(cwd), input.resume.sessionId) : null
-      // Providers v1: the effective provider is resolved ONCE per turn (a
-      // turn boundary — a rate limit mid-THIS-turn doesn't change its env,
-      // only the next one's). Pinned by the turn, else the conversation,
-      // else the agent's own (see providerForTurn).
-      const effective = this.hooks.providerFor(agent, turnOverrides?.provider ?? conv?.provider, input.turnId)
+      const conv = readsConversationPrefs(input) && input.resume && this.deps.convPrefs ? this.deps.convPrefs.get(mungePath(cwd), input.resume.sessionId) : null
+      // Provider and model are resolved together, ONCE per turn (a turn
+      // boundary — a rate limit mid-THIS-turn doesn't change its env, only
+      // the next one's): see ChatService.runsOnFor.
+      const effective = this.hooks.runsOn(agent, { turn: turnOverrides, conversation: conv }, input.turnId)
       const loginDir = effective.provider?.kind === 'claude-account' ? effective.provider.configDir : null
       // A new session or a fork is born HERE: Silos picks its id (and, below,
       // writes the birth record before query() starts the claude). Minted
       // BEFORE the append: the append is for a known conversation — a new
       // one's thread is its own id, a fork's and a resume's the source's.
       const bornId = isNew || input.resume?.mode === 'fork' ? randomUUID() : null
+      if (bornId !== null) this.activeSessions.add((bornLock = bornId))
       const conversationOf = isNew ? bornId! : (input.resume as { sessionId: string }).sessionId
-      const effectiveCockpit = resolveCascade(
-        { ...(agent.model ? { model: agent.model } : {}), ...(agent.outputStyle ? { outputStyle: agent.outputStyle } : {}) },
-        conv,
-        turnOverrides,
-      )
+      const effectiveCockpit = resolveCascade({ ...(agent.outputStyle ? { outputStyle: agent.outputStyle } : {}) }, conv, turnOverrides)
+      if (effective.model !== null) effectiveCockpit.model = effective.model
+      else delete effectiveCockpit.model
       // If the catalog KNOWS the effective model and says it doesn't
       // support effort/fast mode, those overrides are dropped (sending
       // --effort to an unsupported model would assert something false).
       // An unknown model or an empty catalog = passes through as-is, no
       // invented validation.
-      // a gateway runs what its key lists: a pinned model the pool dropped,
-      // or no model at all, becomes the key's first model (gatewayModelFor)
-      if (effective.provider?.kind === 'anthropic-compatible') {
-        const gm = gatewayModelFor(effective.provider.models, effectiveCockpit.model ?? null)
-        if (gm !== null) effectiveCockpit.model = gm
-      }
       const modelInfo = this.deps.catalog?.infoOf(effectiveCockpit.model) ?? null
       if (modelInfo && modelInfo.supportsEffort !== true) delete effectiveCockpit.effort
       if (modelInfo && modelInfo.supportsFastMode !== true) effectiveCockpit.fastMode = false
@@ -371,14 +364,26 @@ export class ClaudeHeadless {
             servers,
           })
         })
+        // One Silos turn per process, whatever the engine does inside it
+        // (t79): a turn that took a push may answer it as a second engine
+        // turn — a second init and a second `result` — before it exits. Its
+        // first `result` is then not the end: the done is held until the
+        // stream ends (the last one wins) and the second init is not a new
+        // start. A turn nobody pushed into ends at its `result`, as before.
+        let heldDone: ChatEvent | null = null
         for await (const m of handle as AsyncIterable<SdkMessage>) {
           status.see(m)
+          if (heldDone && m.type === 'system' && (m as { subtype?: string }).subtype === 'init') continue
           // the turn's answer: no more input (a push after this is refused
           // and queued). Not one turn for sure: a push that landed with no
           // step left is answered as a second engine turn, with its own
           // `result`, before the process ends (input-channel.ts, t61 F3)
           if (m.type === 'result') channel?.close()
           const ev = this.toEvent(m, input, agent, folder)
+          if (ev?.ev === 'chat-done' && channel && channel.pushes > 0) {
+            heldDone = ev
+            continue
+          }
           if (ev) {
             // Providers v1: every rate limit seen is attributed to the
             // provider THIS turn actually went through (the 5h card
@@ -393,6 +398,10 @@ export class ClaudeHeadless {
             this.hooks.emit(agent.id, ev)
             yield ev
           }
+        }
+        if (heldDone) {
+          this.hooks.emit(agent.id, heldDone)
+          yield heldDone
         }
       } catch (err) {
         // If the agent's folder does NOT exist (e.g. the repo was
@@ -423,6 +432,7 @@ export class ClaudeHeadless {
       }
     } finally {
       if (lockId !== undefined) this.activeSessions.delete(lockId)
+      if (bornLock !== null) this.activeSessions.delete(bornLock)
     }
   }
 

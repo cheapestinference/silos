@@ -11,7 +11,6 @@ import { homedir } from 'node:os'
 import type { Agent } from '../../types.js'
 import type { HarnessServerHooks, LaunchSpec, RouteResult, ServerHookContext, ConsoleOpenInput } from '../contract.js'
 import { harnesses, harnessOf } from '../registry.js'
-import { mungePath } from '../../agent-registry.js'
 import { maskProvider } from '../../providers-store.js'
 import { validateLoginImport } from '../../providers-validate.js'
 import { filterByProviders } from '../../model-catalog.js'
@@ -23,6 +22,7 @@ import { appendAndSubmit, openModelPicker, settleModelOnScreen, splitModelRef, T
 import { modeArgs } from './auto-mode.js'
 import { assembleOpencode } from './assemble.js'
 import { providerLaunch } from './launch.js'
+import { modelToLaunch } from '../../runs-on.js'
 import { consoleSkinFor, writeSilosTuiConfig } from './console-theme.js'
 import type { AskReply, PendingAsk } from '../../asks-store.js'
 import { defaultSilosApi } from '../../agent-env.js'
@@ -47,7 +47,7 @@ export type OpenCodeServerHookOptions = Partial<OpenCodeServerOptions> & { tuiFe
 export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks {
   const deps = ctx.deps
   const oc = ctx.options as OpenCodeServerHookOptions | undefined
-  const { index, registry, chat, prefs, vault, agentState, territory, asks, providers, convPrefs } = deps
+  const { index, registry, chat, prefs, vault, agentState, territory, asks, providers } = deps
   const { terminals, freshConsoles, classifyAgentId } = ctx.helpers
 
   // An OpenCode agent's console (harnesses/opencode): the TUI on a fixed
@@ -61,8 +61,8 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
   // argv, never `-e`. The operator's opencode.json and global DB are
   // never touched (own OPENCODE_DB per agent). Provider: the same cascade
   // as a Claude console (an explicit pick › the conversation's pin › the
-  // agent's own, fallback applied — ChatService.consoleProviderFor); model:
-  // the conversation's › the agent's. Both become config, the key
+  // agent's own, fallback applied), its model resolved with it
+  // (ChatService.consoleRunsOn). Both become config, the key
   // SILOS_PROVIDER_KEY in the env file (assemble.ts).
   // `recordPick`: a NEW console's explicit account pick — its session id
   // is OpenCode's to mint, so the pick waits in the console record until
@@ -78,8 +78,9 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
   ): Promise<{ key: string; theme: 'light' | 'dark' }> => {
     const { theme, pick } = input
     if (!agentState || !deps.dataDir) throw new Error('an OpenCode console needs the agent-state and data dirs')
-    const provider = chat.consoleProviderFor?.(agent.id, cwd, resumeId, pick || undefined) ?? null
-    const convModel = resumeId && convPrefs ? convPrefs.get(mungePath(cwd), resumeId)?.model : undefined
+    const runsOn =
+      chat.consoleRunsOn?.(agent.id, cwd, resumeId, { ...(pick ? { provider: pick } : {}), ...(recordModel ? { model: recordModel } : {}) }) ?? null
+    const provider = runsOn?.provider ?? null
     // the cockpit's permission mode (conversation › agent default: bypass),
     // the same cascade a Claude console honours
     const permissionMode = chat.consolePermissionMode?.(cwd, resumeId)
@@ -104,7 +105,7 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
       cwd,
       {
         provider,
-        model: convModel ?? recordModel ?? agent.model ?? null,
+        model: runsOn ? modelToLaunch(runsOn) : null,
         // what Silos keeps for this launch's places (loads-scopes.ts): the
         // folder's, then the agent's — read at the console's start
         carried: registry.get(agent.id) ? (deps.loadsCarried?.(agent.id, cwd) ?? []) : [],
@@ -230,7 +231,11 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
     // must be where the session lives, and a contested id has no owner.
     openSession: async (id, meta, input): Promise<RouteResult> => {
       const { pinPicks } = input
-      const live = terminals.keyOfNativeId(id) ?? ((await terminals.hasConsole(id)) ? id : null)
+      // A console under this id that moved on (`/new` typed in it) writes
+      // another session: it is not reattached, and this one opens under a
+      // key of its own.
+      const movedOn = terminals.consoleKeyOf(id) === null
+      const live = terminals.keyOfNativeId(id) ?? (!movedOn && (await terminals.hasConsole(id)) ? id : null)
       const reattached = live ? await terminals.reattachConsole(live) : null
       if (reattached) return { code: 201, body: reattached }
       const owner = oc?.agentOfDb && !oc.isContested?.(id) ? oc.agentOfDb(id) : null
@@ -239,18 +244,21 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
         return { code: 400, body: { error: "not in an OpenCode agent's own database — cannot open its console" } }
       if (!meta || meta.cwd === null) return { code: 400, body: { error: 'session has no cwd — cannot open console' } }
       pinPicks(meta.cwd, id)
-      const opened = await openOpencodeConsole(input, ocAgent, meta.cwd, id, id)
-      terminals.bindNativeId(id, id)
+      const key = movedOn ? randomUUID() : id
+      const opened = await openOpencodeConsole(input, ocAgent, meta.cwd, key, id)
+      terminals.bindNativeId(key, id)
       return { code: 201, body: opened }
     },
 
     // An OpenCode agent: its console is born under a Silos key (OpenCode
     // mints the session id; the plugin reports it and the registrar
     // seals it — no native record here). The waiting console is reused
-    // while it is not bound to a session yet (nothing typed).
+    // while it is not bound to a session yet (nothing typed) — sealed
+    // first: one typed into a moment ago still reads as unbound.
     openNew: async (agent, input): Promise<RouteResult> => {
       const { pick, modelPick } = input
       const agentId = agent.id
+      if (freshConsoles.has(agentId)) await oc?.registrar?.sweep()
       const waitingKey = freshConsoles.get(agentId)
       const waiting =
         waitingKey && terminals.nativeIdOf(waitingKey) === null && terminals.consoleAgent(waitingKey) === agentId
@@ -335,17 +343,12 @@ export function opencodeServerHooks(ctx: ServerHookContext): HarnessServerHooks 
       if (key) {
         applied = 'restart'
         const rec = terminals.consoleRecord(key)
-        const agentId = (() => {
-          const m = index.allSessions().find((x) => x.id === id)
-          return m ? classifyAgentId(m) : null
-        })()
-        const resolved = providers
-          ? (providers.resolve(prefs.provider) ?? (agentId ? providers.resolveForAgent(agentId, registry.get(agentId)?.provider) : null))
-          : null
+        const meta = index.allSessions().find((x) => x.id === id)
         const ref = (() => {
           try {
-            const l = providerLaunch(resolved, prefs.model ?? registry.get(agentId ?? '')?.model ?? null)
-            return l.model ? splitModelRef(l.model) : null
+            const r = meta?.cwd ? (chat.consoleRunsOn?.(classifyAgentId(meta), meta.cwd, id, prefs) ?? null) : null
+            const l = r ? providerLaunch(r.provider, modelToLaunch(r)) : null
+            return l?.model ? splitModelRef(l.model) : null
           } catch {
             return null
           }

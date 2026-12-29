@@ -104,7 +104,7 @@ export function isBareGatewayLabel(label: string, baseUrl: string): boolean {
 // limits it publishes, re-read at connect, at verify, at boot and on a timer
 // (gateway-models.ts), so a pool that gains or loses a model changes what
 // every screen offers — and a pinned model the key no longer runs is caught
-// (gatewayModelFor; web cannotRun).
+// (runs-on.ts).
 
 export interface GatewayModelLimit {
   context?: number
@@ -161,17 +161,6 @@ export function checkModelLimits(v: unknown): GatewayModelLimits {
     out[id.trim()] = { ...(context !== undefined ? { context } : {}), ...(output !== undefined ? { output } : {}) }
   }
   return out
-}
-
-/** The model a gateway run uses: the pinned one when the key lists it (or
- *  when nothing is known about the key), else the key's FIRST model — a
- *  pin to a model the pool dropped must not fail every run; the UI says so
- *  separately (web cannotRun). null = no model at all (no pin, no list). */
-export function gatewayModelFor(models: readonly string[] | undefined, pinned: string | null | undefined): string | null {
-  const pin = pinned && pinned !== '' ? pinned : null
-  if (!models || models.length === 0) return pin
-  if (pin !== null && models.includes(pin)) return pin
-  return models[0] ?? pin
 }
 
 /** GET `<root>/v1/models` with the key; null when the gateway lists nothing

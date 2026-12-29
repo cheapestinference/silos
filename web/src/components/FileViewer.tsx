@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom'
 import { Bot, Copy, Download, FolderOpen, Loader2, Pencil, Eye, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { useStore } from '../store'
+import { ChangedOnDisk, changedOnDisk } from './ChangedOnDisk'
 import { Markdown } from './Turn'
 import { PlanView } from './PlanView'
 import { isPlanFile } from '../lib/team-plan'
@@ -23,6 +24,7 @@ import { planDoor } from '../lib/tasks'
 import { handoffWords } from '../lib/home'
 import { fileErrorWords } from '../lib/file-refs'
 import type { FileMeta } from '../lib/types'
+import { agentNameIn } from '../lib/agent-name'
 
 // extension → language for the code block's hint (rehype-highlight
 // auto-detects with no hint; this just refines it). Not exhaustive on purpose.
@@ -138,6 +140,10 @@ export function FileViewer({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
+  // the version `text` was read at: a save says it (server file-version.ts)
+  const [version, setVersion] = useState<string | null>(null)
+  // a save refused because the file moved since: what it holds now
+  const [conflict, setConflict] = useState<{ version: string | null } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   // a plan file as the plans silo reads it (lib/plan-record.ts) — null: not
   // a plan the silo reads, and the text shows as it is
@@ -161,6 +167,8 @@ export function FileViewer({
     setEditing(false)
     setNotice(null)
     setPlan(null)
+    setVersion(null)
+    setConflict(null)
     api.file
       .meta(path)
       .then(async (m) => {
@@ -168,10 +176,11 @@ export function FileViewer({
         setMeta(m)
         if (m.tooLarge || m.kind === 'binary') return // download only
         if (m.kind === 'markdown' || m.kind === 'text') {
-          const [t, p] = await Promise.all([api.file.text(path), isPlanFile(m.name) ? loadPlan(path).catch(() => null) : Promise.resolve(null)])
+          const [f, p] = await Promise.all([api.file.open(path), isPlanFile(m.name) ? loadPlan(path).catch(() => null) : Promise.resolve(null)])
           if (!cancelled) {
-            setText(t)
-            setDraft(t)
+            setText(f.text)
+            setDraft(f.text)
+            setVersion(f.version)
             setPlan(p)
           }
         } else {
@@ -255,18 +264,39 @@ export function FileViewer({
     }
   }, [inline])
 
-  const save = async (): Promise<void> => {
+  // `over`: the version an «Overwrite it» replaces on purpose
+  const save = async (over: string | null = version): Promise<void> => {
     if (!meta) return
     setSaving(true)
     setNotice(null)
     try {
-      await api.file.write(path, draft)
+      const saved = await api.file.write(path, draft, over)
+      setVersion(saved.version)
+      setConflict(null)
       setText(draft)
       setEditing(false)
       setNotice('Saved')
       if (meta && isPlanFile(meta.name)) setPlan(await loadPlan(path).catch(() => null))
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : 'Could not save')
+      const moved = changedOnDisk(e)
+      if (moved) setConflict(moved)
+      else setNotice(e instanceof Error ? e.message : 'Could not save')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // the conflict's «Reload the file»: the edit is dropped for what is on disk
+  const reload = async (): Promise<void> => {
+    setSaving(true)
+    try {
+      const f = await api.file.open(path)
+      setText(f.text)
+      setDraft(f.text)
+      setVersion(f.version)
+      setConflict(null)
+    } catch (e) {
+      setNotice(fileErrorWords(e))
     } finally {
       setSaving(false)
     }
@@ -280,10 +310,11 @@ export function FileViewer({
   const markPlanDone = async (id: string): Promise<void> => {
     if (!plan) return
     try {
-      const h = handoffOf((await planTaskDone(plan, id)).nowReady ?? [], (a) => agents.find((x) => x.id === a)?.name ?? a)
-      const [t, p] = await Promise.all([api.file.text(path), loadPlan(path).catch(() => null)])
-      setText(t)
-      setDraft(t)
+      const h = handoffOf((await planTaskDone(plan, id)).nowReady ?? [], (a) => agentNameIn(agents, a))
+      const [f, p] = await Promise.all([api.file.open(path), loadPlan(path).catch(() => null)])
+      setText(f.text)
+      setDraft(f.text)
+      setVersion(f.version)
       setPlan(p)
       setNotice(
         handoffWords(h)
@@ -357,8 +388,8 @@ export function FileViewer({
               <button
                 type="button"
                 onClick={() => void save()}
-                disabled={saving || draft === text}
-                className="shrink-0 rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-1 text-xs font-medium text-terracotta hover:border-terracotta disabled:opacity-40"
+                disabled={saving || draft === text || conflict !== null}
+                className="shrink-0 rounded-full border border-terracotta/40 bg-terracotta-soft px-2.5 py-1 text-xs font-medium text-terracotta-strong hover:border-terracotta disabled:opacity-40"
               >
                 {saving ? 'Saving…' : 'Save'}
               </button>
@@ -370,6 +401,7 @@ export function FileViewer({
                   if (!dirty || window.confirm('Discard unsaved changes?')) {
                     setDraft(text ?? '')
                     setEditing(false)
+                    setConflict(null)
                   }
                 }}
                 className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-ink-2 hover:text-ink"
@@ -387,7 +419,7 @@ export function FileViewer({
                 setDraft(text ?? '')
                 setEditing(true)
               }}
-              className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+              className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
             >
               <Pencil size={12} aria-hidden="true" />
               <span className="max-sm:hidden">Edit</span>
@@ -404,7 +436,7 @@ export function FileViewer({
             aria-label="Edit with an agent"
             title="Open a chat with the agent for this folder to edit the file by conversation"
             onClick={() => useStore.getState().askAgentAboutFile(path)}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
           >
             <Bot size={12} aria-hidden="true" />
             <span className="max-sm:hidden">Ask agent</span>
@@ -416,7 +448,7 @@ export function FileViewer({
             aria-label="Copy file contents"
             title="Copy"
             onClick={() => void handleCopy()}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
           >
             <Copy size={12} aria-hidden="true" />
             <span className="max-sm:hidden">Copy</span>
@@ -427,7 +459,7 @@ export function FileViewer({
           aria-label="Download file"
           title="Download"
           onClick={() => void handleDownload()}
-          className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+          className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
         >
           <Download size={12} aria-hidden="true" />
           <span className="max-sm:hidden">Download</span>
@@ -439,7 +471,7 @@ export function FileViewer({
             aria-label="Open in Files"
             title="Open the file explorer on this file's folder — leaves the page you are on"
             onClick={() => useStore.getState().changePage({ kind: 'files', path })}
-            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line px-2 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
           >
             <FolderOpen size={12} aria-hidden="true" />
             <span className="max-sm:hidden">Open in Files</span>
@@ -456,6 +488,18 @@ export function FileViewer({
           </button>
         ) : null}
       </header>
+
+      {conflict ? (
+        <div className="shrink-0 px-4 pb-3">
+          <ChangedOnDisk
+            gone={conflict.version === null}
+            busy={saving}
+            onReload={() => void reload()}
+            onOverwrite={() => void save(conflict.version)}
+            onKeepEditing={() => setConflict(null)}
+          />
+        </div>
+      ) : null}
 
       {/* body */}
       <div className="min-h-0 flex-1 overflow-auto">
@@ -503,7 +547,7 @@ function DownloadOnly({ meta, onDownload, reason }: { meta: FileMeta; onDownload
       <button
         type="button"
         onClick={onDownload}
-        className="inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-sm text-ink hover:border-terracotta hover:text-terracotta"
+        className="inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-sm text-ink hover:border-terracotta hover:text-terracotta-strong"
       >
         <Download size={14} /> Download {meta.name}
       </button>

@@ -19,7 +19,7 @@
 // restarts on every code change; in-memory-only would mean logging
 // everyone out on every file save.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 /** The seal over sessions.json (seals.ts): the
  *  file is a credential — written in the seal's order, rewritten from memory
@@ -117,6 +117,34 @@ export class SessionTokenStore {
       return null
     }
     return { email: s.email }
+  }
+
+  // what names a session outside this store (the door's pass): never the token
+  private static idOf(token: string): string {
+    return createHash('sha256').update(token).digest('hex').slice(0, 32)
+  }
+
+  /** the live session `token` is, as something may be bound to it */
+  binding(token: string): { email: string; session: string; until: number } | null {
+    const s = this.sessions.get(token)
+    return s === undefined || s.expiresAt <= this.now() ? null : { email: s.email, session: SessionTokenStore.idOf(token), until: s.expiresAt }
+  }
+
+  /** whose live session bears this id; null once signed out, revoked or expired */
+  emailOfSession(id: string): string | null {
+    for (const [token, s] of this.sessions) if (s.expiresAt > this.now() && SessionTokenStore.idOf(token) === id) return s.email
+    return null
+  }
+
+  /** every session of one email ends (case-insensitive) */
+  revokeEmail(email: string): number {
+    const before = this.sessions.size
+    for (const [token, s] of this.sessions) {
+      if (s.email.toLowerCase() === email.toLowerCase()) this.sessions.delete(token)
+    }
+    const gone = before - this.sessions.size
+    if (gone > 0) this.save()
+    return gone
   }
 
   revoke(token: string): boolean {

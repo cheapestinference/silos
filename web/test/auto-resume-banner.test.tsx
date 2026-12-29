@@ -130,7 +130,7 @@ describe("Transcript — the limit banner with the store's real state", () => {
       detail: limitTurnDetail(),
       filter: '',
       active: null,
-      execOut: null,
+      execOuts: {},
       modal: null,
       error: null,
       userTextPersisted: false,

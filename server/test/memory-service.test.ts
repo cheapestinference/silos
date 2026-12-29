@@ -143,6 +143,16 @@ describe('write', () => {
     expect(readFileSync(target, 'utf8')).toBe('# new\n')
   })
 
+  it("an existing file keeps its permissions; a new note and its index are the owner's alone", async () => {
+    const { chmodSync, statSync } = await import('node:fs')
+    const mode = (p: string): number => statSync(p).mode & 0o777
+    chmodSync(join(folder, 'CLAUDE.md'), 0o640)
+    await memory.write(join(folder, 'CLAUDE.md'), 'x')
+    expect(mode(join(folder, 'CLAUDE.md'))).toBe(0o640)
+    await memory.write(join(memDir, 'private.md'), 'x')
+    expect(mode(join(memDir, 'private.md'))).toBe(0o600)
+  })
+
   it('never overwrites an existing backup across successive writes', async () => {
     const target = join(folder, 'CLAUDE.md')
     const r1 = await memory.write(target, 'v1')
@@ -151,6 +161,14 @@ describe('write', () => {
     expect(readFileSync(r1.backup!, 'utf8')).toBe('# project\n')
     expect(readFileSync(r2.backup!, 'utf8')).toBe('v1')
     expect(readFileSync(target, 'utf8')).toBe('v2')
+  })
+})
+
+describe('write — a project folder that is gone', () => {
+  it('is refused by name, never made again', async () => {
+    rmSync(folder, { recursive: true })
+    await expect(memory.write(join(folder, 'CLAUDE.md'), '# new\n')).rejects.toThrow(`${folder} is not there`)
+    expect(existsSync(folder)).toBe(false)
   })
 })
 

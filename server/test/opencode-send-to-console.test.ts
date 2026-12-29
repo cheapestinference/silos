@@ -183,9 +183,11 @@ describe('POST /api/console/:key/send and /answer — OpenCode and Claude', () =
     const agentDb = new Map<string, string>()
     const store = new SessionStore(root, data)
     const native = new NativeStore(join(data, 'native.json'))
+    const providers = new ProvidersStore(data)
     const chat = new ChatService({
       registry,
       native,
+      providers,
       queryFn: () => ({
         async *[Symbol.asyncIterator]() {},
         async interrupt() {
@@ -202,7 +204,6 @@ describe('POST /api/console/:key/send and /answer — OpenCode and Claude', () =
       consolesDir,
       tmuxRunner: (args, opts) => (tmuxImpl ? tmuxImpl(args) : tmuxExec(args, opts)),
     })
-    const providers = new ProvidersStore(data)
     const convPrefs = new ConversationPrefsStore(data)
     app = buildServer({
       index,
@@ -345,6 +346,24 @@ describe('POST /api/console/:key/send and /answer — OpenCode and Claude', () =
     } finally {
       has.mockRestore()
       typed.mockRestore()
+    }
+  })
+
+  it('PATCH prefs on a conversation of an engine with no pushPin: a LIVE console relaunches on the pin (applied: restart); no console → nothing', async () => {
+    const h = await setup()
+    const id = 'pi_0b0b0b0b-0000-4000-8000-000000000001'
+    const has = vi.spyOn(terminals, 'hasConsole').mockImplementation((key: string) => key === id)
+    try {
+      expect((await app.inject({ method: 'PATCH', url: `/api/sessions/${h.folder}/${id}/prefs`, payload: { model: 'kimi-k3' } })).json()).toMatchObject({
+        applied: 'restart',
+        prefs: { model: 'kimi-k3' },
+      })
+      has.mockImplementation(() => false)
+      expect((await app.inject({ method: 'PATCH', url: `/api/sessions/${h.folder}/${id}/prefs`, payload: { model: 'kimi-k3' } })).json()).not.toHaveProperty(
+        'applied',
+      )
+    } finally {
+      has.mockRestore()
     }
   })
 

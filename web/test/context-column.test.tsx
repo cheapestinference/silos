@@ -26,6 +26,7 @@ import type {
   SessionView,
   SiloRecordRow,
 } from '../src/lib/types'
+import { bridgeVersionedReads } from './versioned-reads'
 
 vi.mock('../src/lib/api')
 
@@ -85,6 +86,7 @@ function makeDetail(context: SessionContext, extra: Partial<SessionDetail> = {})
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bridgeVersionedReads(mockedApi)
   resetFileRefs() // the file service's answers are per test
   // the run-mode line fetches this for any folder-bearing agent as soon as
   // the header mounts (see RunModeLine in ContextColumn.tsx) — a default
@@ -1576,7 +1578,7 @@ describe('ContextColumn — runs-on line and the Knows block', () => {
     // the per-row detail is covered in knows-block.test.tsx
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open memory' })).toHaveTextContent('1 learned by Ana'))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open files' })).toHaveTextContent('2 of its own · 0 working'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Open skills' })).toHaveTextContent('3 it can use'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open skills' })).toHaveTextContent('3 load'))
     // the estimated «Starts with» bar is gone: the conversation's start is measured in its own zone
     expect(screen.queryByRole('button', { name: 'Open starts with' })).toBeNull()
     // its mission's first line, never the old duty

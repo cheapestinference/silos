@@ -14,7 +14,7 @@
 // SHARED_DIRS), so the index sees what a fallback account writes. The agent
 // Settings picker still offers only key-based providers; an account reaches
 // the chain through the API.
-import type { ResolvedProvider } from './providers-store.js'
+import { providerRefusal, type ResolvedProvider } from './providers-store.js'
 
 // Moved here from resident.ts (same behavior, resident re-imports it) —
 // ChatService also needs it: anthropic-compatible proxies normally do NOT
@@ -54,15 +54,17 @@ export interface FallbackState {
 // semantics as the runtime — a single implementation, zero
 // reimplementations that could drift.
 //  - 'unknown': broken id (provider deleted, typo) — the runtime SKIPS it.
+//  - 'no-key': its key was cleared (providerRefusal) — skipped the same way.
 //  - 'usable': a real fallback candidate — a key-based provider or a Claude
 //    account alike (case (b) of the header is closed: every account dir
 //    links its projects/ to the machine's, so the index sees what a
 //    fallback account writes — see harnesses/claude-code/accounts.ts SHARED_DIRS).
-export type ChainEntry = { status: 'usable'; provider: ResolvedProvider } | { status: 'unknown' }
+export type ChainEntry = { status: 'usable'; provider: ResolvedProvider } | { status: 'unknown' } | { status: 'no-key' }
 
 export function classifyChainEntry(id: string, resolve: (id: string) => ResolvedProvider | null): ChainEntry {
   const p = resolve(id)
   if (!p) return { status: 'unknown' }
+  if (providerRefusal(p) !== null) return { status: 'no-key' }
   return { status: 'usable', provider: p }
 }
 
@@ -81,6 +83,10 @@ export function pickFallback(
     if (entry.status === 'unknown') {
       warn?.(`fallback: skipping unknown provider '${id}' from the chain`)
       continue // broken id in the chain — tolerated on read, keep walking
+    }
+    if (entry.status === 'no-key') {
+      warn?.(`fallback: skipping provider '${id}' from the chain — it has no key`)
+      continue
     }
     return entry.provider
   }

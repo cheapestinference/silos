@@ -66,7 +66,7 @@ export function FileExplorer({ root, onOpenFile, selected }: { root: string; onO
     <div className="flex h-full min-h-0 flex-col">
       {/* breadcrumb */}
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-3 py-2 font-mono text-xs text-ink-2">
-        <button type="button" onClick={() => goToSegment(-1)} className="hover:text-terracotta">
+        <button type="button" onClick={() => goToSegment(-1)} className="hover:text-terracotta-strong">
           {baseName(root) || root}
         </button>
         {segments.map((s, i) => (
@@ -74,7 +74,7 @@ export function FileExplorer({ root, onOpenFile, selected }: { root: string; onO
             <span aria-hidden="true" className="text-ink-3">
               /
             </span>
-            <button type="button" onClick={() => goToSegment(i)} className="hover:text-terracotta">
+            <button type="button" onClick={() => goToSegment(i)} className="hover:text-terracotta-strong">
               {s}
             </button>
           </span>
@@ -114,7 +114,9 @@ export function FileExplorer({ root, onOpenFile, selected }: { root: string; onO
                     className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-sm ${isOpen ? 'bg-terracotta-soft' : 'hover:bg-panel'}`}
                   >
                     {e.type === 'dir' ? <Folder size={14} className="shrink-0 text-terracotta" /> : <FileText size={14} className="shrink-0 text-ink-2" />}
-                    <span className={`min-w-0 flex-1 truncate ${e.type === 'dir' ? 'text-ink' : `font-mono ${isOpen ? 'text-terracotta' : 'text-ink-2'}`}`}>
+                    <span
+                      className={`min-w-0 flex-1 truncate ${e.type === 'dir' ? 'text-ink' : `font-mono ${isOpen ? 'text-terracotta-strong' : 'text-ink-2'}`}`}
+                    >
                       {e.name}
                     </span>
                   </button>

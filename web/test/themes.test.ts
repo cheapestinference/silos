@@ -47,38 +47,44 @@ describe('theme contrast', () => {
     expect(checkContrast({ '--canvas': 'color-mix(in srgb, red, blue)' }).every((c) => !c.ok)).toBe(true)
   })
 
-  it('every built-in theme other than Silos holds the rule with every accent, light and dark', () => {
+  it('every built-in theme holds the rule with every accent, light and dark', () => {
     const failures: string[] = []
-    for (const theme of BUILTIN_THEMES.filter((t) => t.id !== DEFAULT_THEME_ID)) {
-      for (const accent of BUILTIN_ACCENTS) {
+    for (const theme of BUILTIN_THEMES)
+      for (const accent of BUILTIN_ACCENTS)
         for (const mode of MODES) {
           for (const f of contrastFailures(lookTokens(BUILTIN_THEMES, BUILTIN_ACCENTS, { theme: theme.id, accent: accent.id }, mode))) {
             failures.push(`${theme.id}/${accent.id}/${mode}: ${f.fg} on ${f.bg} ${f.ratio.toFixed(2)} < ${f.min}`)
           }
         }
-      }
-    }
     expect(failures).toEqual([])
   })
 
-  // Silos is theme.css exactly, and theme.css predates the rule: its
-  // terracotta is too pale for small text and for white on it, and the light
-  // --ink-3 sits at 2.96. Pinned so nothing ELSE slips; the accents laid
-  // over it must clear every accent pair.
-  it('Silos fails only its known pairs, and every accent over it clears the accent pairs', () => {
-    const known = {
-      light: ['--ink-3 on --canvas', '--terracotta on --canvas', '--terracotta on --panel', '--on-terracotta on --terracotta'],
-      dark: ['--terracotta on --panel', '--on-terracotta on --terracotta'],
-    }
-    for (const accent of BUILTIN_ACCENTS) {
-      for (const mode of MODES) {
-        const got = contrastFailures(lookTokens(BUILTIN_THEMES, BUILTIN_ACCENTS, { theme: DEFAULT_THEME_ID, accent: accent.id }, mode)).map(
-          (f) => `${f.fg} on ${f.bg}`,
-        )
-        const expected = accent.id === 'own' ? known[mode] : known[mode].filter((k) => k.startsWith('--ink'))
-        expect(got, `${accent.id}/${mode}`).toEqual(expected)
+  it("Silos' own accent also reads on its soft (a chosen chip), over the page and over a panel", () => {
+    for (const mode of MODES)
+      for (const bg of ['--canvas', '--panel']) {
+        const t = SILOS_BASE[mode]
+        const under = composite(parseColor(t['--terracotta-soft']!)!, parseColor(t[bg]!)!)
+        expect(contrastRatio(parseColor(t['--terracotta-strong']!)!, under), `${mode} over ${bg}`).toBeGreaterThanOrEqual(4.5)
       }
+  })
+
+  it("a look or an accent brings its own accent as the one that is read; Silos keeps theme.css's", () => {
+    for (const mode of MODES) {
+      const of = (theme: string, accent: string) => lookTokens(BUILTIN_THEMES, BUILTIN_ACCENTS, { theme, accent }, mode)
+      expect(of('silos', 'own')['--terracotta-strong']).toBe(SILOS_BASE[mode]['--terracotta-strong'])
+      for (const t of [of('grain', 'own'), of('silos', 'lake'), of('grain', 'lake')]) expect(t['--terracotta-strong']).toBe(t['--terracotta'])
     }
+  })
+
+  it('the quietest ink of every built-in look is readable at 10-13px (WCAG AA) on the page and on a panel', () => {
+    for (const theme of BUILTIN_THEMES)
+      for (const mode of MODES) {
+        const t = lookTokens(BUILTIN_THEMES, BUILTIN_ACCENTS, { theme: theme.id, accent: 'own' }, mode)
+        for (const bg of ['--canvas', '--panel']) {
+          const under = parseColor(t[bg]!)!
+          expect(contrastRatio(composite(parseColor(t['--ink-3']!)!, under), under), `${theme.id}/${mode} on ${bg}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
   })
 
   it('SILOS_BASE is theme.css', () => {

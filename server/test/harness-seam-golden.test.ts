@@ -112,12 +112,12 @@ describe('validateProviderCreate — the harness field', () => {
         err({ kind: 'nope', label: 'P' }),
       ],
       [
-        "harness required: 'opencode'",
-        "harness required: 'opencode'",
-        "harness required: 'opencode'",
-        "harness required: 'opencode'",
-        "harness required: 'opencode'",
-        'providerId/harness are only for OpenCode providers',
+        "harness required: 'opencode' or 'pi-coding-agent'",
+        "harness required: 'opencode' or 'pi-coding-agent'",
+        "harness required: 'opencode' or 'pi-coding-agent'",
+        "harness required: 'opencode', 'pi-coding-agent' or 'codex'",
+        "harness required: 'opencode', 'pi-coding-agent' or 'codex'",
+        'providerId/harness are only for OpenCode, Pi or Codex providers',
         "invalid kind — 'anthropic-compatible', 'harness-provider' or 'harness-native'",
       ],
     )
@@ -155,7 +155,7 @@ const harnessDeps = (): ConstructorParameters<typeof HarnessService>[0] => ({
 describe('HarnessService.status()', () => {
   it('keys, order and values with a fake run', async () => {
     const s = await new HarnessService(harnessDeps()).status()
-    same(Object.keys(s), ['harness', 'name', 'console', 'library', 'latest', 'checkedAt', 'others', 'compat'])
+    same(Object.keys(s), ['harness', 'name', 'console', 'library', 'latest', 'checkedAt', 'others', 'compat', 'switches'])
     same(s, {
       harness: 'claude-code',
       name: 'Claude Code',
@@ -168,6 +168,7 @@ describe('HarnessService.status()', () => {
         { harness: 'claude-code', name: 'Claude Code', installed: '2.1.319', needed: '2.1.319', state: 'ok', update: null, refuses: [], message: null },
         { harness: 'opencode', name: 'OpenCode', installed: '1.19.4', needed: '1.19.4', state: 'ok', update: null, refuses: [], message: null },
       ],
+      switches: [],
     })
   })
 })

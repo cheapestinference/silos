@@ -3,13 +3,18 @@
 // out of server.ts (split the monoliths by domain,
 // behavior unchanged). Path policy lives where it always did — in
 // MemoryService/FileService; these routes only translate errors to codes.
-import { basename, dirname, isAbsolute } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
 import type { FastifyInstance, FastifyReply } from 'fastify'
+import { baseVersionOf, FileChangedError } from '../file-version.js'
 import { FileError, type FileService } from '../file-service.js'
 import { MemoryRefusal, type MemoryService } from '../memory-service.js'
 import type { SessionIndex } from '../session-index.js'
 import type { SessionOwners } from '../session-owner.js'
+import { freeSlug, slugRefusal } from '../slug.js'
+
+// a memory note's file name, before «.md»
+const NOTE_SLUG_MAX = 60
 
 export interface FileRoutesCtx {
   memory: MemoryService
@@ -25,6 +30,8 @@ export function fileRoutes(app: FastifyInstance, ctx: FileRoutesCtx): void {
   // .../file reads a file, PUT .../file writes it (with an atomic backup
   // first). MemoryService's error messages are plain English; only
   // translated here to the right HTTP code.
+  const changed = (reply: FastifyReply, err: FileChangedError): FastifyReply =>
+    reply.code(409).send({ error: err.message, code: 'file-changed', version: err.version })
   const memoryErrorCode = (message: string, err?: unknown): number => {
     if (err instanceof MemoryRefusal) return err.status
     if (message.includes('not allowed') || message.includes('not recognized')) return 400
@@ -57,8 +64,7 @@ export function fileRoutes(app: FastifyInstance, ctx: FileRoutesCtx): void {
   app.get<{ Querystring: { path?: string; folder?: string } }>('/api/memory/file', async (req, reply) => {
     if (typeof req.query.path !== 'string' || req.query.path === '') return reply.code(400).send({ error: 'path required' })
     try {
-      const content = await memory.read(req.query.path, typeof req.query.folder === 'string' && req.query.folder !== '' ? req.query.folder : undefined)
-      return { content }
+      return await memory.readForEdit(req.query.path, typeof req.query.folder === 'string' && req.query.folder !== '' ? req.query.folder : undefined)
     } catch (err) {
       const message = String(err instanceof Error ? err.message : err)
       return reply.code(memoryErrorCode(message, err)).send({ error: message })
@@ -69,20 +75,41 @@ export function fileRoutes(app: FastifyInstance, ctx: FileRoutesCtx): void {
   // the engines' own list (memory-service.ts judgeWrite). `folder`: the
   // page's folder; `confirmed`: the owner confirmed a write that reaches
   // every project on the machine; `ignoreLine`: a create asks for the
-  // engine's ignore line (written only where it is offered).
-  app.put<{ Body: { path?: string; content?: string; folder?: string; confirmed?: boolean; ignoreLine?: boolean } }>('/api/memory/file', async (req, reply) => {
-    const { path, content, folder, confirmed, ignoreLine } = req.body ?? {}
-    if (typeof path !== 'string' || path === '') return reply.code(400).send({ error: 'path required' })
+  // engine's ignore line (written only where it is offered); `version`:
+  // what the GET answered, null for a file that was not there — 409 with the
+  // version on disk when it is another (file-version.ts).
+  // A new note names no path but `dir` + `title`: its file name is the
+  // title's slug, decided here (slug.ts) — the first free one, `note` when
+  // the title is in another script, 400 `field: 'title'` when it is mostly
+  // symbols. The answer carries the path; the write is judged like any other.
+  app.put<{
+    Body: { path?: string; dir?: string; title?: string; content?: string; folder?: string; confirmed?: boolean; ignoreLine?: boolean; version?: string | null }
+  }>('/api/memory/file', async (req, reply) => {
+    const { path: named, dir, title, content, folder, confirmed, ignoreLine } = req.body ?? {}
+    const isNote = named === undefined && dir !== undefined
+    if (isNote) {
+      if (typeof dir !== 'string' || !isAbsolute(dir)) return reply.code(400).send({ error: 'dir must be an absolute path' })
+      if (typeof title !== 'string' || title.trim() === '') return reply.code(400).send({ error: 'title required', field: 'title' })
+      const refusal = slugRefusal(title, 'note')
+      if (refusal) return reply.code(400).send({ error: refusal, field: 'title' })
+    } else if (typeof named !== 'string' || named === '') return reply.code(400).send({ error: 'path required' })
     if (typeof content !== 'string') return reply.code(400).send({ error: 'content required' })
+    const path = isNote
+      ? join(dir!, `${freeSlug(title!, { max: NOTE_SLUG_MAX, fallback: 'note', taken: (s) => existsSync(join(dir!, `${s}.md`)) })}.md`)
+      : named!
+    const base = isNote ? null : baseVersionOf(req.body.version)
+    if (base === undefined) return reply.code(400).send({ error: 'version must be a string or null' })
     if (folder !== undefined && (typeof folder !== 'string' || folder === '')) return reply.code(400).send({ error: 'folder must be a path' })
     try {
-      const { backup, ignored } = await memory.write(path, content, {
+      const { backup, version, ignored } = await memory.write(path, content, {
+        base,
         ...(folder !== undefined ? { folder } : {}),
         confirmed: confirmed === true,
         ignoreLine: ignoreLine === true,
       })
-      return { ok: true, backup, ...(ignored !== undefined ? { ignored } : {}) }
+      return { ok: true, backup, version, ...(isNote ? { path } : {}), ...(ignored !== undefined ? { ignored } : {}) }
     } catch (err) {
+      if (err instanceof FileChangedError) return changed(reply, err)
       const message = String(err instanceof Error ? err.message : err)
       return reply.code(memoryErrorCode(message, err)).send({ error: message })
     }
@@ -155,7 +182,11 @@ export function fileRoutes(app: FastifyInstance, ctx: FileRoutesCtx): void {
       if (typeof p !== 'string' || p === '') return reply.code(400).send({ error: 'path required' })
       const download = req.query.download === '1'
       try {
-        const { meta, stream } = files.openForServe(p, download)
+        // text is what the editor opens: the version of the very bytes sent
+        // travels with them, and the save gives it back
+        const kind = download ? null : files.meta(p).kind
+        const text = kind === 'markdown' || kind === 'text' ? files.readForEdit(p) : null
+        const meta = text?.meta ?? files.meta(p)
         void reply
           .header('content-type', download ? 'application/octet-stream' : meta.mime)
           .header('x-content-type-options', 'nosniff')
@@ -178,22 +209,27 @@ export function fileRoutes(app: FastifyInstance, ctx: FileRoutesCtx): void {
           const safe = meta.name.replace(/["\\\r\n]/g, '_')
           void reply.header('content-disposition', `attachment; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(meta.name)}`)
         }
-        return reply.send(stream)
+        if (text) return reply.header('x-file-version', text.version).send(text.data)
+        return reply.send(files.openForServe(p, download).stream)
       } catch (err) {
         return fileErrorCode(reply, err)
       }
     })
 
-    // Save: text/markdown only, backup BEFORE + atomic tmp+rename. The path
+    // Save: text/markdown only, backup BEFORE + atomic replace, 409 when the
+    // file is not the `version` its bytes were served with. The path
     // is set by whichever file the viewer had open (a natural UX scope).
-    app.put<{ Body: { path?: string; content?: string } }>('/api/file', async (req, reply) => {
+    app.put<{ Body: { path?: string; content?: string; version?: string } }>('/api/file', async (req, reply) => {
       const { path, content } = req.body ?? {}
       if (typeof path !== 'string' || path === '') return reply.code(400).send({ error: 'path required' })
       if (typeof content !== 'string') return reply.code(400).send({ error: 'content required' })
+      const base = baseVersionOf(req.body.version)
+      if (base === undefined) return reply.code(400).send({ error: 'version must be a string or null' })
       try {
-        const { backup } = files.write(path, content)
-        return { ok: true, backup }
+        const { backup, version } = files.write(path, content, base)
+        return { ok: true, backup, version }
       } catch (err) {
+        if (err instanceof FileChangedError) return changed(reply, err)
         return fileErrorCode(reply, err)
       }
     })

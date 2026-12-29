@@ -17,6 +17,7 @@ import { effectiveVaultFor } from './vault-view'
 import { basename } from './routes'
 import { DAY_MS } from './rel-time'
 import { foldersOf, inProjects, sameProject, type Member } from '../../../server/src/project-scope'
+import { agentNameIn } from './agent-name'
 
 export interface VaultPageAgent {
   id: string
@@ -55,7 +56,7 @@ export function joinNames(names: string[], max = 3): string {
 }
 
 function nameOf(agents: VaultPageAgent[], id: string): string {
-  return agents.find((a) => a.id === id)?.name ?? id
+  return agentNameIn(agents, id)
 }
 
 /** the agents a scope nominally covers (folder scopes approximate by the agent's home folder). */

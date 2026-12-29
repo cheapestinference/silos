@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 import {
   startServer,
+  openConsole,
   cleanupTempDirs,
   E2E_COLUMN_COMMAND_ID,
   E2E_PROPOSAL_ID,
@@ -56,7 +57,7 @@ test('GET /api/board carries the inbox the server composed, with its urgency and
 })
 
 test('Home: the failed run is a Needs you row that opens its automation', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const row = inbox.getByText('Weekly digest', { exact: false }).first()
   await expect(row).toBeVisible()
@@ -68,7 +69,7 @@ test('Home: the failed run is a Needs you row that opens its automation', async 
 })
 
 test('Seen acks THAT run: the row leaves and stays gone after a reload', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   await expect(inbox.getByText(/the API rejected the request \(400\)/)).toBeVisible()
   const item = inbox.locator('li', { hasText: 'Weekly digest' })
@@ -88,7 +89,7 @@ test('Seen acks THAT run: the row leaves and stays gone after a reload', async (
 // and «Review ›»; the editor opens on the proposal and its create resolves
 // it; the proposal leaves the inbox for good.
 test('a proposed command: Review opens the editor, Create makes it and resolves the proposal; the row is gone', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const item = inbox.locator('li', { hasText: 'Refresh screenshots' })
   await expect(item).toBeVisible()
@@ -113,7 +114,7 @@ test('a proposed command: Review opens the editor, Create makes it and resolves 
   expect(
     ((await list.json()) as { proposals: Array<{ id: string; state: string; result?: string }> }).proposals.find((p) => p.id === E2E_PROPOSAL_ID),
   ).toMatchObject({ state: 'accepted', result: 'edited and saved by the owner' })
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await expect(page.locator('main').getByTestId('pulse')).toBeVisible()
   await expect(page.locator('main').getByTestId('home-needs-you')).not.toContainText('Refresh screenshots')
   await expect((await openNeedsYou(page)).getByText('Refresh screenshots')).toHaveCount(0)
@@ -126,7 +127,7 @@ test("a proposed change to a project skill: the sheet draws the diff; its conver
 }) => {
   const agents = JSON.parse(readFileSync(join(srv.dataDir, 'agents.json'), 'utf8')) as { agents: Array<{ id: string; folder: string }> }
   const skill = join(agents.agents.find((a) => a.id === 'ux')!.folder, '.claude', 'skills', 'handoff')
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const detail = inbox.getByTestId(`proposal-detail-${E2E_SKILL_CHANGE_ID}`)
   await expect(detail).toBeVisible()
@@ -139,7 +140,8 @@ test("a proposed change to a project skill: the sheet draws the diff; its conver
   expect(readFileSync(join(skill, 'SKILL.md'), 'utf8')).toContain('Send the mockup.\n')
   // the conversation it was proposed in decides it too, in its column —
   // and no other conversation's column carries it
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
+  await openConsole(page)
   await page.locator('aside').first().getByText('Flaky test triage').first().click()
   await expect(page.getByTestId('column-proposals')).toHaveCount(0)
   await page.locator('aside').first().getByText('Greeting helper').first().click()
@@ -163,7 +165,8 @@ test("a proposed change to a project skill: the sheet draws the diff; its conver
 // does) and «Approve and run» creates it and starts one run now. Its once
 // had already passed: it is born paused — the run is the one asked for.
 test("a proposed command in its conversation's column: shown whole, «Approve and run» creates it and runs it now", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
+  await openConsole(page)
   await page.locator('aside').first().getByText('E2E session with skill').first().click()
   const card = page.getByTestId(`column-proposal-${E2E_COLUMN_COMMAND_ID}`)
   await expect(card).toBeVisible()
@@ -191,7 +194,7 @@ test("a proposed command in its conversation's column: shown whole, «Approve an
 // t53: an agent's request to move a file outside its projects to the trash —
 // Accept on its row moves the file into the trash and the row leaves
 test('a trash request: Accept moves the file to the trash and the row leaves', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const item = inbox.locator('li', { hasText: 'old-export.csv' })
   await expect(item.first()).toBeVisible()

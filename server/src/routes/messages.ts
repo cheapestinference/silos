@@ -11,12 +11,13 @@
 // that turn's run, never with anything the body says.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { MASTER_ID, type AgentRegistry } from '../agent-registry.js'
-import { isMessageState, normalizeAnswer, replyToIsValid, ANSWER_MAX, type MessageStore } from '../messages.js'
+import { isMessageState, MessageTooLong, normalizeAnswer, replyToIsValid, TransitionRefused, ANSWER_MAX, type MessageStore } from '../messages.js'
+import { shownWhole } from '../harnesses/inbox-text.js'
 import { runOfTurn, TURN_HEADER } from '../live-turns.js'
 import type { MessageReads } from '../message-reads.js'
 import { authorOf } from '../author.js'
 import { initiativeNow } from '../initiative.js'
-import { knows, seesAll, servable } from '../project-scope.js'
+import { answerServable, knows, seesAll, servable } from '../project-scope.js'
 
 export const URGENT_GONE =
   "messages have no urgency any more: to move work now, assign your own task (POST /api/tasks/assign) or leave it to the owner's gesture"
@@ -91,6 +92,7 @@ export function messageRoutes(app: FastifyInstance, ctx: MessageRoutesCtx): void
           ...(turn && req.agentId !== undefined && initiativeNow()?.rootOfTurn(turn) === 'mission' ? { root: 'mission' as const } : {}),
         })
       } catch (err) {
+        if (err instanceof MessageTooLong) return reply.code(400).send({ error: err.message })
         // the store can't take it: said in plain words, never a bare 500
         return reply.code(409).send({ error: err instanceof Error ? err.message : String(err) })
       }
@@ -105,24 +107,28 @@ export function messageRoutes(app: FastifyInstance, ctx: MessageRoutesCtx): void
   // the owner's chat; an unattended turn's serving is noted and marked when
   // it ends with output; no token, the owner or an unknown reader: served,
   // never marked. The answer is what was served (state as it was).
-  app.get<{ Params: { id: string }; Querystring: { state?: string; turn?: string } }>('/api/agents/:id/messages', async (req, reply) => {
+  // `preview=1` (the hooks' inbox.py): the caller prints the inbox text, not
+  // the messages whole — only the rows that text shows uncut are served.
+  // With what is unread come the `answers` the agent still has to be told.
+  app.get<{ Params: { id: string }; Querystring: { state?: string; turn?: string; preview?: string } }>('/api/agents/:id/messages', async (req, reply) => {
     const id = req.params.id
     if (!knownAgent(id)) return reply.code(404).send({ error: 'agent not found' })
     if (!ownerOrSelf(req, id)) return reply.code(403).send({ error: `agent ${req.agentId} may not read ${id}'s inbox` })
     const state = req.query.state
     if (state !== undefined && !isMessageState(state)) return reply.code(400).send({ error: 'state must be one of new/read/answered/needs_owner' })
     const list = messages.list(id, state).filter(servedTo(req, id))
-    if (req.agentId === id) {
-      const header = req.headers[TURN_HEADER]
-      const token = typeof req.query.turn === 'string' ? req.query.turn : typeof header === 'string' ? header.trim() : null
-      const fresh = list.filter((m) => m.state === 'new').map((m) => m.id)
-      try {
-        if (reads.served(id, fresh, { turn: token }) === 'marked') setImmediate(() => ctx.checkInbox())
-      } catch (err) {
-        req.log.warn({ err }, `messages: marking ${id}'s inbox read failed`)
-      }
+    if (req.agentId !== id) return { messages: list }
+    const answers = state === undefined || state === 'new' ? messages.answersFor(id).filter((a) => answerServable(id, a, registry.list(true))) : []
+    const header = req.headers[TURN_HEADER]
+    const token = typeof req.query.turn === 'string' ? req.query.turn : typeof header === 'string' ? header.trim() : null
+    const whole =
+      req.query.preview === '1' ? shownWhole(list, answers) : [...list.filter((m) => m.state === 'new').map((m) => m.id), ...answers.map((a) => a.key)]
+    try {
+      if (reads.served(id, whole, { turn: token }) === 'marked') setImmediate(() => ctx.checkInbox())
+    } catch (err) {
+      req.log.warn({ err }, `messages: marking ${id}'s inbox read failed`)
     }
-    return { messages: list }
+    return { messages: list, answers }
   })
 
   // What this agent SENT, across every recipient's inbox, with each one's live
@@ -148,7 +154,13 @@ export function messageRoutes(app: FastifyInstance, ctx: MessageRoutesCtx): void
     // a message not served to it is not its to mark (nor to read back)
     const held = messages.list(id).find((m) => m.id === req.params.mid)
     if (held && !servedTo(req, id)(held)) return reply.code(404).send({ error: 'message not found' })
-    const message = messages.setState(id, req.params.mid, state, answer)
+    let message
+    try {
+      message = messages.setState(id, req.params.mid, state, answer, req.agentId ?? 'owner')
+    } catch (err) {
+      if (err instanceof TransitionRefused || err instanceof MessageTooLong) return reply.code(409).send({ error: err.message })
+      throw err
+    }
     if (!message) return reply.code(404).send({ error: 'message not found' })
     setImmediate(() => ctx.checkInbox())
     return { message }

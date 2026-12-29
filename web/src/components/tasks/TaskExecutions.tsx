@@ -72,7 +72,7 @@ function StateMark({ e, working }: { e: ExecutionView; working: boolean }) {
         <span aria-hidden="true">✓</span>all done
       </span>
     )
-  if (e.state === 'fixing') return <span className="text-[11.5px] text-terracotta">fixing</span>
+  if (e.state === 'fixing') return <span className="text-[11.5px] text-terracotta-strong">fixing</span>
   if (e.state === 'stopped') return <span className="text-[11.5px] text-ink-3">stopped</span>
   return <span className="text-[11.5px] text-ink-3">running</span>
 }
@@ -116,7 +116,7 @@ export function ExecutionRow({ e, agents, now }: { e: ExecutionView; agents: rea
             {e.edge === 'document' ? ' · it executes the document this task names' : ''}
           </span>
         </span>
-        <span className="shrink-0 pt-px text-[12px] text-ink-2 group-hover:text-terracotta">{conv.session ? 'Open ›' : 'Record ›'}</span>
+        <span className="shrink-0 pt-px text-[12px] text-ink-2 group-hover:text-terracotta-strong">{conv.session ? 'Open ›' : 'Record ›'}</span>
       </button>
     </li>
   )

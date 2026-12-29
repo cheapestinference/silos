@@ -42,7 +42,7 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 test('Home: the gate and the near due wait in Needs you with Done / Drop; the routine tasks are yours to do, a line per plan', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   // the routine tasks of yours follow what holds someone up, in the one list
   await expect(page.getByTestId('yours-all')).toBeVisible()
   await shot(page, 'home.png')
@@ -70,7 +70,7 @@ test('Home: the gate and the near due wait in Needs you with Done / Drop; the ro
 })
 
 test("«Open plan ›» lands in the plan's house (Tasks narrowed to it); its file opens as the plan (FileViewer) from there", async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   await page.getByTestId('yours-all').click()
   const yours = page.getByTestId('sheet-yours')
   await yours.getByTestId('plan-group').filter({ hasText: 'Ship the public repo' }).getByRole('button', { name: 'Open plan ›' }).click()
@@ -97,7 +97,7 @@ test("the Plans silo's page", async ({ page }) => {
 })
 
 test('Done on the gate: the row leaves and the line under Needs you says who moves', async ({ page }) => {
-  await page.goto(`${srv.url}/?token=${srv.token}`)
+  await page.goto(`${srv.url}/console?token=${srv.token}`)
   const inbox = await openNeedsYou(page)
   const gate = inbox.locator('li', { hasText: PLAN_GATE_TITLE })
   await gate.getByRole('button', { name: 'Done' }).click()

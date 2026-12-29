@@ -6,15 +6,30 @@
 // One rule (contained-dir.ts), a test per writer and per link position.
 // Temp dirs only.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  readFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { containedDir, ContainmentError } from '../src/contained-dir.js'
-import { safeFileHooks } from '../src/safe-file.js'
+import { containedAgentDir, containedDir, ContainmentError, FolderGoneError } from '../src/contained-dir.js'
+import { safeFileHooks, writeContained } from '../src/safe-file.js'
 import { ContextService } from '../src/context-service.js'
 import { activateSkill, addSkill, holdSkill } from '../src/skill-states.js'
 import { syncSkillCopies } from '../src/skill-install.js'
 import { claudeLoadsSwitch } from '../src/harnesses/claude-code/loads/switch.js'
+import { editLocalSettings } from '../src/harnesses/claude-code/local-settings.js'
 import { MemoryService } from '../src/memory-service.js'
 import { AgentRegistry, mungePath } from '../src/agent-registry.js'
 
@@ -46,6 +61,32 @@ describe('containedDir — the one rule', () => {
     mkdirSync(join(F, 'context'))
     symlinkSync(outside, join(F, 'context', 'shared'))
     expect(() => containedDir(F, ['context', 'shared'], { create: true })).toThrow(/context\/shared is a link that leads outside/)
+  })
+
+  it('a root that is gone — or is no folder — is never made again: the refusal names it', () => {
+    const gone = join(base, 'gone')
+    expect(() => containedDir(gone, ['context'], { create: true })).toThrow(FolderGoneError)
+    expect(() => containedDir(gone, ['context'], { create: true })).toThrow(gone)
+    expect(containedDir(gone, ['context'], { create: false })).toBeNull()
+    symlinkSync(gone, join(base, 'dangling'))
+    expect(() => containedDir(join(base, 'dangling'), [], { create: true })).toThrow(FolderGoneError)
+    writeFileSync(join(base, 'file'), 'x')
+    expect(() => containedDir(join(base, 'file'), ['a'], { create: true })).toThrow(FolderGoneError)
+    // every door that writes into a project
+    expect(() => new ContextService().save(gone, 'shared', 'builder', 'a.md', Buffer.from('x'))).toThrow(gone)
+    expect(() =>
+      editLocalSettings(gone, base, (s) => {
+        s.x = 1
+        return true
+      }),
+    ).toThrow(gone)
+    const plugin = join(base, 'plugin-skills')
+    mkdirSync(join(plugin, 'demo'), { recursive: true })
+    writeFileSync(join(plugin, 'demo', 'SKILL.md'), '# demo')
+    expect(() => addSkill(plugin, join(base, 'data'), gone, 'demo')).toThrow(gone)
+    expect(existsSync(gone)).toBe(false)
+    // Silos' own state base is not a project: made on demand
+    expect(containedAgentDir(join(base, 'state'), 'builder', ['inbox'], { create: true })).toBe(join(base, 'state', 'builder', 'inbox'))
   })
 
   it('a link that stays inside the folder is followed; a broken link and a file in the way refuse', () => {
@@ -136,6 +177,19 @@ describe('ContextService (agent and folder context routes) — save and remove',
   })
 })
 
+describe('writeContained keepMode', () => {
+  it("a file already there keeps its permissions; a new one, and a link replaced, get the caller's", () => {
+    const dir = realpathSync(F)
+    writeFileSync(join(dir, 'a.json'), 'old')
+    chmodSync(join(dir, 'a.json'), 0o640)
+    writeFileSync(join(outside, 'theirs'), 'x')
+    symlinkSync(join(outside, 'theirs'), join(dir, 'link.json'))
+    for (const n of ['a.json', 'new.json', 'link.json']) writeContained(dir, n, 'new', { mode: 0o600, keepMode: true })
+    expect(['a.json', 'new.json', 'link.json'].map((n) => lstatSync(join(dir, n)).mode & 0o777)).toEqual([0o640, 0o600, 0o600])
+    expect(readFileSync(join(outside, 'theirs'), 'utf8')).toBe('x')
+  })
+})
+
 describe('skill states (hold / activate / add) and the autonomy install/sync', () => {
   let data: string, plugin: string
   beforeEach(() => {
@@ -201,6 +255,24 @@ describe('MCP hold — <folder>/.claude/settings.local.json', () => {
     symlinkSync(outside, join(F, '.claude'))
     expect(() => hold(F, 'github')).toThrow(/leads outside/)
     expect(empty(outside)).toBe(true)
+  })
+
+  it('settings.local.json a link: out of the folder refused with the link left; inside, written through; the mode kept', () => {
+    mkdirSync(join(F, '.claude'))
+    const at = join(F, '.claude', 'settings.local.json')
+    writeFileSync(join(outside, 'theirs.json'), '{}')
+    symlinkSync(join(outside, 'theirs.json'), at)
+    expect(() => hold(F, 'github')).toThrow(/leads out of the folder/)
+    expect(readFileSync(join(outside, 'theirs.json'), 'utf8')).toBe('{}')
+    expect(lstatSync(at).isSymbolicLink()).toBe(true)
+    rmSync(at)
+    writeFileSync(join(F, 'mine.json'), '{}')
+    chmodSync(join(F, 'mine.json'), 0o640)
+    symlinkSync(join(F, 'mine.json'), at)
+    hold(F, 'github')
+    expect(lstatSync(at).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(F, 'mine.json'), 'utf8')).toContain('github')
+    expect(statSync(join(F, 'mine.json')).mode & 0o777).toBe(0o640)
   })
 
   it('a plain folder: the settings land in the folder', () => {

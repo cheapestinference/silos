@@ -174,7 +174,8 @@ describe('Settings › Engines — the OpenCode row', () => {
     mockedApi.account.mockResolvedValue(null)
     mockedApi.claudeSettings.mockRejectedValue(new Error('x'))
     mockedApi.refreshModels.mockResolvedValue({ models: [], fetchedAt: null })
-    useStore.setState({ page: { kind: 'settings', tab: 'engines' } })
+    // each engine is a part of Engines, with its own address
+    useStore.setState({ page: { kind: 'settings', tab: 'engines', section: 'opencode' } })
     render(<SettingsPage />)
   }
 

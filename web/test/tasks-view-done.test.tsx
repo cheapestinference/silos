@@ -111,7 +111,7 @@ describe('Tasks › Done — the Plans strip', () => {
   it("lists each finished plan; its row opens the closed file read-only, and its tasks never join Done's rows", async () => {
     const file = '/proj/plans/closed/beta.plan.json'
     mocked.tasksClosedPlans.mockResolvedValue({
-      plans: [{ key: 'folder:/proj/beta', title: 'Beta invites', folder: '/proj', file, mtime: Date.now(), done: 3, dropped: 1, open: 0 }],
+      plans: [{ key: 'folder:/proj/beta', title: 'Beta invites', folder: '/proj', file, mtime: Date.now(), done: 3, dropped: 1, open: 0, unread: 0 }],
     })
     useStore.setState({ page: { kind: 'tasks', view: 'done', layout: 'list' } as never, viewingFile: null } as never)
     render(<TasksView />)
@@ -135,6 +135,7 @@ describe('Tasks › Done — the Plans strip', () => {
           done: 1,
           dropped: 0,
           open: 0,
+          unread: 0,
         },
       ],
     })

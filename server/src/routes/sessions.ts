@@ -53,6 +53,8 @@ import type { TerminalService } from '../terminal-service.js'
 import type { AccountsService } from '../harnesses/claude-code/accounts.js'
 import type { ThreadIdOf } from '../task-threads.js'
 import { dropContextNews } from '../context-news.js'
+import { withListPrices, type ListPricesStore } from '../list-prices.js'
+import type { TurnChanges } from '../turn-changes.js'
 
 type SessionParams = { folder: string; id: string }
 
@@ -76,9 +78,13 @@ export interface SessionRoutesCtx {
   pendingResumes: PendingResumesStore | undefined
   automations: AutomationsStore | undefined
   executions: Pick<ExecutionsSource, 'forSession'> | undefined
+  /** what the tokens an engine left at $0 cost at API list price (list-prices.ts) */
+  listPrices?: Pick<ListPricesStore, 'current'>
   // the System silo's worktree records: the header's branch state (merged / N
   // not in the default branch), read from the table in memory. Absent: none.
   worktrees?: Pick<WorktreeRecords, 'branchStateFor'>
+  // what each turn changed in its folder (turn-changes.ts). Absent: none.
+  turnChanges?: Pick<TurnChanges, 'list' | 'patch'>
   hooks: (id: HarnessId) => HarnessServerHooks
   view: (
     m: SessionMeta,
@@ -160,6 +166,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
     return out
   }
   const {
+    listPrices,
     index,
     store,
     registry,
@@ -267,9 +274,12 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
       const onFallback = chat.fallbackStateOf?.(a.id) ?? null
       // what waits in its inbox (messages.ts): `new` unread
       const inbox = messages ? inboxCounts(messages.list(a.id, 'new')) : null
+      // the agent's own choice, when it can no longer run: a new conversation says it
+      const lostChoice = chat.lostChoiceOf?.(a.id) ?? null
       return {
         ...a,
         ...(onFallback ? { onFallback } : {}),
+        ...(lostChoice ? { lostChoice } : {}),
         ...(inbox ? { inbox } : {}),
         sessions: [] as SessionView[],
         liveCount: 0,
@@ -314,7 +324,13 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
     // client compares against the id its own bundle was stamped with
     // (web/src/lib/build.ts) and offers a reload on mismatch.
     const build = servedBuildId()
-    return { agents: out, now, warming: !index.isReady(), home, ...(build ? { build } : {}) }
+    // the agents out of play, for naming them only: a task, a message or an old
+    // conversation of theirs still says who
+    const archived = registry
+      .list(true)
+      .filter((a) => a.archived)
+      .map((a) => ({ id: a.id, name: a.name }))
+    return { agents: out, archived, now, warming: !index.isReady(), home, ...(build ? { build } : {}) }
   })
 
   function servedBuildId(): string | null {
@@ -333,7 +349,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
     if (!meta) return reply.code(404).send({ error: 'session not found' })
     const since = Number.parseInt(req.query.since ?? '0', 10) || 0
     const all: TranscriptTurn[] = await index.readTurns(req.params.folder, req.params.id)
-    const ctx = enrichOutbound(index.getContext(req.params.folder, req.params.id))
+    const read = enrichOutbound(index.getContext(req.params.folder, req.params.id))
+    const ctx = read?.cost ? { ...read, cost: withListPrices(read.cost, listPrices?.current() ?? null) } : read
     const ex = executions?.forSession(req.params.folder, req.params.id, ledgerPathsOf(ctx?.files ?? []), meta.cwd ? [meta.cwd] : []) ?? null
     // The context (plan/subagents/pending/...) always goes in full — it's
     // cheap (state already accumulated in memory, `since` only filters turns).
@@ -365,6 +382,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
       // unattended setting»; null: its last unattended turn ran on the
       // agent's own (or none ran since the server started)
       unattendedOn: chat.unattendedProviderOf?.(req.params.id) ?? null,
+      // the stored provider or model it can no longer run (runs-on.ts)
+      lostChoice: chat.lostChoiceOf?.(classifyAgentId(meta), { folder: req.params.folder, sessionId: req.params.id }) ?? null,
     }
   })
 
@@ -701,6 +720,27 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
     if (!meta) return reply.code(404).send({ error: 'no such conversation' })
     return { processes: ctx.processes ? ctx.processes.of(meta) : [] }
   })
+  // What each turn of the conversation changed in its folder (turn-changes.ts):
+  // the turns of its whole thread that changed something, then one turn's
+  // files and patch (threadHistoryOf is the ancestors: the conversation
+  // itself is added). The owner's, like every session read.
+  app.get<{ Params: SessionParams }>('/api/sessions/:folder/:id/changes', async (req, reply) => {
+    if (!validParams(req.params, reply)) return
+    const meta = index.getMeta(req.params.folder, req.params.id)
+    if (!meta) return reply.code(404).send({ error: 'no such conversation' })
+    return { changes: ctx.turnChanges ? await ctx.turnChanges.list([...threadHistoryOf(meta), meta]) : [] }
+  })
+  app.get<{ Params: SessionParams & { key: string } }>('/api/sessions/:folder/:id/changes/:key', async (req, reply) => {
+    if (!validParams(req.params, reply)) return
+    const meta = index.getMeta(req.params.folder, req.params.id)
+    if (!meta) return reply.code(404).send({ error: 'no such conversation' })
+    // `<session>:<startAt>` — the session must be one of this conversation's thread
+    const cut = req.params.key.lastIndexOf(':')
+    const session = [...threadHistoryOf(meta), meta].find((m) => m.id === req.params.key.slice(0, cut))
+    const found = session && ctx.turnChanges ? await ctx.turnChanges.patch(session, Number(req.params.key.slice(cut + 1))) : null
+    if (!found) return reply.code(404).send({ error: 'no such change' })
+    return found
+  })
   // Deleting a conversation, on every engine. What deleting MEANS is the
   // engine's (`traits.deletion`): the fallback's JSONL moves to the trash;
   // another engine's session lives in a database Silos never writes, so it
@@ -731,9 +771,12 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
   // by the ancestor whose console continued into it after a /clear
   // (consoleKeyFor), or by a Silos key bound to its native id (an engine
   // that mints its own session ids — the console is born before the id).
+  // Never the one under its own id once that console moved on to another
+  // session (terminals.consoleKeyOf null): it writes a living conversation.
   const closeConsolesOf = async (id: string, meta: SessionMeta | null): Promise<void> => {
-    const bound = terminals.keyOfNativeId(id)
-    const keys = new Set([id, ...(meta ? [await consoleKeyFor(meta)] : []), ...(bound ? [bound] : [])])
+    const own = terminals.consoleKeyOf(id)
+    const keys = new Set([id, ...(meta ? [await consoleKeyFor(meta)] : []), ...(own !== null ? [own] : [])])
+    if (own === null) keys.delete(id)
     for (const k of keys) await terminals.killConsoleAndWait(k)
   }
   // a deleted conversation's pending context news (context-news.ts) goes with it
@@ -761,6 +804,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
         if (tip) dropNewsOf(req.params.id)
         const toStop = namedToStop(tip, meta)
         index.remove(req.params.folder, req.params.id)
+        // its turn may still be running: neither that one nor a stored one is resent
+        chat.dropResendOn(req.params.id)
         pendingResumes?.remove(req.params.folder, req.params.id)
         return { ok: true, hidden: true, ...(await stopAfter(tip, toStop)) }
       }
@@ -785,6 +830,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: SessionRoutesCtx): void
         // file while a turn is live lets the running claude recreate it at the
         // old path on its next write, and the watcher re-indexes it as a ghost.
         // Refuse (409) rather than corrupt — the owner cancels the turn first.
+        // A turn still waiting for its engine holds the session too, and one
+        // born in the turn (a fork, a new chat) is held like its source.
         if (chat.isSessionActive(req.params.id)) {
           return reply.code(409).send({ error: 'a turn is in progress for this conversation — cancel it before trashing' })
         }

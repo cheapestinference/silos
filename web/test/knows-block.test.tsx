@@ -237,7 +237,7 @@ describe('KnowsBlock — every row opens the agent page tab', () => {
     render(<ContextColumn />)
     const row = await screen.findByRole('button', { name: 'Open skills' })
     // heartbeat, deploy, release — agent.skills (retired) adds nothing
-    expect(row).toHaveTextContent('3 it can use')
+    expect(row).toHaveTextContent('3 load')
     fireEvent.click(row)
     expect(useStore.getState().tab).toBe('skills')
     expect(useStore.getState().knowsDrawer).toBeNull()

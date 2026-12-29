@@ -36,9 +36,9 @@ class FakeSocket {
     this.readyState = FakeSocket.OPEN
     for (const cb of this.listeners.open ?? []) cb({})
   }
-  drop(): void {
+  drop(code?: number): void {
     this.readyState = FakeSocket.CLOSED
-    for (const cb of this.listeners.close ?? []) cb({})
+    for (const cb of this.listeners.close ?? []) cb({ code })
   }
   message(data: unknown): void {
     for (const cb of this.listeners.message ?? []) cb({ data })
@@ -131,6 +131,20 @@ describe('TerminalView keeps its link', () => {
       vi.advanceTimersByTime(10_000)
     })
     expect(FakeSocket.instances).toHaveLength(n) // no more attempts
+  })
+
+  it('a console closed as signed out leaves for the entry gate and never retries', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    render(<TerminalView id="k4" endpoint="console" isActive />)
+    const first = FakeSocket.instances[0]!
+    act(() => first.open())
+    act(() => first.drop(4401))
+    await act(async () => {
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(reload).toHaveBeenCalledOnce()
+    expect(FakeSocket.instances).toHaveLength(1)
   })
 
   it('unmount closes deliberately — no reconnect after teardown', async () => {

@@ -4,7 +4,7 @@
 // as long as the user hasn't let go of the pin by scrolling up.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Loader2 } from 'lucide-react'
-import { useStore } from '../store'
+import { useStore, turnInView, execOutHere } from '../store'
 import { useBottomLock } from '../hooks/useBottomLock'
 import { Turn, Markdown, type LimitBannerInfo } from './Turn'
 import { providerLabel, agentOnCheapest } from '../lib/providers'
@@ -62,9 +62,10 @@ export function Transcript() {
   const active = useStore((s) => s.active)
   const userTextPersisted = useStore((s) => s.userTextPersisted)
   const selected = useStore((s) => s.selected)
-  const execOut = useStore((s) => s.execOut)
+  const execOut = useStore(execOutHere)
   const agents = useStore((s) => s.agents)
   const selectedAgentId = useStore((s) => s.selectedAgentId)
+  const newChatSeq = useStore((s) => s.newChatSeq)
   const nowTick = useStore((s) => s.nowTick)
   // Auto-resume + nudge: extras for THIS conversation's LIMIT banner.
   // Memoized on primitives so its identity ONLY changes when the content
@@ -108,15 +109,12 @@ export function Transcript() {
   // tool-only turns are visually compacted (groupTurns doesn't reorder).
   const allBlocks = useMemo(() => groupTurns(visible), [visible])
   // the active turn only belongs to THIS view if it's the chosen agent's
-  // and either it doesn't have a session yet (a chat isNew just started
-  // for this agent), or its session matches the one that's open — this
+  // and either it doesn't have a session yet (the new chat it was sent
+  // from is the open one), or its session matches the one that's open — this
   // keeps a mid-response agent/session change from dragging someone else's
   // streaming along.
   const selectedKey = selected ? `${selected.folder}/${selected.id}` : null
-  const activeVisible =
-    active !== null &&
-    active.agentId === selectedAgentId &&
-    (active.sessionKey === undefined || active.sessionKey === null || active.sessionKey === selectedKey)
+  const activeVisible = active !== null && active.agentId === selectedAgentId && turnInView(active, { selected, selectedAgentId, newChatSeq })
 
   // a LIVE session with no turn of its own in memory (avoiding "more than
   // one line with a glyph"): the last tool streak is the one in progress —
@@ -219,7 +217,7 @@ export function Transcript() {
   // detail null — openSession clears it while fetching): a loader in place,
   // never the "pick a conversation"/project-selector empty states, which
   // would claim there is nothing open.
-  if (!detail && selected && !activeVisible && !execOut) {
+  if (!detail && selected && !activeVisible) {
     return <TranscriptLoading />
   }
 
@@ -294,7 +292,7 @@ export function Transcript() {
                 <button
                   type="button"
                   onClick={expandWindow}
-                  className="mx-auto rounded-full border border-line px-3 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta"
+                  className="mx-auto rounded-full border border-line px-3 py-1 text-xs text-ink-2 hover:border-terracotta hover:text-terracotta-strong"
                 >
                   Show earlier turns
                 </button>
@@ -386,13 +384,19 @@ export function Transcript() {
                   {execOut.stderr ? (
                     <div className="mt-2">
                       <div className="mb-1 text-ink-2">stderr</div>
-                      <pre className="max-h-56 overflow-auto whitespace-pre-wrap text-terracotta">{execOut.stderr}</pre>
+                      <pre className="max-h-56 overflow-auto whitespace-pre-wrap text-terracotta-strong">{execOut.stderr}</pre>
                     </div>
                   ) : null}
-                  <div className="mt-2 text-ink-2">
-                    exit code: {execOut.code ?? '—'}
-                    {execOut.truncated ? ' (truncated)' : ''}
-                  </div>
+                  {execOut.failed !== undefined ? (
+                    <div role="alert" className="whitespace-pre-wrap break-words text-terracotta-strong">
+                      No result came back: {execOut.failed}
+                    </div>
+                  ) : (
+                    <div className="mt-2 text-ink-2">
+                      exit code: {execOut.code ?? '—'}
+                      {execOut.truncated ? ' (truncated)' : ''}
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -408,7 +412,7 @@ export function Transcript() {
                 type="button"
                 aria-label="scroll to bottom"
                 onClick={scrollToBottom}
-                className="pointer-events-auto rounded-full bg-terracotta p-2 text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
+                className="pointer-events-auto rounded-full bg-terracotta-strong p-2 text-on-terracotta hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terracotta/40"
               >
                 <ArrowDown size={16} />
               </button>

@@ -54,7 +54,7 @@ import { taskThreads } from '../src/task-threads.js'
 import { heartbeatFacts } from '../src/heartbeat-facts.js'
 import { silosBriefing } from '../src/harnesses/briefing.js'
 import { agentMayRead } from '../src/agent-authz.js'
-import { mayName, ofProject, ownerOutside, servable } from '../src/project-scope.js'
+import { mayName, ofProject, ownerOutside, answerServable, servable } from '../src/project-scope.js'
 import { SILOS_AUTHOR } from '../src/system-author.js'
 import type { SessionMeta } from '../src/types.js'
 import { asOwner } from './helpers/owner.js'
@@ -274,6 +274,8 @@ async function world() {
   const served = {
     list: (id: string, state?: Parameters<MessageStore['list']>[1]) => messages.list(id, state).filter((m) => servable(id, m.from, all())),
     markRead: (id: string, ids: Iterable<string>) => messages.markRead(id, ids),
+    answersFor: (id: string) => messages.answersFor(id).filter((a) => answerServable(id, a, all())),
+    markAnswersSeen: (id: string, keys: Iterable<string>) => messages.markAnswersSeen(id, keys),
   }
   return {
     post,

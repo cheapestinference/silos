@@ -18,7 +18,15 @@
 // - A CONSOLE opens when Silos launches its tmux and stays open while that
 //   tmux lives — consoles outlive a restart, so a boot never closes one;
 //   it closes when its tmux is found gone. It matches by THREAD (usage.ts):
-//   a /clear rotates the session inside the same window.
+//   a /clear rotates the session inside the same window. An engine that mints
+//   its own ids says later which session the console became: a `bind` line,
+//   one per session it moved on to — what the window is read by from then
+//   on, closed or not (the console's key names no transcript). It is written
+//   whenever the server holds the binding and the ledger does not: as it
+//   lands, at each listing of the live consoles, and at the close.
+// - A console closed without ever having had a session (never typed in, or
+//   gone before its engine reported one) says so in an `unused` line: there
+//   is nothing to measure, and no transcript was lost.
 //
 // Append-only, 0600 in a 0700 dir; fenced from every agent (territory.ts
 // DATA_DIR_DENIED) and outside the seal (seal-regimes.ts) with its reason.
@@ -54,6 +62,13 @@ export interface WindowOpen {
   account?: string
   priced: boolean
 }
+/** the console of window `id` writes this session from now on */
+export interface WindowBind {
+  ev: 'bind'
+  id: string
+  at: string
+  session: { folder: string; id: string }
+}
 export interface WindowClose {
   ev: 'close'
   id: string
@@ -61,10 +76,31 @@ export interface WindowClose {
   outcome: WindowOutcome
 }
 
-/** A window as read: its open line plus its close, when there is one. */
+/** the console of closed window `id` never had a session */
+export interface WindowUnused {
+  ev: 'unused'
+  id: string
+  at: string
+}
+
+type LedgerLine = WindowOpen | WindowBind | WindowClose | WindowUnused
+
+/** A window as read: its open line plus its binds and its close, when there are. */
 export interface UsageWindow extends Omit<WindowOpen, 'ev'> {
   closedAt?: string
   outcome?: WindowOutcome
+  /** the sessions a console became after its opening, in order */
+  bound?: Array<{ folder: string; id: string; at: string }>
+  /** a closed console that never had a session: nothing to measure */
+  unused?: true
+}
+
+/** Every session a window's work was written to: the one it opened with,
+ *  then the ones its console became. `until` (ms): when it moved on to the
+ *  next — never set on the last. */
+export function sessionsOfWindow(w: UsageWindow): Array<{ folder: string; id: string; until?: number }> {
+  const all = [w.session, ...(w.bound ?? [])]
+  return all.map((s, i) => ({ folder: s.folder, id: s.id, ...(i < all.length - 1 ? { until: Date.parse(w.bound![i]!.at) } : {}) }))
 }
 
 const CLASSES: ReadonlySet<string> = new Set(['chat', 'console', 'heartbeat', 'wake', 'run'])
@@ -82,7 +118,7 @@ function monthOf(ms: number): string {
 
 /** A line as written, or null — the reader is strict: a line it does not
  *  recognise is skipped, never half-read. */
-export function parseLedgerLine(line: string): WindowOpen | WindowClose | null {
+export function parseLedgerLine(line: string): LedgerLine | null {
   let o: Record<string, unknown>
   try {
     o = JSON.parse(line) as Record<string, unknown>
@@ -94,10 +130,12 @@ export function parseLedgerLine(line: string): WindowOpen | WindowClose | null {
     if (typeof o.outcome !== 'string' || !OUTCOMES.has(o.outcome)) return null
     return { ev: 'close', id: o.id, at: o.at, outcome: o.outcome as WindowOutcome }
   }
-  if (o.ev !== 'open') return null
-  if (typeof o.class !== 'string' || !CLASSES.has(o.class) || !str(o.agentId) || !str(o.provider) || typeof o.priced !== 'boolean') return null
+  if (o.ev === 'unused') return { ev: 'unused', id: o.id, at: o.at }
+  if (o.ev !== 'open' && o.ev !== 'bind') return null
   const s = o.session as { folder?: unknown; id?: unknown } | undefined
   if (!s || typeof s !== 'object' || typeof s.folder !== 'string' || !str(s.id)) return null
+  if (o.ev === 'bind') return { ev: 'bind', id: o.id, at: o.at, session: { folder: s.folder, id: s.id } }
+  if (typeof o.class !== 'string' || !CLASSES.has(o.class) || !str(o.agentId) || !str(o.provider) || typeof o.priced !== 'boolean') return null
   const w: WindowOpen = {
     ev: 'open',
     id: o.id,
@@ -121,12 +159,12 @@ export function parseLedgerLine(line: string): WindowOpen | WindowClose | null {
 /** Every event a physical line holds: itself when it parses; else each
  *  piece that starts an event (`{"ev":`) — a half-written line glued to the
  *  next one loses the broken half, never the whole one after it. */
-export function salvageLedgerLine(raw: string): Array<WindowOpen | WindowClose> {
+export function salvageLedgerLine(raw: string): LedgerLine[] {
   const whole = parseLedgerLine(raw)
   if (whole) return [whole]
   const starts: number[] = []
   for (let i = raw.indexOf('{"ev":'); i !== -1; i = raw.indexOf('{"ev":', i + 1)) starts.push(i)
-  const out: Array<WindowOpen | WindowClose> = []
+  const out: LedgerLine[] = []
   for (let k = 0; k < starts.length; k++) {
     const l = parseLedgerLine(raw.slice(starts[k], starts[k + 1] ?? raw.length))
     if (l) out.push(l)
@@ -199,6 +237,18 @@ export class UsageLedger {
     return true
   }
 
+  /** The console of an open window writes `session` now. false: unknown,
+   *  closed, or the session it writes already (one it had left and came
+   *  back to is bound again). */
+  bind(id: string, session: { folder: string; id: string }): boolean {
+    const w = this.byId.get(id)
+    if (!w || w.closedAt !== undefined || sessionsOfWindow(w).at(-1)!.id === session.id) return false
+    const line: WindowBind = { ev: 'bind', id, at: new Date(this.now()).toISOString(), session }
+    if (!this.append(line)) return false
+    this.place(line)
+    return true
+  }
+
   /** Closes an open window — the first close wins (the resident's `timeout`
    *  lands before the cancelled turn's own end). false: unknown or closed. */
   close(id: string, outcome: WindowOutcome, at?: string): boolean {
@@ -208,6 +258,17 @@ export class UsageLedger {
     if (!this.append(line)) return false
     w.closedAt = line.at
     w.outcome = outcome
+    return true
+  }
+
+  /** A closed console window that never had a session. false: unknown, still
+   *  open, said already, or bound to one. */
+  markUnused(id: string): boolean {
+    const w = this.byId.get(id)
+    if (!w || w.class !== 'console' || w.closedAt === undefined || w.unused || w.bound) return false
+    const line: WindowUnused = { ev: 'unused', id, at: new Date(this.now()).toISOString() }
+    if (!this.append(line)) return false
+    this.place(line)
     return true
   }
 
@@ -221,7 +282,7 @@ export class UsageLedger {
     return this.windows().filter((w) => w.closedAt === undefined && w.class === 'console')
   }
 
-  private place(l: WindowOpen | WindowClose): void {
+  private place(l: LedgerLine): void {
     if (l.ev === 'open') {
       if (this.byId.has(l.id)) return
       const { ev: _ev, ...rest } = l
@@ -230,13 +291,21 @@ export class UsageLedger {
       return
     }
     const w = this.byId.get(l.id)
+    if (l.ev === 'bind') {
+      if (w) (w.bound ??= []).push({ ...l.session, at: l.at })
+      return
+    }
+    if (l.ev === 'unused') {
+      if (w) w.unused = true
+      return
+    }
     if (w && w.closedAt === undefined) {
       w.closedAt = l.at
       w.outcome = l.outcome
     }
   }
 
-  private append(line: WindowOpen | WindowClose): boolean {
+  private append(line: LedgerLine): boolean {
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       const file = join(this.dir, `${monthOf(Date.parse(line.at))}.jsonl`)
